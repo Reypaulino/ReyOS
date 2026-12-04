@@ -1772,7 +1772,7 @@ ApplicationWindow {
     }
 
     // Saved passwords: same look as Bookmarks. One card per site, a row per
-    // account with Delete; search by site or user name.
+    // account with Show, Copy and Delete; search by site or user name.
     Dialog {
         id: passwordsDialog
         modal: true
@@ -1966,6 +1966,7 @@ ApplicationWindow {
                                             id: accountRow
                                             required property var modelData
                                             required property int index
+                                            property string shownPassword: ""
                                             Layout.fillWidth: true
                                             implicitHeight: 54
                                             Rectangle {
@@ -1992,7 +1993,26 @@ ApplicationWindow {
                                                     Layout.fillWidth: true
                                                     spacing: 1
                                                     Label { text: accountRow.modelData.username || "(no user name)"; color: "#FFF3E6"; font.pixelSize: 14; elide: Text.ElideRight; Layout.fillWidth: true }
-                                                    Label { text: "••••••••"; color: "#D7C1AA"; font.pixelSize: 12; Layout.fillWidth: true }
+                                                    Label {
+                                                        text: accountRow.shownPassword.length ? accountRow.shownPassword : "••••••••"
+                                                        color: "#D7C1AA"; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true
+                                                        textFormat: Text.PlainText
+                                                    }
+                                                }
+                                                ThemedButton {
+                                                    text: accountRow.shownPassword.length ? "Hide" : "Show"
+                                                    onClicked: accountRow.shownPassword = accountRow.shownPassword.length ? ""
+                                                        : browserBackend.savedPassword(accountRow.modelData.origin, accountRow.modelData.username)
+                                                }
+                                                ThemedButton {
+                                                    id: copyPasswordButton
+                                                    property bool copied: false
+                                                    text: copied ? "Copied" : "Copy"
+                                                    onClicked: {
+                                                        copied = browserBackend.copySavedPassword(accountRow.modelData.origin, accountRow.modelData.username)
+                                                        copiedTimer.restart()
+                                                    }
+                                                    Timer { id: copiedTimer; interval: 1500; onTriggered: copyPasswordButton.copied = false }
                                                 }
                                                 ThemedButton { text: "Delete"; onClicked: browserBackend.deletePassword(accountRow.modelData.origin, accountRow.modelData.username) }
                                             }

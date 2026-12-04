@@ -124,6 +124,17 @@ class Backend(unittest.TestCase):
             self.assertEqual(results[-1][0], 0, name)
         self.assertEqual(self.vault.items, {})
 
+    def test_saved_password_show_and_copy(self):
+        self.app = main.QApplication.instance() or main.QApplication([])  # the clipboard needs one
+        self.vault.save_credential("https://a.com", "alice", "pw1")
+        self.vault.save_credential("https://a.com", "bob", "pw2")
+        self.assertEqual(self.backend.savedPassword("https://a.com/login", "bob"), "pw2")
+        self.assertEqual(self.backend.savedPassword("https://a.com", "nobody"), "")
+        self.assertEqual(self.backend.savedPassword("javascript:x", "alice"), "")
+        self.assertTrue(self.backend.copySavedPassword("https://a.com", "alice"))
+        self.assertEqual(main.QApplication.clipboard().text(), "pw1")
+        self.assertFalse(self.backend.copySavedPassword("https://a.com", "nobody"))
+
     # ---- addresses
     def test_origins_and_shortcuts(self):
         self.assertEqual(main.normalize_origin("HTTPS://Example.COM:443/path?q"), "https://example.com")

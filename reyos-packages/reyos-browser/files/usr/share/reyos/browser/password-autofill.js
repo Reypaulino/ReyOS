@@ -55,37 +55,70 @@
         return null;
     }
 
-    function firstCredential(credentials) {
-        if (!Array.isArray(credentials) || credentials.length === 0) {
-            return null;
+    function completeCredentials(credentials) {
+        if (!Array.isArray(credentials)) {
+            return [];
         }
-        var complete = credentials.find(function(entry) {
+        return credentials.filter(function(entry) {
             return entry && entry.username && entry.password;
         });
-        return complete || null;
     }
 
+    // A user name the page filled in itself (a remembered last user, say)
+    // decides the account: its password, or none at all.
+    function credentialForForm(credentials, usernameInput) {
+        var typed = usernameInput && usernameInput.value ? usernameInput.value.trim() : "";
+        if (!typed) {
+            return credentials[0] || null;
+        }
+        return credentials.find(function(entry) {
+            return entry.username === typed;
+        }) || null;
+    }
+
+    function fillForms(credentials) {
+        Array.prototype.forEach.call(document.forms, function(form) {
+            var passwordInput = findPasswordInput(form);
+            if (!passwordInput || passwordInput.value || passwordInput.__reyosFilled) {
+                return;
+            }
+            var usernameInput = findUsernameInput(form, passwordInput);
+            var credential = credentialForForm(credentials, usernameInput);
+            if (!credential) {
+                return;
+            }
+            passwordInput.__reyosFilled = true;
+            if (usernameInput && !usernameInput.value) {
+                setInputValue(usernameInput, credential.username);
+            }
+            setInputValue(passwordInput, credential.password);
+        });
+    }
+
+    // Sites that draw their sign-in form after the page has loaded (most web
+    // apps) got nothing: the forms were only looked at once, at load.
     function fillKnownLoginForms(bridge) {
         var origin = window.location.origin;
         if (!origin || origin === "null") {
             return;
         }
-        bridge.credentialsFor(origin, function(credentials) {
-            var credential = firstCredential(credentials);
-            if (!credential) {
+        bridge.credentialsFor(origin, function(result) {
+            var credentials = completeCredentials(result);
+            if (credentials.length === 0) {
                 return;
             }
-            Array.prototype.forEach.call(document.forms, function(form) {
-                var passwordInput = findPasswordInput(form);
-                if (!passwordInput || passwordInput.value) {
+            fillForms(credentials);
+            var pending = false;
+            new MutationObserver(function() {
+                if (pending) {
                     return;
                 }
-                var usernameInput = findUsernameInput(form, passwordInput);
-                if (usernameInput && !usernameInput.value) {
-                    setInputValue(usernameInput, credential.username);
-                }
-                setInputValue(passwordInput, credential.password);
-            });
+                pending = true;
+                setTimeout(function() {
+                    pending = false;
+                    fillForms(credentials);
+                }, 150);
+            }).observe(document.documentElement, { childList: true, subtree: true });
         });
     }
 

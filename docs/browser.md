@@ -2,7 +2,7 @@
 
 Reyva is ReyOS's private-by-default web browser: a native PySide6 / Qt Quick application on Qt WebEngine (Chromium). It is not a Firefox wrapper. The package and source folder are still called `reyos-browser` (renamed to Reyva on 2026-10-04).
 
-Current version: **0.1.14** (2026-11-17). `APP_VERSION` in `main.py` is shown in Settings; bump it with every release.
+Current version: **0.1.15** (2026-12-04). `APP_VERSION` in `main.py` is shown in Settings; bump it with every release.
 
 ## Where it runs
 
@@ -22,7 +22,7 @@ Only the newest GitHub Release of each build is kept.
 - **New Tab dashboard (0.1.13):** one search box finds open tabs (switches to them), bookmarks and installed web apps (opens their own window); Enter on plain text searches the web. Ctrl+Shift+A searches open tabs; Settings › Tabs on the side.
 - **Welcome tour (0.1.13)** on a new profile only (bookmark/password import, search engine); **Restore tabs after a crash** (0.1.13, opt-in, addresses and titles only, deleted on clean quit).
 - **Permissions:** the dialog names the site and what it wants; Privacy & Shields lists this session's answers with Reset (0.1.13; before that, requests were never answered).
-- **Passwords:** saved in the system keyring (Secret Service / KWallet; Windows Credential Manager), save prompt and autofill, CSV import from other browsers.
+- **Passwords:** saved in the system keyring (Secret Service / KWallet; Windows Credential Manager), save prompt and autofill (also into sign-in forms a page draws after loading, matched to a user name the page already shows), Saved Passwords with Show / Copy / Delete per account, CSV import from other browsers. Not in installed-app windows (by design).
 - **Bookmarks** with folders and HTML import, a bookmarks bar.
 - **Downloads** list with progress, notifications, Open, and Show in Folder (file manager's `org.freedesktop.FileManager1`, file selected; Explorer `/select` on Windows). Optional "Ask where to save each file": the dialog comes before `accept()` and the download goes straight into the picked folder when Reyva can write there (`canDownloadInto`; the Flatpak has `--filesystem=/run/media` and `/media` for USB sticks and other drives); only a folder the sandbox can't reach falls back to Downloads-then-move. The portal's `/run/user/<uid>/doc/...` path is mapped to the real one with the document portal's `GetHostPaths`; `safe_file_name()` replaces characters exFAT/FAT/NTFS refuse. Clear button and per-row ✕ remove finished downloads from the list (files stay).
 - **Colors follow the ReyOS Look:** `look_palette()` reads the accent from `kdeglobals` (only on ReyOS) and derives the shades with `looks.py`'s HSL targets scaled by the accent's own saturation relative to copper's (so Graphite stays grey); copper everywhere else.

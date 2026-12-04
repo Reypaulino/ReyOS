@@ -67,6 +67,12 @@
   </requires>
 
   <releases>
+    <release version="0.1.15" date="2026-12-04">
+      <description>
+        <p>Saved passwords now fill in on sites that show their sign-in form after the page loads, as most web apps do. When the site already shows a user name, only that account's password is filled in.</p>
+        <p>Saved Passwords can show and copy each password.</p>
+      </description>
+    </release>
     <release version="0.1.14" date="2026-11-17">
       <description>
         <p>The Shields filter list downloads on first start and updates itself once a week, so new installs no longer run on the small built-in list. It can be turned off in Settings.</p>

@@ -18,7 +18,7 @@ from pathlib import Path
 
 # Reyva's own version, shown in Settings. Bump it with every release (and the
 # Flatpak metainfo <release>); the .deb/Windows package numbers are separate.
-APP_VERSION = "0.1.14"
+APP_VERSION = "0.1.15"
 
 IS_WINDOWS = sys.platform == "win32"
 IS_FLATPAK = os.path.exists("/.flatpak-info")
@@ -1171,6 +1171,23 @@ class BrowserBackend(QObject):
             return self._password_vault.get_credentials(normalized_origin)
         except Exception:
             return []
+
+    # Saved Passwords > Show / Copy: one account's password, asked for only
+    # when the person clicks, never kept in the dialog's list.
+    @Slot(str, str, result=str)
+    def savedPassword(self, origin: str, username: str) -> str:
+        for entry in self.getPasswordsForOrigin(origin):
+            if entry.get("username") == username:
+                return entry.get("password", "")
+        return ""
+
+    @Slot(str, str, result=bool)
+    def copySavedPassword(self, origin: str, username: str) -> bool:
+        password = self.savedPassword(origin, username)
+        if not password:
+            return False
+        QApplication.clipboard().setText(password)
+        return True
 
     @Slot(str, str)
     def deletePassword(self, origin: str, username: str) -> None:
