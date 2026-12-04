@@ -299,7 +299,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             visible: true  // InlineMessage starts hidden
             type: Kirigami.MessageType.Information
-            text: "To delete old packages, open ReyOS System Tools → System updates → Remove old packages. Or here: More options → Remove unused packages and old downloads."
+            text: "To free disk space: More options → Remove unused packages and old downloads. It also removes Flatpak parts no app uses any more. The downloads of the versions installed now are kept for repairs."
         }
 
         RowLayout {
@@ -315,6 +315,8 @@ Kirigami.ScrollablePage {
             Controls.Button {
                 text: "Remove unused packages and old downloads"
                 enabled: !running
+                Controls.ToolTip.visible: hovered
+                Controls.ToolTip.text: "Removes packages nothing needs, old versions of downloaded updates, and Flatpak runtimes no app uses (plus what's left of Flatpak updates that didn't finish). Your apps and files stay."
                 onClicked: { running = true; logText = ""; backend.runPkgAction("clean") }
             }
         }

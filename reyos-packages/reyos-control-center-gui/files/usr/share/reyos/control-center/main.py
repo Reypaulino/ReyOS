@@ -741,18 +741,40 @@ class PkgWorker(_Worker):
                 _wait_for_pacman_lock(emit)
                 clean_ok = _run(["sudo", "-n", REYOS_ADMIN, "clean-cache"], emit) == 0
                 after = _pkg_cache_mb()
+                # Flatpak: runtimes no app uses any more (an app moved to a
+                # newer one) and leftovers of updates that didn't finish. The
+                # system install needs root, through reyos-admin.
+                emit("Removing Flatpak parts no app uses...")
+                size_before = flatpak_updates.used_bytes()
+                flatpak_removed = []
+
+                def flatpak_emit(line):
+                    if line.startswith(("Uninstalling ", "Deleting what's left")):
+                        flatpak_removed.append(line)
+                    emit(line)
+                flatpak_ok = flatpak_updates.remove_unused_user(lambda cmd: _run(cmd, flatpak_emit), flatpak_emit)
+                if Path("/var/lib/flatpak").is_dir():
+                    flatpak_ok = _run(["sudo", "-n", REYOS_ADMIN, "clean-flatpak"], flatpak_emit) == 0 and flatpak_ok
+                flatpak_freed = max(0, size_before - flatpak_updates.used_bytes())
                 done = []
                 if orphans and removed_ok:
                     done.append(f"removed {len(orphans)} unused package(s)")
                 if before - after > 0:
                     done.append(f"freed {before - after} MB of old downloads")
-                if not (removed_ok and clean_ok):
-                    what = "removing unused packages" if not removed_ok else "deleting old downloads"
-                    self.finished_ok.emit(False, f"Clean-up failed while {what} — see the log.")
+                if flatpak_removed:
+                    done.append(f"removed {len(flatpak_removed)} unused Flatpak part(s) ({flatpak_updates.human(flatpak_freed)})")
+                failed = [what for what, ok in (("removing unused packages", removed_ok),
+                                                ("deleting old downloads", clean_ok),
+                                                ("removing unused Flatpak parts", flatpak_ok)) if not ok]
+                summary = ("Done: " + ", ".join(done) + ".") if done else ""
+                summary = summary.replace("Done: r", "Done: R").replace("Done: f", "Done: F")
+                if failed:
+                    self.finished_ok.emit(False, (summary + " " if summary else "")
+                                          + "Clean-up failed while " + " and ".join(failed) + " — see the log.")
                 elif done:
-                    self.finished_ok.emit(True, ("Done: " + " and ".join(done) + ".").replace("Done: r", "Done: R").replace("Done: f", "Done: F"))
+                    self.finished_ok.emit(True, summary)
                 else:
-                    self.finished_ok.emit(True, f"Nothing to remove: no unused packages, and the {after} MB of "
+                    self.finished_ok.emit(True, f"Nothing to remove: no unused packages or Flatpak parts, and the {after} MB of "
                                                 "downloads are the versions installed now (kept for repairs).")
         except Exception as e:
             self.finished_ok.emit(False, str(e))

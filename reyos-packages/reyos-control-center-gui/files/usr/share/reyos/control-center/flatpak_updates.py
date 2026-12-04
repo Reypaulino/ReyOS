@@ -1,6 +1,7 @@
 """Qt-free Flatpak update helpers: which installed apps have a newer version
 on their remote (what Discover shows), and a readable reason when
 `flatpak update` fails."""
+import os
 import platform
 import re
 import shutil
@@ -143,3 +144,56 @@ def explain_failure(output_lines):
         if m:
             return "Flatpak update failed: " + m.group(1).strip()
     return "Flatpak update failed -- see the log."
+
+
+# A deploy Flatpak gave up on (e.g. "No space left on device") stays behind as
+# <app|runtime>/<id>/<arch>/<branch>/.<64-hex commit>-<6 chars>; Flatpak never
+# deletes it, and on the laptop one was 800 MB (2026-12-04).
+FAILED_DEPLOY_RE = re.compile(r"\.[0-9a-f]{64}-[A-Za-z0-9]{6}")
+
+
+def failed_deploys(root, min_age=3600, now=None):
+    """Leftover folders of updates that failed while being put in place,
+    older than min_age seconds (so a running update's own folder is safe)."""
+    import time
+    now = time.time() if now is None else now
+    found = []
+    for kind in ("app", "runtime"):
+        for d in sorted(Path(root, kind).glob("*/*/*/.*")):
+            try:
+                if (FAILED_DEPLOY_RE.fullmatch(d.name) and not d.is_symlink() and d.is_dir()
+                        and now - d.lstat().st_mtime > min_age):
+                    found.append(d)
+            except OSError:
+                pass
+    return found
+
+
+def used_bytes():
+    """Disk space the user and system Flatpak installs take (files that are
+    hard links of each other, as in Flatpak's repo, counted once)."""
+    seen, total = set(), 0
+    for root in (SCOPES["user"], SCOPES["system"]):
+        for top, dirs, files in os.walk(root):
+            for name in dirs + files:
+                try:
+                    st = os.lstat(os.path.join(top, name))
+                except OSError:
+                    continue
+                if (st.st_dev, st.st_ino) not in seen:
+                    seen.add((st.st_dev, st.st_ino))
+                    total += st.st_blocks * 512
+    return total
+
+
+def remove_unused_user(run, emit):
+    """Deletes failed-update leftovers in the user install, then the runtimes
+    and extensions no installed app uses (`flatpak uninstall --unused`; pinned
+    ones such as the NVIDIA driver runtime stay). `run(cmd)` returns the exit
+    code, `emit(line)` logs. Returns True when it worked."""
+    for d in failed_deploys(SCOPES["user"]):
+        emit(f"Deleting what's left of a Flatpak update that didn't finish: {d}")
+        shutil.rmtree(d, ignore_errors=True)
+    if not SCOPES["user"].exists():
+        return True
+    return run(["flatpak", "uninstall", "--user", "--unused", "-y", "--noninteractive"]) == 0

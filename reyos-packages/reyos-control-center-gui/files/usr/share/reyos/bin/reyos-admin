@@ -3,7 +3,9 @@
 import os
 import pwd
 import re
+import shutil
 import subprocess
+import time
 import sys
 import tempfile
 from pathlib import Path
@@ -216,6 +218,26 @@ def clean_cache(args):
         if d.is_dir() and not d.is_symlink():
             subprocess.run(["rm", "-rf", "--", str(d)])
     return run("pacman", "-Sc", "--noconfirm")
+
+
+# Same rule as flatpak_updates.failed_deploys (this helper runs with -I, so it
+# can't import it): a deploy Flatpak gave up on, older than an hour.
+FAILED_DEPLOY_RE = re.compile(r"\.[0-9a-f]{64}-[A-Za-z0-9]{6}")
+
+
+def clean_flatpak(args):
+    need(not args, "usage: clean-flatpak")
+    root = Path("/var/lib/flatpak")
+    if not root.is_dir() or shutil.which("flatpak") is None:
+        print("No system Flatpak installation.")
+        return 0
+    for kind in ("app", "runtime"):
+        for d in (root / kind).glob("*/*/*/.*"):
+            if (FAILED_DEPLOY_RE.fullmatch(d.name) and not d.is_symlink() and d.is_dir()
+                    and time.time() - d.lstat().st_mtime > 3600):
+                print(f"Deleting what's left of a Flatpak update that didn't finish: {d}", flush=True)
+                shutil.rmtree(d, ignore_errors=True)
+    return run("flatpak", "uninstall", "--system", "--unused", "-y", "--noninteractive")
 
 
 # --- firewall -----------------------------------------------------------------
@@ -502,6 +524,7 @@ ACTIONS = {
     "remove-orphans": remove_orphans,
     "malware-setup": malware_setup,
     "clean-cache": clean_cache,
+    "clean-flatpak": clean_flatpak,
     "firewall": firewall,
     "remote-play-firewall": remote_play_firewall,
     "vpn": vpn,
