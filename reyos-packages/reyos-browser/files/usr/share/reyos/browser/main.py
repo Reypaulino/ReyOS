@@ -18,7 +18,7 @@ from pathlib import Path
 
 # Reyva's own version, shown in Settings. Bump it with every release (and the
 # Flatpak metainfo <release>); the .deb/Windows package numbers are separate.
-APP_VERSION = "0.1.15"
+APP_VERSION = "0.1.16"
 
 IS_WINDOWS = sys.platform == "win32"
 IS_FLATPAK = os.path.exists("/.flatpak-info")
@@ -2119,6 +2119,7 @@ class BrowserBackend(QObject):
             entries = [dict(entry) for entry in _load_webapp_index()]
         elif IS_FLATPAK:
             entries = []
+            learned_urls = {}
             for entry in _load_webapp_index():
                 # Launchers removed from the desktop side (e.g. GNOME's app
                 # grid) drop out of the list too.
@@ -2129,15 +2130,33 @@ class BrowserBackend(QObject):
                         desktop = _flatpak_file_launcher_path(_portal_launcher_id(entry["id"])).read_text(encoding="utf-8")
                     except OSError:
                         desktop = None
+                elif linux_dbus is None:
+                    desktop = None
                 else:
-                    desktop = linux_dbus.launcher_entry(f"{entry.get('launcher', '')}.desktop") if linux_dbus else None
+                    try:
+                        desktop = linux_dbus.launcher_state(f"{entry.get('launcher', '')}.desktop")
+                    except linux_dbus.PortalUnavailable:
+                        # The portal not answering doesn't mean the launcher
+                        # was removed: keep the app (its saved address, if any).
+                        entries.append(dict(entry))
+                        continue
                 if desktop is None:
                     continue
                 entry = dict(entry)
                 launch = reyva_core.parse_webapp_launch(reyva_core.desktop_entry_value(desktop, "Exec"))
                 if launch:
+                    if entry.get("url") != launch["url"]:
+                        learned_urls[entry["id"]] = launch["url"]
                     entry["url"] = launch["url"]
                 entries.append(entry)
+            # Kept in the index, so the app still opens from Reyva when the
+            # portal isn't answering.
+            if learned_urls:
+                index = _load_webapp_index()
+                for item in index:
+                    if item.get("id") in learned_urls:
+                        item["url"] = learned_urls[item["id"]]
+                _save_webapp_index(index)
         else:
             entries = []
             if WEBAPPS_DESKTOP_DIR.is_dir():
@@ -2201,6 +2220,10 @@ class BrowserBackend(QObject):
             if launch:
                 url, title, icon = launch["url"], launch["title"] or title, launch["icon"] or icon
         if not reyva_core.parse_webapp_launch(f'"--app-url={url}"'):
+            if IS_FLATPAK and not entry.get("file") and not url:
+                self.notify("Can't open the app right now",
+                            "Your desktop's launcher service isn't answering. Open the app from the app menu, or try again in a minute.")
+                return False
             self.installedWebAppsChanged.emit()
             self.notify("Can't open the app", "Its launcher is missing or damaged. Remove it in Web Apps and install the site again.")
             return False

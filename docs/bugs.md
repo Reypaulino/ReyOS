@@ -12,3 +12,5 @@ Owner: AnimeKai (`anikai.org`) videos stopped playing after switching from the F
 
 Dev VM: the first Install as App of the session left `xdg-desktop-portal` deadlocked (main thread in a futex wait, a `pool-5` worker in a nested main loop since the icon check; every portal call then timed out, so no "Create launcher" dialog and other Flatpak apps' portal calls hang too). `systemctl --user restart xdg-desktop-portal` fixed it; the next installs worked. Not reproduced a second time. Reyva 0.1.14 times out its portal calls and writes the launcher itself instead. Upstream bug, not reported yet.
 
+**Again on the laptop, 2026-12-04:** Install as App of ReyBeat at 16:52:57 (`xdg-desktop-portal-validate-icon: getpwuid_r(): failed due to unknown user id (1000)`), then every portal call got no reply until logout at 17:03: Reyva (`Settings.ReadAll`, `FileChooser version`), Dolphin (`Failed to register with host portal`). Reyva 0.1.16 no longer drops web apps or freezes on it, but Qt still waits ~25 s per portal call at Reyva's start (about 45 s before the window). Until fixed upstream: `systemctl --user restart xdg-desktop-portal` (or log out and back in).
+

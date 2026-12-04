@@ -67,6 +67,12 @@
   </requires>
 
   <releases>
+    <release version="0.1.16" date="2026-12-04">
+      <description>
+        <p>Reyva no longer freezes when the password wallet stops answering: it waits at most 10 seconds, then carries on without saved passwords for a minute.</p>
+        <p>Installed web apps no longer disappear from Reyva's list when the desktop's launcher service stops answering, and Reyva no longer stalls while checking them.</p>
+      </description>
+    </release>
     <release version="0.1.15" date="2026-12-04">
       <description>
         <p>Saved passwords now fill in on sites that show their sign-in form after the page loads, as most web apps do. When the site already shows a user name, only that account's password is filled in.</p>

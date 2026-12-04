@@ -349,6 +349,81 @@ class Backend(unittest.TestCase):
         self.assertFalse((main.WEBAPPS_DESKTOP_DIR / "com.reyapps.Reyva.reyos_webapp_z_33333333.desktop").exists())
 
 
+    # ---- a portal or wallet that stops answering (ReyOS 2026-12-04)
+    @unittest.skipIf(main is not None and main.linux_dbus is None, "jeepney helpers not available")
+    def test_portal_not_answering_keeps_web_apps(self):
+        state = self.flatpak_layout()
+        apps = [
+            {"id": "reyos-webapp-a-11111111", "name": "A", "launcher": "com.reyapps.Reyva.reyos_webapp_a_11111111", "icon": "", "comment": ""},
+            {"id": "reyos-webapp-b-22222222", "name": "B", "launcher": "com.reyapps.Reyva.reyos_webapp_b_22222222", "icon": "", "comment": ""},
+        ]
+        main._save_webapp_index(apps)
+        entry = '[Desktop Entry]\nName=A\nExec="flatpak" "run" "com.reyapps.Reyva" "--app-url=https://a.example/x" "--app-title=A"\n'
+
+        def answering(desktop_id):
+            return entry if "_a_" in desktop_id else None
+        with mock.patch.object(main.linux_dbus, "launcher_state", side_effect=answering):
+            self.backend.refreshWebApps()
+            self.assertEqual([a["id"] for a in self.backend.installedWebApps], ["reyos-webapp-a-11111111"])
+        # The address the portal gave is kept in Reyva's own list.
+        saved = {item["id"]: item for item in main._load_webapp_index()}
+        self.assertEqual(saved["reyos-webapp-a-11111111"]["url"], "https://a.example/x")
+        self.assertNotIn("url", saved["reyos-webapp-b-22222222"])
+
+        def stalled(desktop_id):
+            raise main.linux_dbus.PortalUnavailable("timeout")
+        notes = []
+        self.backend.notify = lambda title, message: notes.append(title)
+        with mock.patch.object(main.linux_dbus, "launcher_state", side_effect=stalled), \
+                mock.patch.object(main.subprocess, "Popen") as popen:
+            self.backend.refreshWebApps()
+            self.assertEqual([a["id"] for a in self.backend.installedWebApps], ["reyos-webapp-a-11111111", "reyos-webapp-b-22222222"])
+            self.assertTrue(self.backend.launchInstalledWebApp("reyos-webapp-a-11111111"))
+            self.assertIn("--app-url=https://a.example/x", popen.call_args[0][0])
+            self.assertFalse(self.backend.launchInstalledWebApp("reyos-webapp-b-22222222"))
+        self.assertEqual(notes, ["Can't open the app right now"])
+        self.assertEqual(len(main._load_webapp_index()), 2)
+
+    @unittest.skipIf(main is not None and main.linux_dbus is None, "jeepney helpers not available")
+    def test_dbus_calls_give_up_and_back_off(self):
+        ld = main.linux_dbus
+        calls = []
+
+        class Bus:
+            def __init__(self, error):
+                self.error = error
+
+            def send_and_get_reply(self, message, timeout=None):
+                calls.append(timeout)
+                raise self.error
+        self.addCleanup(setattr, ld, "_ss_stalled_until", 0.0)
+        self.addCleanup(setattr, ld, "_portal_stalled_until", 0.0)
+        with mock.patch.object(ld, "_bus", return_value=Bus(TimeoutError())):
+            with self.assertRaises(TimeoutError):
+                ld._call("/org/freedesktop/secrets", ld.SS_SERVICE, "ReadAlias", "s", ("default",))
+            with self.assertRaises(TimeoutError):  # not asked again for a while
+                ld._call("/org/freedesktop/secrets", ld.SS_SERVICE, "ReadAlias", "s", ("default",))
+            self.assertEqual(calls, [ld.SS_CALL_TIMEOUT])
+            with self.assertRaises(ld.PortalUnavailable):
+                ld.launcher_state("x.desktop")
+            with self.assertRaises(ld.PortalUnavailable):
+                ld.launcher_state("x.desktop")
+            self.assertEqual(calls, [ld.SS_CALL_TIMEOUT, ld.LAUNCHER_CHECK_TIMEOUT])
+            self.assertIsNone(ld.launcher_entry("x.desktop"))
+        # Waiting time over; the portal says the launcher is gone: None, no back-off.
+        ld._portal_stalled_until = 0.0
+        gone = ld.DBusErrorResponse.__new__(ld.DBusErrorResponse)
+        with mock.patch.object(ld, "_bus", return_value=Bus(gone)):
+            self.assertIsNone(ld.launcher_state("x.desktop"))
+            self.assertEqual(ld._portal_stalled_until, 0.0)
+        # The wallet's breaker: a vault read answers "nothing saved" instead of hanging.
+        ld._ss_stalled_until = 1e18
+        if main.secretstorage is ld:
+            vault = main._LinuxPasswordVault()
+            self.assertEqual(vault.get_credentials("https://a.example"), [])
+            self.assertEqual(vault.list_all_origins(), [])
+            self.assertFalse(vault.wallet_missing())
+
     def test_hosts_lines_with_trailing_comments(self):
         text = ("# header\n0.0.0.0 a.example #[tracking]\n0.0.0.0 b.example\t# note\n"
                 "127.0.0.1 localhost\n0.0.0.0 c.example\nplain.example\n0.0.0.0 x y z\n")

@@ -11,6 +11,7 @@ launchers to the host's app menu.
 """
 
 import os
+import time
 
 from jeepney import DBusAddress, MatchRule, message_bus, new_method_call
 from jeepney.io.blocking import Proxy, open_dbus_connection
@@ -35,9 +36,27 @@ def _bus():
     return _connection
 
 
+# Reyva calls the Secret Service on its UI thread (autofill on every page
+# load, Saved Passwords). With no limit, a wallet service that stops answering
+# (KWallet's ksecretd after a failed wallet-open on ReyOS, 2026-12-04) froze
+# Reyva until it was killed. After one timeout it isn't asked again for a
+# minute, so every page doesn't wait the full limit.
+SS_CALL_TIMEOUT = 10
+SS_RETRY_AFTER = 60
+_ss_stalled_until = 0.0
+
+
 def _call(path: str, interface: str, method: str, signature: str = "", body: tuple = ()):
+    global _ss_stalled_until
+    if time.monotonic() < _ss_stalled_until:
+        raise TimeoutError("The password wallet didn't answer; not asking again yet.")
     address = DBusAddress(path, bus_name=SS_BUS, interface=interface)
-    return unwrap_msg(_bus().send_and_get_reply(new_method_call(address, method, signature, body)))
+    try:
+        reply = _bus().send_and_get_reply(new_method_call(address, method, signature, body), timeout=SS_CALL_TIMEOUT)
+    except TimeoutError:
+        _ss_stalled_until = time.monotonic() + SS_RETRY_AFTER
+        raise
+    return unwrap_msg(reply)
 
 
 def _get_property(path: str, interface: str, name: str):
@@ -201,11 +220,40 @@ def uninstall_launcher(desktop_file_id: str) -> None:
     _portal_call(_bus(), "Uninstall", "sa{sv}", (desktop_file_id, {}))
 
 
-def launcher_entry(desktop_file_id: str) -> str | None:
-    """The desktop entry the portal stored for a launcher, or None if it's gone."""
+class PortalUnavailable(Exception):
+    """The portal didn't answer: the launcher may or may not still exist."""
+
+
+# A locked-up portal (2026-11-17 and 2026-12-04 on ReyOS) made every web app
+# vanish from Reyva's list, and Reyva froze 5 s per app each time it built it.
+LAUNCHER_CHECK_TIMEOUT = 3
+PORTAL_RETRY_AFTER = 60
+_portal_stalled_until = 0.0
+
+
+def launcher_state(desktop_file_id: str) -> str | None:
+    """The desktop entry the portal stored for a launcher, None if the portal
+    says it's gone. Raises PortalUnavailable when the portal doesn't answer."""
+    global _portal_stalled_until
+    if time.monotonic() < _portal_stalled_until:
+        raise PortalUnavailable("portal didn't answer a moment ago")
     try:
-        return str(_portal_call(_bus(), "GetDesktopEntry", "s", (desktop_file_id,), timeout=5)[0])
-    except (DBusErrorResponse, OSError, IndexError, TimeoutError):
+        return str(_portal_call(_bus(), "GetDesktopEntry", "s", (desktop_file_id,), timeout=LAUNCHER_CHECK_TIMEOUT)[0])
+    except DBusErrorResponse:
+        return None
+    except (TimeoutError, OSError) as error:
+        _portal_stalled_until = time.monotonic() + PORTAL_RETRY_AFTER
+        raise PortalUnavailable(str(error)) from error
+    except IndexError:
+        return None
+
+
+def launcher_entry(desktop_file_id: str) -> str | None:
+    """The desktop entry the portal stored for a launcher, or None if it's gone
+    or the portal didn't answer."""
+    try:
+        return launcher_state(desktop_file_id)
+    except PortalUnavailable:
         return None
 
 
@@ -220,8 +268,10 @@ __all__ = [
     "dynamic_launcher_version",
     "get_default_collection",
     "install_launcher",
+    "PortalUnavailable",
     "launcher_entry",
     "launcher_exists",
+    "launcher_state",
     "notify",
     "uninstall_launcher",
 ]

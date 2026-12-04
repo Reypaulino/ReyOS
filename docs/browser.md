@@ -2,7 +2,7 @@
 
 Reyva is ReyOS's private-by-default web browser: a native PySide6 / Qt Quick application on Qt WebEngine (Chromium). It is not a Firefox wrapper. The package and source folder are still called `reyos-browser` (renamed to Reyva on 2026-10-04).
 
-Current version: **0.1.15** (2026-12-04). `APP_VERSION` in `main.py` is shown in Settings; bump it with every release.
+Current version: **0.1.16** (2026-12-04; Flatpak only, the .deb/Windows builds stay 0.1.15 — nothing in 0.1.16 applies to them). `APP_VERSION` in `main.py` is shown in Settings; bump it with every release.
 
 ## Where it runs
 
