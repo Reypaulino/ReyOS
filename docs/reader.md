@@ -86,13 +86,7 @@ depends=('pyside6' 'qt6-webengine' 'qt6-webchannel' 'python-ebooklib' 'python-ra
 
 ### Ubuntu/Debian packaging (added 2026-09-10)
 
-Same self-contained-venv `.deb` shape as `reyos-browser`'s: a bundled Python venv under `/opt/reyos-reader/.venv` (built by copying the browser's already-working PySide6+QtWebEngine venv, then `pip install ebooklib rarfile pypdf pymupdf` into the copy — avoids a from-scratch PySide6 download), `/usr/bin/reyos-reader` launcher pointing at it, `/usr/share/applications/reyos-reader.desktop`. `apt` `Depends:` covers `unrar` plus the same Chromium/QtWebEngine runtime library set the browser's `.deb` needed (`libnspr4`, `libnss3`, `libxcb-cursor0`, etc. — Reader also embeds a `WebEngineView` for EPUB).
-
-**Real gap, same class already flagged for the browser**: the staging directory (`~/reyos-reader-deb`) lives entirely outside git, same as `~/reyos-browser-deb` — not version-controlled, so a future rebuild has no reviewable source of truth for `DEBIAN/control`/`postinst`. Still not brought into the repo (explicitly deferred for the browser's version 2026-09-10; the same call has applied here through many more version bumps since — worth revisiting given how much churn this directory has now seen).
-
-**Gotcha hit twice packaging into this exact venv (2026-09-12)**: the venv's own `bin/pip`/`bin/python3.12` scripts have a hardcoded shebang baked in at creation time (`#!/opt/reyos-browser/.venv/bin/python3` — this venv was originally created by copying the *browser's* venv, path and all, never updated). Calling `.venv/bin/pip install X` directly runs the wrong interpreter and silently tries to install into `/opt/reyos-browser/.venv` instead. Always invoke as `.venv/bin/python3 -m pip install X` — `bin/python3` itself is a plain symlink to the real system `/usr/bin/python3` and resolves `sys.prefix` correctly regardless of the directory's history; only the `pip`/`python3.12` **scripts** carry the stale shebang text.
-
-As of 2026-09-12, published through `reyos-reader-v1.0.0-17ubuntu1` on `Reypaulino/ReyOS` GitHub Releases (only the single newest Reader release is kept there — old ones are deleted as each new one is created, see the package-publish-pipeline reference). See "PDF find/highlight/annotations" and the pagination fix below for what's actually in the current build; too many incremental version bumps happened in a single session to itemize each one usefully here.
+Since 1.0.0-41ubuntu1 (2026-12-08) the packaging is tracked in `reyos-packages/reyos-reader/debian/`, same shape as `reyos-browser`'s: `postinst` builds `/opt/reyos-reader/.venv` from the pinned `requirements.txt` (needs internet), the launcher repairs a broken venv per user. Build with `debian/build.sh <pkgver>-<pkgrel>ubuntu1` on Ubuntu, test in a clean `ubuntu:24.04` container, publish as `reyos-reader-v<version>` with `--latest=false`, and delete the previous Reader release.
 
 ## Supported file formats
 

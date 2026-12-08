@@ -36,6 +36,7 @@ Rectangle {
             Controls.Label {
                 Layout.fillWidth: true
                 text: item.title
+                color: Kirigami.Theme.textColor  // the card is dark on light desktops too
                 font.bold: true
                 elide: Text.ElideRight
                 wrapMode: Text.Wrap
@@ -44,6 +45,7 @@ Rectangle {
             Item { Layout.fillHeight: true }
             Controls.Label {
                 text: Math.round(item.progress_percent) + "%"
+                color: Kirigami.Theme.textColor
                 opacity: 0.7
             }
             ReyOSProgressBar {

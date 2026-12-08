@@ -61,6 +61,7 @@ Rectangle {
         Controls.Label {
             Layout.fillWidth: true
             text: item.title
+            color: Kirigami.Theme.textColor  // the card is dark on light desktops too
             elide: Text.ElideRight
             wrapMode: Text.NoWrap
             font.bold: true
@@ -69,6 +70,7 @@ Rectangle {
             Layout.fillWidth: true
             visible: !!item.author
             text: item.author || ""
+            color: Kirigami.Theme.textColor
             elide: Text.ElideRight
             opacity: 0.7
             font.pointSize: Kirigami.Theme.smallFont.pointSize
@@ -91,6 +93,7 @@ Rectangle {
             Item { Layout.fillWidth: true }
             Controls.ToolButton {
                 icon.name: "edit-delete"
+                icon.color: Kirigami.Theme.textColor
                 Controls.ToolTip.visible: hovered
                 Controls.ToolTip.text: "Remove from library (keeps the file)"
                 onClicked: card.remove()

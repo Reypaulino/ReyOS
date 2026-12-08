@@ -1,0 +1,12 @@
+Package: reyos-reader
+Version: REPLACE_VERSION
+Section: text
+Priority: optional
+Architecture: amd64
+Maintainer: Rey Paulino
+Depends: python3 (>= 3.10), python3-venv, python3-pip, kdialog, libnotify-bin, unrar, libnspr4, libnss3, libxcb-cursor0, libatk1.0-0t64, libatk-bridge2.0-0t64, libcups2t64, libdrm2, libgbm1, libxcomposite1, libxdamage1, libxfixes3, libxrandr2, libxkbcommon0, libasound2t64, libpango-1.0-0, libcairo2, libxss1, libxtst6, fonts-liberation, libegl1, libxkbcommon-x11-0, libxcb-icccm4, libxcb-keysyms1, libxcb-shape0, libxcb-xkb1, libxkbfile1, libpulse0
+Description: ReyOS Reader -- EPUB, PDF, CBZ and CBR reader
+ Book, manga and comic reader from ReyOS, with PDF merge/split tools.
+ .
+ Builds its own Python virtual environment at install time (see postinst),
+ so installing needs an internet connection.
