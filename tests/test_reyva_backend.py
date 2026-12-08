@@ -53,6 +53,19 @@ class Backend(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.files, ignore_errors=True)
 
+    # ---- window identity
+    def test_web_app_window_is_named_after_its_launcher(self):
+        argv = ["main.py", "--app-url=http://192.168.1.5:8085/", "--app-title=My Admin"]
+        app_id = main._webapp_id("http://192.168.1.5:8085/", "My Admin")
+        with mock.patch.object(main, "IS_WINDOWS", False):
+            with mock.patch.object(main, "IS_FLATPAK", True):
+                self.assertEqual(main._qt_arguments(argv), ["main.py", "-name", main._portal_launcher_id(app_id), *argv[1:]])
+            with mock.patch.object(main, "IS_FLATPAK", False):
+                self.assertEqual(main._qt_arguments(argv), ["main.py", "-name", app_id, *argv[1:]])
+            self.assertEqual(main._qt_arguments(["main.py", "https://a.com/?x=1"]), ["main.py", "https://a.com/?x=1"])
+        with mock.patch.object(main, "IS_WINDOWS", True):
+            self.assertEqual(main._qt_arguments(argv), argv)
+
     # ---- bookmarks
     def test_chrome_style_export_with_folders(self):
         html = """<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>

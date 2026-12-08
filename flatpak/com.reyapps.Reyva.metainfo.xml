@@ -67,6 +67,11 @@
   </requires>
 
   <releases>
+    <release version="0.1.17" date="2026-12-07">
+      <description>
+        <p>Installed web apps show under their own icon in the dock on X11 desktops, instead of under Reyva's. Clicking the icon again brings the open window back instead of starting a second copy. Web apps you already installed are fixed too.</p>
+      </description>
+    </release>
     <release version="0.1.16" date="2026-12-04">
       <description>
         <p>Reyva no longer freezes when the password wallet stops answering: it waits at most 10 seconds, then carries on without saved passwords for a minute.</p>

@@ -18,7 +18,7 @@ from pathlib import Path
 
 # Reyva's own version, shown in Settings. Bump it with every release (and the
 # Flatpak metainfo <release>); the .deb/Windows package numbers are separate.
-APP_VERSION = "0.1.16"
+APP_VERSION = "0.1.17"
 
 IS_WINDOWS = sys.platform == "win32"
 IS_FLATPAK = os.path.exists("/.flatpak-info")
@@ -492,6 +492,23 @@ def _portal_launcher_id(app_id: str) -> str:
     with the Flatpak's own app ID. Also the web app window's Wayland app_id, so
     the dock shows the launcher's icon for it."""
     return "com.reyapps.Reyva." + app_id.replace("-", "_")
+
+
+def _webapp_window_id(app_id: str) -> str:
+    """Desktop file ID (and StartupWMClass) of a web app's launcher."""
+    return _portal_launcher_id(app_id) if IS_FLATPAK else app_id
+
+
+def _qt_arguments(argv: list[str]) -> list[str]:
+    """argv for QApplication. On X11 a window is matched to its launcher by
+    WM_CLASS, which Qt fills with "main.py" and the app's title; neither is the
+    launcher's StartupWMClass, so GNOME's dock showed web apps as Reyva. Qt's
+    -name sets the first part, which fixes launchers already installed too."""
+    values = dict(arg.split("=", 1) for arg in argv[1:] if arg.startswith(("--app-url=", "--app-title=")))
+    url = values.get("--app-url", "")
+    if IS_WINDOWS or not url:
+        return list(argv)
+    return [argv[0], "-name", _webapp_window_id(_webapp_id(url, values.get("--app-title", ""))), *argv[1:]]
 
 
 def _desktop_exec_safe(value: str) -> str:
@@ -2792,7 +2809,7 @@ def main():
     # Plasma's platform theme overrides QQuickStyle.setStyle() but honours this.
     os.environ["QT_QUICK_CONTROLS_STYLE"] = "Fusion"
     QtWebEngineQuick.initialize()
-    app = QApplication(sys.argv)
+    app = QApplication(_qt_arguments(sys.argv))
     app.setOrganizationName("ReyOS")
 
     app_url = ""
@@ -2836,7 +2853,7 @@ def main():
         if IS_WINDOWS:
             _set_windows_app_id(f"ReyApps.Reyva.{app_id}")
         app.setApplicationName(app_title or "ReyOS Web App")
-        app.setDesktopFileName(_portal_launcher_id(app_id) if IS_FLATPAK else app_id)
+        app.setDesktopFileName(_webapp_window_id(app_id))
         engine.rootContext().setContextProperty("appUrl", app_url)
         engine.rootContext().setContextProperty("appTitle", app_title or app_url)
         engine.rootContext().setContextProperty("appStorageName", app_id)
