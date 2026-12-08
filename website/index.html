@@ -1183,7 +1183,7 @@ sudo apt install ./reyos-scan_0.2.1_all.deb</code></pre>
       <p class="section-desc">A lightweight Arch/ReyOS terminal environment for Windows Subsystem for Linux 2 — ReyOS development, package building, dependency/script testing, and general dev tooling from a Windows machine, no VM required. <strong style="color:var(--text);">It does not replace the ReyOS desktop ISO</strong>: no KDE Plasma, no installer, no bootloader, no hardware drivers — WSL2 supplies its own kernel and there's no desktop session to boot into.</p>
 
       <div class="install-note" style="margin-bottom:32px;">
-        Built and verified with a real <code>pacstrap</code> run on the ReyOS Dev VM — three real bugs were found and fixed that way, not by guessing. It has <strong style="color:var(--text);">not</strong> yet been installed on a real Windows 11 + WSL2 machine, so treat the Windows-side steps below as untested until someone actually runs them.
+        Setup, updates and the Developer profile were tested in a container on Linux. It has <strong style="color:var(--text);">not</strong> yet been installed on a real Windows 11 + WSL2 machine, so treat the Windows-side steps below as untested until someone actually runs them.
       </div>
 
       <div class="cards-grid">
@@ -1191,7 +1191,7 @@ sudo apt install ./reyos-scan_0.2.1_all.deb</code></pre>
           <div class="platform-icon">🪟</div>
           <div class="platform-name">Windows (WSL2)</div>
           <p class="platform-desc">x86_64, no kernel/bootloader/desktop bundled — Minimal profile by default, with Developer and ReyOS Developer profiles offered at first run.</p>
-          <a href="https://github.com/Reypaulino/ReyOS/releases/tag/reyos-wsl-v2026.09.02" class="btn btn-ghost" target="_blank" rel="noopener">Download ReyOS-WSL-x86_64.wsl</a>
+          <a href="https://github.com/Reypaulino/ReyOS/releases/tag/reyos-wsl-v2026.12.08" class="btn btn-ghost" target="_blank" rel="noopener">Download ReyOS-WSL-x86_64.wsl</a>
         </div>
       </div>
 
@@ -1203,8 +1203,8 @@ sudo apt install ./reyos-scan_0.2.1_all.deb</code></pre>
         <li>
           <div class="install-step-body">
             <h4>Download and verify</h4>
-            <p>Grab <code>ReyOS-WSL-2026.09.02-x86_64.wsl</code> and its checksum from the GitHub Release above, then confirm it (PowerShell):</p>
-            <pre><code>Get-FileHash .\ReyOS-WSL-2026.09.02-x86_64.wsl -Algorithm SHA256</code></pre>
+            <p>Grab <code>ReyOS-WSL-2026.12.08-x86_64.wsl</code> and its checksum from the GitHub Release above, then confirm it (PowerShell):</p>
+            <pre><code>Get-FileHash .\ReyOS-WSL-2026.12.08-x86_64.wsl -Algorithm SHA256</code></pre>
             <p>Compare against the published <code>.sha256</code> file.</p>
           </div>
         </li>
@@ -1212,7 +1212,7 @@ sudo apt install ./reyos-scan_0.2.1_all.deb</code></pre>
           <div class="install-step-body">
             <h4>Install it</h4>
             <p>Use <code>wsl --import</code>, not <code>wsl --install --from-file</code> — real-tested on Windows 11, <code>--from-file</code> fails with <code>error_file_not_found</code> against this artifact (it targets Microsoft's newer packaged <code>.wsl</code> format, not a plain rootfs tarball). <code>--import</code> takes three separate things: a distro name, a new empty folder for WSL's own use, and the file you actually downloaded — point that last one at wherever it landed (Downloads, here):</p>
-            <pre><code>wsl --import ReyOS $env:LOCALAPPDATA\ReyOS-WSL $env:USERPROFILE\Downloads\ReyOS-WSL-2026.09.02-x86_64.wsl
+            <pre><code>wsl --import ReyOS $env:LOCALAPPDATA\ReyOS-WSL $env:USERPROFILE\Downloads\ReyOS-WSL-2026.12.08-x86_64.wsl
 wsl -d ReyOS</code></pre>
           </div>
         </li>
@@ -1228,7 +1228,7 @@ wsl -d ReyOS</code></pre>
             <p>WSL only picks up your new default user after a restart:</p>
             <pre><code>wsl -t ReyOS
 wsl -d ReyOS</code></pre>
-            <p>You're now in a ReyOS shell as your own user, with <code>sudo</code> and the ReyOS/CachyOS/Arch package repos configured.</p>
+            <p>You're now in a ReyOS shell as your own user, with <code>sudo</code> and the ReyOS and Arch package repos configured.</p>
           </div>
         </li>
       </ol>
