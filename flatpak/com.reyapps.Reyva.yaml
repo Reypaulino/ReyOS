@@ -69,4 +69,4 @@ modules:
     sources:
       - type: git
         url: https://github.com/Reypaulino/ReyOS.git
-        commit: 6a6f7029c7115a0b118e0512370812020e9f03f1
+        commit: b811d7347bda782567bda5b80bf7e2f13d14b0ff
