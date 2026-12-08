@@ -2,6 +2,13 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-08 — ReyOS Reader .deb 1.0.0-41ubuntu1, ReyOS WSL 2026.12.08
+
+Owner: "everything should be updated" (GitHub still had a September Reader .deb, WSL image and package bundle).
+
+- **Reader:** library cards had black text on their dark background on light desktops (labels used the desktop's text color). **Fix:** `Theme.textColor` in `LibraryCard.qml` / `ContinueReadingCard.qml` (pkgrel 41). Packaging now tracked in `debian/`. Tested in a clean `ubuntu:24.04` container: EPUB, PDF, CBZ open, a corrupt CBZ shows its message, titles readable in screenshots. CBR not tested. The Arch package is still 40.
+- **WSL:** `build.sh` needed the (deleted) Dev VM and shipped `[reyos-local]` switched off. It now builds in a container from the public signed repo, which stays on in the image; the pacman keyring (secret key) is made at first run instead of shipped. Tested in Docker only, not on Windows.
+
 ## 2026-12-07 — Reyva 0.1.17: installed web apps show under their own dock icon on X11 (Flatpak 0.1.17, .deb 0.1.0-132ubuntu1)
 
 Owner, Ubuntu 24.04 (GNOME 46, X11): "when I open SpectrumExplorer Admin it opens Reyva but not the web app".

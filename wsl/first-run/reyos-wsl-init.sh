@@ -26,6 +26,19 @@ echo
 echo "Welcome to ReyOS WSL — first-time setup."
 echo
 
+# --- package signing keys ----------------------------------------------
+# Made here, not shipped: the keyring holds a secret key unique to this install.
+# After a setup that was cut short, the finished keyring is kept.
+if [ ! -f "$MARKER_DIR/keyring-ready" ]; then
+    echo "Preparing package signing keys..."
+    rm -rf /etc/pacman.d/gnupg
+    pacman-key --init >/dev/null 2>&1
+    pacman-key --populate archlinux >/dev/null 2>&1
+    pacman-key --add /usr/share/reyos/reyos-signing-key.asc >/dev/null 2>&1
+    pacman-key --lsign-key 9A17D49EE3929AC6402337FA66E4085621026272 >/dev/null 2>&1
+    touch "$MARKER_DIR/keyring-ready"
+fi
+
 # --- username ---------------------------------------------------------
 while true; do
     read -r -p "Username: " REYOS_USER
@@ -53,7 +66,7 @@ PROFILE_CHOICE="${PROFILE_CHOICE:-1}"
 
 install_list() {
     mapfile -t pkgs < <(grep -vE '^\s*#|^\s*$' "$1")
-    pacman -Sy --needed --noconfirm "${pkgs[@]}"
+    pacman -Syu --needed --noconfirm "${pkgs[@]}"
 }
 
 case "$PROFILE_CHOICE" in
@@ -73,8 +86,7 @@ esac
 echo
 echo "ReyOS package repositories:"
 pacman-conf --repo-list | sed 's/^/  - /'
-echo "(reyos-local has no public host yet — see docs/wsl.md. Upstream"
-echo " Arch/CachyOS repos above are live and update normally.)"
+echo "Update any time with: sudo pacman -Syu"
 
 # --- default user --------------------------------------------------------
 sed -i "s/^default=.*/default=$REYOS_USER/" /etc/wsl.conf

@@ -5,8 +5,9 @@ Full architecture, compatibility classification, and testing status live in
 
 ```
 wsl/
-├── build.sh                  run as root on the ReyOS Dev VM — produces
+├── build.sh                  run as root on Arch or in a container — produces
 │                              ReyOS-WSL-<version>-x86_64.wsl
+├── pacman.conf               build + shipped repos (ReyOS signed, Arch)
 ├── wsl.conf                  shipped as /etc/wsl.conf
 ├── rootfs/                   overlay copied verbatim onto the built rootfs
 │   ├── etc/os-release
@@ -22,11 +23,4 @@ wsl/
 `reyos-dev-test` (installed to `/usr/local/bin` inside the image) is the
 package build/test helper — see `docs/wsl.md` "ReyOS package testing".
 
-Build:
-
-```
-sudo ./build.sh            # must run on the ReyOS Dev VM (Arch/CachyOS host)
-```
-
-Do not run `build.sh` anywhere else — it reuses the host's live
-`/etc/pacman.conf`, keyring, and mirrorlists on purpose.
+Build: `sudo ./build.sh` on Arch, or the `docker run` line at the top of `build.sh`.

@@ -3,12 +3,12 @@
 #
 # Builds ReyOS-WSL-<version>-x86_64.wsl from scratch via pacstrap.
 #
-# MUST run as root on an Arch/CachyOS machine with the same pacman.conf
-# already used to build the real ReyOS ISO (the ReyOS Dev VM) — this
-# script deliberately reuses the host's /etc/pacman.conf rather than
-# re-deriving mirrorlists/keyring from scratch, so ReyOS WSL always
-# tracks the same repos/trust as the rest of the project. See
-# docs/wsl.md "Build process".
+# Run as root on any Arch system, or in a container:
+#   docker run --rm --privileged -v "$PWD:/src:ro" -v /dev/shm/wsl:/work \
+#     -e REYOS_WSL_WORK=/work/w -e REYOS_WSL_OUT=/work/out archlinux:latest \
+#     sh -c 'pacman -Syu --noconfirm arch-install-scripts && /src/wsl/build.sh'
+# Packages come from wsl/pacman.conf (ReyOS's signed repo + Arch), which is
+# also what the image ships. See docs/wsl.md "Build process".
 #
 # Usage: sudo ./build.sh [version]
 #   version defaults to today's date (YYYY.MM.DD), matching reyos-iso.
@@ -32,7 +32,11 @@ for tool in pacstrap arch-chroot tar sha256sum; do
     command -v "$tool" &>/dev/null || { echo "Missing required tool: $tool (install arch-install-scripts)" >&2; exit 1; }
 done
 
-[ -f /etc/pacman.conf ] || { echo "No /etc/pacman.conf on this host — run on the ReyOS Dev VM, not here." >&2; exit 1; }
+CONF="$SCRIPT_DIR/pacman.conf"
+KEY="$SCRIPT_DIR/../reyos-iso/airootfs/usr/share/reyos/reyos-signing-key.asc"
+KEY_ID=9A17D49EE3929AC6402337FA66E4085621026272
+MIRROR='Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch'
+[ -f "$CONF" ] && [ -f "$KEY" ] || { echo "Missing $CONF or $KEY" >&2; exit 1; }
 
 echo "== ReyOS WSL build $VERSION =="
 echo "work:     $WORK"
@@ -67,43 +71,26 @@ mount --bind "$ROOTFS" "$ROOTFS"
 # --- bootstrap base userspace -----------------------------------------------
 # `base` (Arch's own meta-package) deliberately excludes the `linux` kernel
 # package — WSL supplies its own kernel, so we never pull one in here.
+# reyos-terminal is the one reyos-* package that makes sense without a desktop.
 mapfile -t MINIMAL_PKGS < <(grep -vE '^\s*#|^\s*$' "$SCRIPT_DIR/package-lists/minimal.txt")
-pacstrap -C /etc/pacman.conf -c "$ROOTFS" base "${MINIMAL_PKGS[@]}"
+pacman-key --init
+pacman-key --populate archlinux
+pacman-key --add "$KEY"
+pacman-key --lsign-key "$KEY_ID"
+echo "$MIRROR" > "$WORK/mirrorlist"
+sed "s|/etc/pacman.d/mirrorlist|$WORK/mirrorlist|" "$CONF" > "$WORK/pacman.conf"
+# -G: don't copy this machine's keyring (see "identity" below)
+pacstrap -C "$WORK/pacman.conf" -G -M -c "$ROOTFS" base "${MINIMAL_PKGS[@]}" reyos-terminal
 
-# --- reuse this host's pacman config/keyring/mirrors verbatim --------------
-cp /etc/pacman.conf "$ROOTFS/etc/pacman.conf"
-cp -a /etc/pacman.d/. "$ROOTFS/etc/pacman.d/"
-arch-chroot "$ROOTFS" pacman-key --init
-arch-chroot "$ROOTFS" pacman-key --populate archlinux
-
-# --- bake in WSL-compatible reyos-* packages, if this host has them built --
-# Uses the host's own [reyos-local] stanza (already in $ROOTFS/etc/pacman.conf,
-# still active at this point) verbatim by bind-mounting the same absolute
-# path into the chroot, rather than copying+renaming — that would leave the
-# repo's existing reyos-local.db pointing at a name pacman never looks for.
-LOCAL_REPO="/home/reyrubi/reyos-build/local-repo"
-REYOS_WSL_PKGS=(reyos-terminal)
-if [ -d "$LOCAL_REPO" ]; then
-    echo "== baking in reyos-* packages from $LOCAL_REPO =="
-    mkdir -p "$ROOTFS$LOCAL_REPO"
-    mount --bind "$LOCAL_REPO" "$ROOTFS$LOCAL_REPO"
-    arch-chroot "$ROOTFS" pacman -Sy --needed --noconfirm "${REYOS_WSL_PKGS[@]}" || \
-        echo "WARNING: could not install ${REYOS_WSL_PKGS[*]} — continuing without them (not fatal, WSL image is still valid)"
-    umount "$ROOTFS$LOCAL_REPO"
-    rmdir -p --ignore-fail-on-non-empty "$ROOTFS$LOCAL_REPO" 2>/dev/null || true
-else
-    echo "No local repo at $LOCAL_REPO — shipping without pre-baked reyos-* packages."
-fi
-
-# reyos-local is a file:// path local to this build machine (known gap —
-# there is no publicly hosted reyos-local repo yet, see docs/bugs.md).
-# Shipping that stanza active would make pacman fail to sync on every
-# other machine, so comment it out in the artifact now that baking is done;
-# upstream Arch/CachyOS repos above it are unaffected and update normally.
-sed -i '/^\[reyos-local\]/,/^Server/ s/^/#/' "$ROOTFS/etc/pacman.conf"
+install -Dm644 "$CONF" "$ROOTFS/etc/pacman.conf"
+echo "$MIRROR" > "$ROOTFS/etc/pacman.d/mirrorlist"
+install -Dm644 "$KEY" "$ROOTFS/usr/share/reyos/reyos-signing-key.asc"
 
 # --- ReyOS branding + WSL configuration overlay -----------------------------
-cp -a "$SCRIPT_DIR/rootfs/." "$ROOTFS/"
+# os-release is a symlink into /usr/lib, which package updates overwrite
+rm -f "$ROOTFS/etc/os-release"
+cp -a --no-preserve=ownership "$SCRIPT_DIR/rootfs/." "$ROOTFS/"
+chmod 755 "$ROOTFS/usr/local/bin/"*
 install -Dm644 "$SCRIPT_DIR/wsl.conf" "$ROOTFS/etc/wsl.conf"
 install -Dm755 "$SCRIPT_DIR/first-run/reyos-wsl-init.sh" "$ROOTFS/usr/local/bin/reyos-wsl-init"
 install -d -m755 "$ROOTFS/usr/share/reyos-wsl/package-lists"
@@ -120,14 +107,17 @@ echo "reyos" > "$ROOTFS/etc/hostname"
 # (not `pacman -Scc` — it prompts for confirmation even with --noconfirm on
 # this pacman version; a direct rm is simpler and always non-interactive)
 rm -f "$ROOTFS/etc/machine-id"
-rm -rf "$ROOTFS"/var/log/*.log "$ROOTFS"/var/cache/pacman/pkg/*
+# pacman's keyring holds a secret signing key: every install makes its own on
+# first run (reyos-wsl-init), so it must not ship in a public image.
+rm -rf "$ROOTFS/etc/pacman.d/gnupg"
+rm -rf "$ROOTFS"/var/log/*.log "$ROOTFS"/var/cache/pacman/pkg/* "$ROOTFS"/var/lib/pacman/sync/*
 
 cleanup_mounts
 trap - EXIT
 
 # --- package artifact --------------------------------------------------
 tar --numeric-owner --xattrs -C "$ROOTFS" -czf "$ARTIFACT" .
-sha256sum "$ARTIFACT" | tee "$ARTIFACT.sha256"
+(cd "$OUT" && sha256sum "${ARTIFACT##*/}" | tee "$ARTIFACT.sha256")
 
 echo
 echo "== done =="

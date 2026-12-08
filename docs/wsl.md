@@ -20,27 +20,20 @@ Build tree: [`wsl/`](../wsl/). Directory map + quick build command in
 
 ## Architecture
 
-`wsl/build.sh` runs **on the ReyOS Dev VM** (or any Arch/CachyOS host that
-already has this repo's `pacman.conf` — cachyos + core/extra repos, keyring,
-mirrorlists) and:
+`wsl/build.sh` runs as root on any Arch system or in a privileged
+`archlinux` container (command at the top of the script) and:
 
-1. `pacstrap`s a minimal Arch userspace (`base` + `package-lists/minimal.txt`)
-   into a fresh rootfs. `base` deliberately excludes the `linux` kernel
-   package — WSL2 supplies its own kernel, ReyOS WSL never ships one.
-2. Copies the host's live `pacman.conf`/keyring/mirrorlists into the rootfs
-   verbatim, so ReyOS WSL always tracks the same repos and trust as the ISO
-   and Dev VM — no separate mirror config to keep in sync.
-3. Comments out `[reyos-local]` in the shipped copy (see "Package
-   repositories" below — that stanza is a `file://` path local to the build
-   machine and would break `pacman -Sy` on every other machine).
-4. If a local `reyos-local` repo is present on the build host, bakes a small
-   set of WSL-compatible `reyos-*` packages directly into the image via a
-   temporary repo stanza, then removes that stanza again. Best-effort — a
-   missing local repo does not fail the build.
-5. Applies the ReyOS WSL branding/config overlay (`wsl/rootfs/`), the
+1. `pacstrap`s a minimal Arch userspace (`base` + `package-lists/minimal.txt`
+   + `reyos-terminal`) into a fresh rootfs. `base` deliberately excludes the
+   `linux` kernel package — WSL2 supplies its own kernel.
+2. Takes every package from `wsl/pacman.conf`: ReyOS's public signed repo,
+   then Arch `core`/`extra`. The image ships the same file.
+3. Ships the public ReyOS signing key but **no pacman keyring**: it holds a
+   secret key, so first-run setup creates one per install.
+4. Applies the ReyOS WSL branding/config overlay (`wsl/rootfs/`), the
    `/etc/wsl.conf` template, the first-run script, and the package-list
    files profiles read from at first run.
-6. Sets locale/hostname, strips `machine-id` and the pacman package cache,
+5. Sets locale/hostname, strips `machine-id` and the pacman package cache,
    and tars the rootfs into `ReyOS-WSL-<version>-x86_64.wsl` + a
    `.sha256` checksum.
 
@@ -110,24 +103,9 @@ actual GUI launch and a recorded result.
 
 ## Package repositories
 
-ReyOS WSL's `pacman.conf` is a copy of the Dev VM's own: `cachyos-v3`,
-`cachyos-core-v3`, `cachyos-extra-v3`, `cachyos`, `core`, `extra` are all
-live and update normally via `pacman -Syu`.
-
-`[reyos-local]` is present in the file **but commented out**. It points at
-`file:///home/reyrubi/reyos-build/local-repo`, which only exists on the
-build machine — there is no publicly hosted `reyos-local` repo yet (a known,
-already-tracked gap, see `docs/bugs.md` and `docs/DEVELOPER.md`'s "Known
-gotchas"). This means:
-
-- Upstream Arch/CachyOS packages update fine via `pacman -Syu`.
-- A handful of WSL-compatible `reyos-*` packages (currently just
-  `reyos-terminal`) are baked directly into the image at build time,
-  best-effort, from whatever's in the build host's local repo at build
-  time — they do **not** get live updates inside a running WSL instance.
-- Rebuilding other `reyos-*` packages inside WSL itself (for testing) is
-  exactly what `reyos-dev-test` + the ReyOS Developer profile are for — see
-  below.
+`wsl/pacman.conf`: `[reyos-local]` (https://reypaulino.github.io/ReyOS/,
+signatures required), then Arch `core` and `extra`. `sudo pacman -Syu` updates
+everything, `reyos-*` packages included. No CachyOS repos since 2026.12.08.
 
 ## WSL configuration (`/etc/wsl.conf`)
 
@@ -268,8 +246,8 @@ WSL at all, see the table above).
 
 ## Security
 
-- No unsigned repositories — `pacman.conf`'s `SigLevel` and keyring are
-  copied verbatim from the trusted Dev VM config, not weakened.
+- No unsigned repositories. The pacman keyring is created on first run, so
+  no two installs share its secret key.
 - No Windows firewall/credential/security-policy changes are made by any
   script in `wsl/`.
 - No service is exposed publicly by default — `openssh` (client) is
@@ -425,6 +403,13 @@ a change as done. ReyOS WSL exists specifically to avoid full ISO rebuilds
 for simple userspace bugs — it is not a substitute for the VM/ISO cycle
 when a change touches boot, the desktop session, or hardware.
 
+## Build 2026.12.08
+
+Built in an `archlinux` container (237 MB, sha256 `48b3e004…`). Tested by importing the
+image into Docker: first-run wizard with the Developer profile, default user,
+`sudo pacman -Syu`, gcc/Python/Node, signature check on a `reyos-*` package.
+**Not tested on Windows**: the checklist above still applies.
+
 ## Build verification (ReyOS Dev VM, 2026-09-02)
 
 `wsl/build.sh` was actually run as root on the ReyOS Dev VM (not just
@@ -481,7 +466,6 @@ environment), see the checklist below.
 | 13 | update/relaunch works | NOT TESTED — WINDOWS WSL2 MACHINE REQUIRED |
 | 14 | artifact checksum generated | **PASS** — real sha256 produced, see above |
 
-**Next session**: transfer `ReyOS-WSL-2026.09.02-x86_64.wsl` (or a fresh
-rebuild) from the ReyOS Dev VM to an actual Windows 11 + WSL2 machine and
+**Next session**: take `ReyOS-WSL-2026.12.08-x86_64.wsl` to an actual Windows 11 + WSL2 machine and
 work through the "Required real-machine tests" checklist above, updating
 each row from NOT TESTED to PASS/FAIL as it's actually exercised.
