@@ -2,6 +2,16 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-07 — Reyva 0.1.17: installed web apps show under their own dock icon on X11 (Flatpak 0.1.17, .deb 0.1.0-132ubuntu1)
+
+Owner, Ubuntu 24.04 (GNOME 46, X11): "when I open SpectrumExplorer Admin it opens Reyva but not the web app".
+
+- **Root cause:** the web app did start, but its window had `WM_CLASS = "main.py", "<title>"` while the launcher says `StartupWMClass=<launcher id>` (Flatpak `com.reyapps.Reyva.reyos_webapp_…`, .deb `reyos-webapp-…`). With no match, GNOME on X11 most likely falls back to the Flatpak's own app, Reyva. On Wayland the app_id (`setDesktopFileName`) already carries the launcher's ID.
+- **Fix:** `main.py` passes Qt `-name <launcher id>` for web-app windows (`_qt_arguments`), which sets the WM_CLASS instance. Launchers already installed match without a reinstall; the class stays the title. The browser window is unchanged (`"main.py", "Reyva"`). Windows isn't affected and wasn't rebuilt.
+- **Tested:** `test_reyva_backend` + `test_reyva_core` 52 run, OK, 3 skipped (new: the name for Flatpak, .deb, normal browser, Windows). WM_CLASS read on Xvfb from the built Flatpak and from the .deb in a clean `ubuntu:24.04` container: both match their launchers.
+- **Gotcha:** a Flatpak installed in a separate `FLATPAK_USER_DIR` never opens a window in the normal session: Chromium's sandbox starts its processes through the session's `flatpak-portal`, which doesn't see that installation (`error: app/… not installed`), yet Reyva keeps running. So the 30 s offscreen run (also in `rebuild.sh`) proves only that it starts. For a window, run it inside `dbus-run-session` with `FLATPAK_USER_DIR` set.
+- **Not tested:** how the real GNOME dock groups the windows.
+
 ## 2026-12-04 — Reyva 0.1.16: no freeze when the password wallet or the desktop portal stops answering; web apps stay listed (Flatpak only)
 
 Owner, from the ReyOS laptop (`~/reyos-audit/START-HERE12-4⁄26.md`): "keep freezing after the new version 1.15", "all apps has been deleted". Read from Ubuntu with the ReyOS partition mounted.
