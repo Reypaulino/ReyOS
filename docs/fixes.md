@@ -6,7 +6,7 @@ Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what
 
 Owner: "everything should be updated" (GitHub still had a September Reader .deb, WSL image and package bundle).
 
-- **Reader:** library cards had black text on their dark background on light desktops (labels used the desktop's text color). **Fix:** `Theme.textColor` in `LibraryCard.qml` / `ContinueReadingCard.qml` (pkgrel 41). Packaging now tracked in `debian/`. Tested in a clean `ubuntu:24.04` container: EPUB, PDF, CBZ open, a corrupt CBZ shows its message, titles readable in screenshots. CBR not tested. The Arch package is still 40.
+- **Reader:** library cards had black text on their dark background on light desktops (labels used the desktop's text color). **Fix:** `Theme.textColor` in `LibraryCard.qml` / `ContinueReadingCard.qml` (pkgrel 41). Packaging now tracked in `debian/`. Tested in a clean `ubuntu:24.04` container: EPUB, PDF, CBZ open, a corrupt CBZ shows its message, titles readable in screenshots. CBR not tested. Arch `reyos-reader` 1.0.0-41 published the same day (`reyos-pages` `31034a87`): built in an `archlinux` container, 40 → 41 update and the same files tested on snapshot 2026/12/05, live database and signature checked.
 - **WSL:** `build.sh` needed the (deleted) Dev VM and shipped `[reyos-local]` switched off. It now builds in a container from the public signed repo, which stays on in the image; the pacman keyring (secret key) is made at first run instead of shipped. Tested in Docker only, not on Windows.
 
 ## 2026-12-07 — Reyva 0.1.17: installed web apps show under their own dock icon on X11 (Flatpak 0.1.17, .deb 0.1.0-132ubuntu1)
