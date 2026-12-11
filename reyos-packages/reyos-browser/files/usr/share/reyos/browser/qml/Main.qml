@@ -131,7 +131,9 @@ ApplicationWindow {
         persistentCookiesPolicy: WebEngineProfile.NoPersistentCookies
         downloadPath: window.downloadsPath
         onDownloadRequested: function(download) {
+            var view = download.view
             window.startDownload(download)
+            Qt.callLater(window.closeDownloadOnlyTab, view)
         }
     }
 
@@ -601,6 +603,34 @@ ApplicationWindow {
         tabs.append({ pageUrl: String(pageUrl), pageTitle: "Loading…", readerOriginalUrl: "", keepAlive: false })
         if (select) {
             tabBar.currentIndex = tabs.count - 1
+        }
+    }
+
+    // target="_blank" links and window.open() after a click. Qt drops them
+    // without a handler, so those links (many download buttons) did nothing.
+    function openRequestedTab(request) {
+        if (!request.userInitiated) {
+            return
+        }
+        tabs.append({ pageUrl: "about:blank", pageTitle: "Loading…", readerOriginalUrl: "", keepAlive: false })
+        var openerIndex = tabBar.currentIndex
+        var view = pages.itemAt(tabs.count - 1)
+        view.openerIndex = openerIndex
+        request.openIn(view)
+        if (request.destination !== WebEngineNewWindowRequest.InNewBackgroundTab) {
+            tabBar.currentIndex = tabs.count - 1
+        }
+    }
+
+    // A tab opened only for a download has no page to show: close it.
+    function closeDownloadOnlyTab(view) {
+        for (var i = 0; view && i < tabs.count; ++i) {
+            if (pages.itemAt(i) === view && view.openerIndex >= 0 && /^(about:blank)?$/.test(String(view.url))) {
+                var back = view.openerIndex
+                tabs.remove(i)
+                tabBar.currentIndex = Math.min(back, tabs.count - 1)
+                return
+            }
         }
     }
 
@@ -3655,6 +3685,9 @@ ApplicationWindow {
                 settings.pluginsEnabled: true
                 settings.fullScreenSupportEnabled: true
 
+                // Set on a tab opened by a page: the tab to go back to.
+                property int openerIndex: -1
+                onNewWindowRequested: function(request) { window.openRequestedTab(request) }
                 onFullScreenRequested: function(request) {
                     request.accept()
                     window.setPageFullScreen(request.toggleOn)

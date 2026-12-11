@@ -67,6 +67,12 @@
   </requires>
 
   <releases>
+    <release version="0.1.19" date="2026-12-11">
+      <description>
+        <p>Downloads work in installed web-app windows: the window asking where to save opens, the toolbar shows the progress, and closing the window during a download asks first. Before, those downloads were silently dropped.</p>
+        <p>Links that open in a new tab work again, in the main window and in web apps (a small second window there, with the same sign-in). Sites can open such a tab or window only when you click.</p>
+      </description>
+    </release>
     <release version="0.1.18" date="2026-12-11">
       <description>
         <p>Installing a web app no longer goes through the desktop's launcher service, which could lock up on ReyOS and leave Reyva without a window for minutes. Reyva adds the launcher itself after you confirm in its own window; web apps you already installed stay as they are.</p>

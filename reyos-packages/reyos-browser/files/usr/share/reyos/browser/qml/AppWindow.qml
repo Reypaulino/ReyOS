@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -40,12 +41,143 @@ ApplicationWindow {
         onActivated: view.triggerWebAction(WebEngineView.ExitFullScreen)
     }
 
+    // Downloads work as in the main window (Main.qml's startDownload): without
+    // a handler Qt drops them silently. There is no downloads page here, so the
+    // toolbar shows the progress and notifications say where the file went.
+    readonly property string downloadsPath: StandardPaths.writableLocation(StandardPaths.DownloadLocation).toString().replace(/^file:\/\//, "")
+    property var downloadTargets: ({})
+    property int activeDownloads: 0
+    property string downloadStatus: ""
+
+    function startDownload(download) {
+        download.downloadDirectory = downloadsPath
+        var target = ""
+        if (browserBackend.askDownloadLocation) {
+            target = browserBackend.chooseDownloadLocation(download.downloadFileName)
+            if (target === "") {
+                download.cancel()
+                return
+            }
+            if (browserBackend.canDownloadInto(target)) {
+                var slash = target.lastIndexOf("/")
+                download.downloadDirectory = target.slice(0, slash)
+                download.downloadFileName = target.slice(slash + 1)
+                target = ""
+            }
+        }
+        // Still set: a folder Reyva can't write to, so move it there at the end.
+        if (target !== "") {
+            downloadTargets[download.id] = target
+        }
+        activeDownloads += 1
+        download.receivedBytesChanged.connect(function() { appWindow.showProgress(download) })
+        download.isFinishedChanged.connect(function() {
+            if (download.isFinished) {
+                appWindow.finishDownload(download)
+            }
+        })
+        showProgress(download)
+        download.accept()
+        browserBackend.notify("Download started", download.downloadFileName + " is saving to " + (target !== "" ? "Downloads first" : download.downloadDirectory))
+    }
+
+    function showProgress(download) {
+        downloadStatus = download.downloadFileName + (download.totalBytes > 0
+            ? " · " + Math.floor(100 * download.receivedBytes / download.totalBytes) + "%"
+            : " · " + Math.floor(download.receivedBytes / 1048576) + " MB")
+    }
+
+    function finishDownload(download) {
+        var target = downloadTargets[download.id] || ""
+        delete downloadTargets[download.id]
+        if (download.state === WebEngineDownloadRequest.DownloadCompleted) {
+            if (target !== "") {
+                downloadStatus = "Moving " + download.downloadFileName + "…"
+                browserBackend.moveDownload(download.id, download.downloadDirectory + "/" + download.downloadFileName, target)
+                return
+            }
+            browserBackend.notify("Download finished", download.downloadFileName + " is ready in " + download.downloadDirectory)
+        } else if (download.state !== WebEngineDownloadRequest.DownloadCancelled) {
+            browserBackend.notify("Download failed", download.downloadFileName + " could not be saved: " + download.interruptReasonString)
+        }
+        activeDownloads = Math.max(0, activeDownloads - 1)
+    }
+
+    Connections {
+        target: browserBackend
+        function onDownloadMoved(downloadId, path, shownPath, ok) {
+            appWindow.activeDownloads = Math.max(0, appWindow.activeDownloads - 1)
+            var name = path.split("/").pop()
+            browserBackend.notify("Download finished", ok ? name + " is saved" : name + " couldn't be moved, so it's in Downloads")
+        }
+    }
+
+    // Closing the window ends the process, and its downloads with it.
+    property bool closeAnyway: false
+    onClosing: function(close) {
+        if (activeDownloads > 0 && !closeAnyway) {
+            close.accepted = false
+            closeDialog.open()
+        }
+    }
+
+    // target="_blank" links and window.open() after a click: many download
+    // buttons are one. Same profile, so the site's sign-in still applies.
+    // The open second windows. A window made with createObject(null) that
+    // nothing refers to is deleted by the JavaScript garbage collector, so it
+    // (and a sign-in or download in it) could vanish at any moment.
+    property var childWindows: []
+
+    function openChildWindow(request) {
+        if (!request.userInitiated) {
+            return
+        }
+        var child = childWindowComponent.createObject(null)
+        childWindows.push(child)
+        request.openIn(child.page)
+    }
+
+    function forgetChildWindow(child) {
+        var i = childWindows.indexOf(child)
+        if (i >= 0) {
+            childWindows.splice(i, 1)
+        }
+    }
+
+    Component {
+        id: childWindowComponent
+        Window {
+            id: childWindow
+            property alias page: childView
+            width: 1000
+            height: 680
+            visible: true
+            color: "#15110E"
+            title: childView.title.length ? childView.title : appTitle
+            onClosing: {
+                appWindow.forgetChildWindow(childWindow)
+                destroy()
+            }
+            WebEngineView {
+                id: childView
+                anchors.fill: parent
+                profile: appProfile
+                Component.onCompleted: userScripts.collection = view.userScripts.collection
+                settings.javascriptCanOpenWindows: false
+                settings.pdfViewerEnabled: true
+                settings.pluginsEnabled: true
+                onNewWindowRequested: function(request) { appWindow.openChildWindow(request) }
+                onWindowCloseRequested: childWindow.close()
+            }
+        }
+    }
+
     function isMinimized() {
         return appWindow.visibility === Window.Minimized
     }
 
     function canFreeze() {
-        return browserBackend.lowMemoryMode && isMinimized() && !keepRunning && !view.recentlyAudible
+        return browserBackend.lowMemoryMode && isMinimized() && !keepRunning && activeDownloads === 0 && !view.recentlyAudible
     }
 
     function updateLifecycle() {
@@ -96,6 +228,16 @@ ApplicationWindow {
         storageName: appStorageName
         persistentCookiesPolicy: WebEngineProfile.AllowPersistentCookies
         httpCacheType: WebEngineProfile.DiskHttpCache
+        downloadPath: appWindow.downloadsPath
+        onDownloadRequested: function(download) {
+            // A new window opened only for this file has no page to show.
+            var opener = download.view
+            if (opener && opener !== view && /^(about:blank)?$/.test(String(opener.url))) {
+                opener.Window.window.hide()
+                Qt.callLater(function() { opener.Window.window.close() })
+            }
+            appWindow.startDownload(download)
+        }
     }
 
     ColumnLayout {
@@ -109,6 +251,15 @@ ApplicationWindow {
             background: Rectangle { color: (lookPalette.accentSurfaceRaised || "#302217") }
             contentItem: RowLayout {
                 spacing: 3
+                Label {
+                    visible: appWindow.activeDownloads > 0
+                    text: "Downloading " + appWindow.downloadStatus + (appWindow.activeDownloads > 1 ? "  (+" + (appWindow.activeDownloads - 1) + " more)" : "")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    color: "#F4D5A8"
+                    leftPadding: 8
+                    Layout.maximumWidth: appWindow.width - 140
+                }
                 Item { Layout.fillWidth: true }
                 ToolButton {
                     id: keepRunningButton
@@ -179,6 +330,7 @@ ApplicationWindow {
                 appWindow.setPageFullScreen(request.toggleOn)
             }
             onUrlChanged: browserBackend.setCurrentSite(url.toString())
+            onNewWindowRequested: function(request) { appWindow.openChildWindow(request) }
             onPrintRequested: appWindow.printPage()
             onPrintRequestedByFrame: function(frame) { appWindow.printPage() }
             onPdfPrintingFinished: function(filePath, success) {
@@ -189,6 +341,30 @@ ApplicationWindow {
                 browserBackend.finishPrintJob(filePath, view.title, success, "print")
             }
             onLifecycleStateChanged: appWindow.lifecycleActiveChanged(lifecycleState === WebEngineView.LifecycleState.Active)
+        }
+    }
+
+    Dialog {
+        id: closeDialog
+        title: "A download is still running"
+        modal: true
+        width: 420
+        anchors.centerIn: parent
+        padding: 18
+        background: Rectangle { color: (lookPalette.accentSurfaceRaised || "#302217"); border.color: (lookPalette.accentBorder || "#8E5A2E"); border.width: 1; radius: 12 }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Label {
+                text: "Closing this window stops the download."
+                wrapMode: Text.Wrap
+                color: "#FFF3E6"
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { text: "Stop and close"; onClicked: { appWindow.closeAnyway = true; appWindow.close() } }
+                Button { text: "Keep downloading"; onClicked: closeDialog.close() }
+            }
         }
     }
 
@@ -256,7 +432,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Right"; onActivated: if (view.canGoForward) view.goForward() }
     Shortcut { sequence: StandardKey.Forward; onActivated: if (view.canGoForward) view.goForward() }
     Shortcut { sequence: StandardKey.Refresh; onActivated: view.reload() }
-    Shortcut { sequence: StandardKey.Quit; onActivated: Qt.quit() }
+    Shortcut { sequence: StandardKey.Quit; onActivated: appWindow.close() }
     Shortcut { sequence: StandardKey.Print; onActivated: appWindow.printPage() }
 
     property string printJobPath: ""
