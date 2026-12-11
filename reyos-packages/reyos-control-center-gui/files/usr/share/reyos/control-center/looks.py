@@ -6,10 +6,12 @@ every login, where going through main.py cost ~0.6 s just loading PySide6
 (measured on the Dev VM and ReyOS-Test) before doing any real work."""
 import colorsys
 import configparser
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 LOOKS_DIR = Path("/usr/share/reyos/looks")
@@ -32,6 +34,32 @@ _PANEL_FILL_DARK = "#14100d"
 _PANEL_FILL_LIGHT = "#eff0f1"
 PANEL_OPACITY_DEFAULT = 82
 _PANEL_SEE_THROUGH = 0.6
+
+
+def write_text_safely(path, text):
+    """Write beside the file, then swap. Path.write_text empties the file
+    first, so on a full disk it left settings files at 0 bytes (2026-12-04)."""
+    path = Path(os.path.realpath(path))
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, path.stat().st_mode & 0o777 if path.exists() else 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _read_or_shipped(path):
+    """The file's text, or ReyOS's shipped copy when it's empty."""
+    text = path.read_text()
+    shipped = Path("/etc/skel") / path.relative_to(Path.home())
+    if not text.strip() and shipped.is_file():
+        return shipped.read_text()
+    return text
 
 
 def _kread(file, group, key, default=""):
@@ -98,7 +126,7 @@ def _scheme_for(look_id, light):
     text = re.sub(r"(?m)^Name=.*$", f"Name=ReyOS {look_id.capitalize()} Light", text)
     out = Path.home() / ".local" / "share" / "color-schemes" / f"{scheme_id}.colors"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text)
+    write_text_safely(out, text)
     return scheme_id
 
 
@@ -143,7 +171,7 @@ def _write_panel_theme():
         text = re.sub(r"(?<=\.reyos-panel-rim \{ fill:none; stroke:)#[0-9A-Fa-f]{6}", rim, text)
         out = dest / rel
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text)
+        write_text_safely(out, text)
     colors = dest / "colors"
     dark_scheme = Path("/usr/share/color-schemes") / f"{_scheme_for(look_id, False)}.colors"
     if light and dark_bar and dark_scheme.is_file():
@@ -447,7 +475,7 @@ def _recolor_look_assets(look_id):
         if konsole_scheme.is_file():
             def _shade(r, g, b, delta):
                 return ",".join(str(max(0, min(255, c + delta))) for c in (r, g, b))
-            text = konsole_scheme.read_text()
+            text = _read_or_shipped(konsole_scheme)
             text = re.sub(
                 r"(?<=\[Color3\]\nColor=)[0-9]+,[0-9]+,[0-9]+",
                 f"{accent_r},{accent_g},{accent_b}", text,
@@ -460,7 +488,8 @@ def _recolor_look_assets(look_id):
                 r"(?<=\[Color3Intense\]\nColor=)[0-9]+,[0-9]+,[0-9]+",
                 _shade(accent_r, accent_g, accent_b, 25), text,
             )
-            konsole_scheme.write_text(text)
+            if text != konsole_scheme.read_text():
+                write_text_safely(konsole_scheme, text)
 
         # fastfetch's ReyOS ASCII logo (shown on every new shell)
         # bakes the same copper RGB into its raw true-color escape
@@ -480,12 +509,12 @@ def _recolor_look_assets(look_id):
                 if (r, g, b) == ivory:
                     return m.group(0)
                 return f"38;2;{accent_r};{accent_g};{accent_b}m"
-            text = fastfetch_ascii.read_text()
+            text = _read_or_shipped(fastfetch_ascii)
             new_text = re.sub(
                 r"38;2;([0-9]+);([0-9]+);([0-9]+)m", _retarget_logo_color, text,
             )
-            if new_text != text:
-                fastfetch_ascii.write_text(new_text)
+            if new_text != fastfetch_ascii.read_text():
+                write_text_safely(fastfetch_ascii, new_text)
 
         # fastfetch's own info panel (the "user@host" title line and
         # every "OS"/"Kernel"/"Uptime"/etc. label) is colored via
@@ -495,13 +524,13 @@ def _recolor_look_assets(look_id):
         fastfetch_config = Path.home() / ".config" / "fastfetch" / "config.jsonc"
         if fastfetch_config.is_file():
             accent_code = f"38;2;{accent_r};{accent_g};{accent_b}"
-            text = fastfetch_config.read_text()
+            text = _read_or_shipped(fastfetch_config)
             new_text = re.sub(
                 r'("(?:keys|title)"\s*:\s*")38;2;[0-9]+;[0-9]+;[0-9]+(")',
                 rf"\g<1>{accent_code}\g<2>", text,
             )
-            if new_text != text:
-                fastfetch_config.write_text(new_text)
+            if new_text != fastfetch_config.read_text():
+                write_text_safely(fastfetch_config, new_text)
 
     # Unconditional: KWin
     # caches the parsed Aurorae decoration.svg in its own process,

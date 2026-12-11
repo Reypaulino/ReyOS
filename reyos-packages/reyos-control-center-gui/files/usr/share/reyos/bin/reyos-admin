@@ -36,6 +36,13 @@ PROTECTED_PKGS = {
 }
 
 
+PKG_CACHE = Path("/var/cache/pacman/pkg")
+
+
+def is_system_package(pkg):
+    return pkg in PROTECTED_PKGS or pkg.startswith("reyos-")
+
+
 class Refused(Exception):
     pass
 
@@ -187,7 +194,7 @@ def install_apps(args):
 def remove_package(args):
     need(len(args) == 1, "usage: remove-package NAME")
     pkg = match(PKG_RE, args[0], "package name")
-    need(pkg not in PROTECTED_PKGS and not pkg.startswith("reyos-"),
+    need(not is_system_package(pkg),
          f"{pkg} is part of the system and can't be removed here")
     return run("pacman", "-Rns", "--noconfirm", "--", pkg)
 
@@ -203,21 +210,53 @@ def malware_setup(args):
 
 def remove_orphans(args):
     need(not args, "usage: remove-orphans")
-    orphans = subprocess.run(["pacman", "-Qtdq"], capture_output=True, text=True).stdout.split()
-    if not orphans:
+    # Plain -R, one layer at a time: -s would also take dependencies that
+    # aren't named here (maybe system ones), and -n would delete edited /etc files.
+    kept, removed = set(), False
+    for _ in range(20):
+        orphans = subprocess.run(["pacman", "-Qtdq"], capture_output=True, text=True).stdout.split()
+        kept.update(p for p in orphans if is_system_package(p))
+        todo = [p for p in orphans if not is_system_package(p)]
+        if not todo:
+            break
+        names = subprocess.run(["pacman", "-Q", "--", *todo], capture_output=True, text=True).stdout.splitlines()
+        print("Removing: " + " ".join(todo), flush=True)
+        rc = run("pacman", "-R", "--noconfirm", "--", *todo)
+        if rc != 0:
+            return rc
+        removed = True
+        for name in names:
+            print(f"Deleted package: {name}", flush=True)
+    if kept:
+        print("Kept, part of the system: " + " ".join(sorted(kept)), flush=True)
+    elif not removed:
         print("No orphaned packages.")
-        return 0
-    print("Removing: " + " ".join(orphans), flush=True)
-    return run("pacman", "-Rns", "--noconfirm", "--", *orphans)
+    return 0
+
+
+def cached_downloads():
+    found = {}
+    for f in PKG_CACHE.glob("*.pkg.tar*"):
+        if f.suffix != ".sig":
+            try:
+                found[f.name] = f.stat().st_size
+            except OSError:
+                pass
+    return found
 
 
 def clean_cache(args):
     need(not args, "usage: clean-cache")
     # An interrupted download leaves download-* sandbox dirs that make -Sc fail noisily.
-    for d in Path("/var/cache/pacman/pkg").glob("download-*"):
+    for d in PKG_CACHE.glob("download-*"):
         if d.is_dir() and not d.is_symlink():
             subprocess.run(["rm", "-rf", "--", str(d)])
-    return run("pacman", "-Sc", "--noconfirm")
+    before = cached_downloads()
+    rc = run("pacman", "-Sc", "--noconfirm")
+    after = cached_downloads()
+    for name in sorted(before.keys() - after.keys()):
+        print(f"Deleted download: {name} ({before[name] / 1048576:.1f} MB)", flush=True)
+    return rc
 
 
 # Same rule as flatpak_updates.failed_deploys (this helper runs with -I, so it

@@ -366,6 +366,20 @@ def _wait_for_pacman_lock(progress_emit=None, timeout=60):
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "reyos"
 FAILURE_LOG = STATE_DIR / "control-center.log"
 PKG_LOG = STATE_DIR / "last-package-operation.log"
+CLEANUP_LOG = STATE_DIR / "cleanup.log"  # also written by reyos-system-menu.sh
+
+
+def _log_cleanup(deleted):
+    """Keeps the names of everything a clean-up deleted, with the date."""
+    if not deleted:
+        return
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with CLEANUP_LOG.open("a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} Control Center\n")
+            f.writelines(f"  {line}\n" for line in deleted)
+    except OSError:
+        pass
 
 
 def _log_failure(kind, ok, message):
@@ -664,17 +678,24 @@ class PkgWorker(_Worker):
                 # can fail without undoing that, so name them instead of
                 # reporting a plain success.
                 failed = []
+                deleted = []
+
+                def clean_emit(line):
+                    if line.startswith("Deleted "):
+                        deleted.append(line)
+                    emit(line)
                 emit("[2/3] Removing orphaned packages...")
                 orphans = subprocess.run(
                     ["pacman", "-Qtdq"], capture_output=True, text=True
                 ).stdout.split()
                 if orphans:
                     _wait_for_pacman_lock(emit)
-                    if _run(["sudo", "-n", REYOS_ADMIN, "remove-orphans"], emit) != 0:
+                    if _run(["sudo", "-n", REYOS_ADMIN, "remove-orphans"], clean_emit) != 0:
                         failed.append("removing orphaned packages")
                 _wait_for_pacman_lock(emit)
-                if _run(["sudo", "-n", REYOS_ADMIN, "clean-cache"], emit) != 0:
+                if _run(["sudo", "-n", REYOS_ADMIN, "clean-cache"], clean_emit) != 0:
                     failed.append("cleaning the package cache")
+                _log_cleanup(deleted)
                 emit("[3/3] Flatpak update...")
                 flatpak_ok, flatpak_message = _flatpak_update(emit)
                 if not flatpak_ok:
@@ -732,14 +753,19 @@ class PkgWorker(_Worker):
                     ["pacman", "-Qtdq"], capture_output=True, text=True
                 ).stdout.split()
                 removed_ok = True
+                deleted = []
+
+                def clean_emit(line):
+                    if line.startswith("Deleted "):
+                        deleted.append(line)
+                    emit(line)
                 if orphans:
-                    emit("Removing: " + " ".join(orphans))
                     _wait_for_pacman_lock(emit)
-                    removed_ok = _run(["sudo", "-n", REYOS_ADMIN, "remove-orphans"], emit) == 0
+                    removed_ok = _run(["sudo", "-n", REYOS_ADMIN, "remove-orphans"], clean_emit) == 0
                 else:
                     emit("No orphaned packages.")
                 _wait_for_pacman_lock(emit)
-                clean_ok = _run(["sudo", "-n", REYOS_ADMIN, "clean-cache"], emit) == 0
+                clean_ok = _run(["sudo", "-n", REYOS_ADMIN, "clean-cache"], clean_emit) == 0
                 after = _pkg_cache_mb()
                 # Flatpak: runtimes no app uses any more (an app moved to a
                 # newer one) and leftovers of updates that didn't finish. The
@@ -756,9 +782,16 @@ class PkgWorker(_Worker):
                 if Path("/var/lib/flatpak").is_dir():
                     flatpak_ok = _run(["sudo", "-n", REYOS_ADMIN, "clean-flatpak"], flatpak_emit) == 0 and flatpak_ok
                 flatpak_freed = max(0, size_before - flatpak_updates.used_bytes())
+                packages = sum(line.startswith("Deleted package: ") for line in deleted)
+                deleted += flatpak_removed
+                _log_cleanup(deleted)
+                if deleted:
+                    emit(f"Everything deleted ({len(deleted)}), also saved in {CLEANUP_LOG}:")
+                    for line in deleted:
+                        emit("  " + line)
                 done = []
-                if orphans and removed_ok:
-                    done.append(f"removed {len(orphans)} unused package(s)")
+                if packages:
+                    done.append(f"removed {packages} unused package(s)")
                 if before - after > 0:
                     done.append(f"freed {before - after} MB of old downloads")
                 if flatpak_removed:
@@ -768,6 +801,8 @@ class PkgWorker(_Worker):
                                                 ("removing unused Flatpak parts", flatpak_ok)) if not ok]
                 summary = ("Done: " + ", ".join(done) + ".") if done else ""
                 summary = summary.replace("Done: r", "Done: R").replace("Done: f", "Done: F")
+                if summary and deleted:
+                    summary += " The log lists every name."
                 if failed:
                     self.finished_ok.emit(False, (summary + " " if summary else "")
                                           + "Clean-up failed while " + " and ".join(failed) + " — see the log.")

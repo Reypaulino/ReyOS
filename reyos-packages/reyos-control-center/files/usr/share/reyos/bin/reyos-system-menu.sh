@@ -90,22 +90,45 @@ pkg_full() {
   fi
 }
 pkg_cache_mb() { du -sm /var/cache/pacman/pkg 2>/dev/null | cut -f1; }
+PKG_CACHE=/var/cache/pacman/pkg
+CLEANUP_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/reyos/cleanup.log"  # shared with Control Center
+# Same list as PROTECTED_PKGS in reyos-admin: never removed as "unused".
+is_system_package() {
+  case $1 in
+    reyos-*|base|linux|linux-lts|linux-zen|linux-hardened|linux-firmware|systemd|pacman|sudo|glibc|\
+    filesystem|grub|efibootmgr|sddm|plasma-workspace|kwin|networkmanager|python|pyside6) return 0 ;;
+  esac
+  return 1
+}
+# "name<TAB>bytes" for every downloaded package
+pkg_cache_list() {
+  find "$PKG_CACHE" -maxdepth 1 -name '*.pkg.tar*' ! -name '*.sig' -printf '%f\t%s\n' 2>/dev/null | LC_ALL=C sort
+}
 pkg_clean() {
-  local -a ORPHANS=()
-  local before after
+  local -a orphans todo names deleted=()
+  local before after list_before list_after p name size kept=""
   before=$(pkg_cache_mb)
+  list_before=$(pkg_cache_list)
   printf "\n  ${CYN}Looking for packages nothing needs anymore...${RST}\n"
-  mapfile -t ORPHANS < <(pacman -Qtdq 2>/dev/null)
-  if ((${#ORPHANS[@]})); then
-    printf "  Removing %d unused package(s): %s\n\n" "${#ORPHANS[@]}" "${ORPHANS[*]}"
-    if sudo pacman -Rns --noconfirm "${ORPHANS[@]}"; then
-      printf "\n  ${GRN}Removed %d unused package(s).${RST}\n" "${#ORPHANS[@]}"
-    else
+  # Plain -R, one layer at a time: -s would also take dependencies that aren't
+  # named here (maybe system ones), and -n would delete edited /etc files.
+  for _ in {1..20}; do
+    mapfile -t orphans < <(pacman -Qtdq 2>/dev/null)
+    todo=(); kept=""
+    for p in "${orphans[@]}"; do
+      if is_system_package "$p"; then kept+=" $p"; else todo+=("$p"); fi
+    done
+    ((${#todo[@]})) || break
+    mapfile -t names < <(pacman -Q -- "${todo[@]}" 2>/dev/null)
+    printf "  Removing %d unused package(s): %s\n\n" "${#todo[@]}" "${todo[*]}"
+    if ! sudo pacman -R --noconfirm -- "${todo[@]}"; then
       printf "\n  ${RED}Removing them failed -- see pacman's output above.${RST}\n"
+      break
     fi
-  else
-    printf "  ${GRN}No unused packages.${RST}\n"
-  fi
+    for p in "${names[@]}"; do deleted+=("Deleted package: $p"); done
+  done
+  [ -n "$kept" ] && printf "  Kept, part of the system:%s\n" "$kept"
+  ((${#deleted[@]} + ${#todo[@]})) || printf "  ${GRN}No unused packages to remove.${RST}\n"
   printf "\n  ${CYN}Deleting old package downloads (versions you no longer have installed)...${RST}\n\n"
   if sudo pacman -Sc --noconfirm; then
     after=$(pkg_cache_mb)
@@ -113,6 +136,20 @@ pkg_clean() {
       "${before:-0}" "${after:-0}" "$(( ${before:-0} - ${after:-0} ))"
   else
     printf "\n  ${RED}Cleaning old downloads failed -- see pacman's output above.${RST}\n"
+  fi
+  list_after=$(pkg_cache_list)
+  while IFS=$'\t' read -r name size; do
+    [ -n "$name" ] && deleted+=("Deleted download: $name ($(( (size + 524288) / 1048576 )) MB)")
+  done < <(LC_ALL=C comm -23 <(printf '%s\n' "$list_before") <(printf '%s\n' "$list_after"))
+  if ((${#deleted[@]})); then
+    printf "\n  ${CYN}Everything deleted (%d):${RST}\n" "${#deleted[@]}"
+    printf '    %s\n' "${deleted[@]}"
+    if mkdir -p "${CLEANUP_LOG%/*}" 2>/dev/null &&
+       { printf '%s Terminal menu\n' "$(date '+%F %T')"; printf '  %s\n' "${deleted[@]}"; } 2>/dev/null >> "$CLEANUP_LOG"; then
+      printf "  ${DIM}Saved in %s${RST}\n" "$CLEANUP_LOG"
+    fi
+  else
+    printf "\n  ${GRN}Nothing was deleted.${RST}\n"
   fi
 }
 pkg_list_orphans() { pacman -Qtdq 2>/dev/null; }
@@ -1009,6 +1046,7 @@ while true; do
     10) echo ""
        TRASH_SIZE=$(du -sh ~/.local/share/Trash/files/ 2>/dev/null | cut -f1)
        printf "  ${DIM}Trash size: ${TRASH_SIZE:-0}${RST}\n"
+       find ~/.local/share/Trash/files -mindepth 1 -maxdepth 1 -printf '    %f\n' 2>/dev/null
        printf "  ${YLW}Empty trash? (y/N):${RST} "
        read -r confirm
        if [[ "$confirm" =~ ^[Yy]$ ]]; then

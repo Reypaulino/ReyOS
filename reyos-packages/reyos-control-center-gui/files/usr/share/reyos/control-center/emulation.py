@@ -17,6 +17,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from looks import write_text_safely
+
 # Cartridge systems also list .zip/.7z: RetroArch opens the game inside the
 # archive itself (the system comes from the folder the archive is in).
 EMU_SYSTEMS = [
@@ -218,7 +220,7 @@ def save_settings(settings):
     merged = load_settings()
     merged.update({k: v for k, v in settings.items() if k in DEFAULT_SETTINGS})
     REYOS_CFG_DIR.mkdir(parents=True, exist_ok=True)
-    SETTINGS_JSON.write_text(json.dumps(merged, indent=1))
+    write_text_safely(SETTINGS_JSON, json.dumps(merged, indent=1))
     write_retroarch_cfg(merged)
     return load_settings()
 
@@ -234,7 +236,7 @@ def _set_cfg_values(path, values):
             lines[i] = f'{key} = "{values[key]}"'
             seen.add(key)
     lines += [f'{k} = "{v}"' for k, v in values.items() if k not in seen]
-    path.write_text("\n".join(lines) + "\n")
+    write_text_safely(path, "\n".join(lines) + "\n")
 
 
 def shader_for(system_id, settings=None):
@@ -383,7 +385,7 @@ def write_retroarch_cfg(settings=None, system_id=None, fullscreen=None, resoluti
     if pad is not None:
         values["input_player1_device_reservation_type"] = "1"
         values["input_player1_reserved_device"] = f'{pad["vendor"]:04x}:{pad["product"]:04x} {pad["name"]}'
-    RETROARCH_REYOS_CFG.write_text("".join(f'{k} = "{v}"\n' for k, v in values.items()))
+    write_text_safely(RETROARCH_REYOS_CFG, "".join(f'{k} = "{v}"\n' for k, v in values.items()))
     if resolution in RESOLUTION_OPTIONS:
         _set_cfg_values(CORE_OPTIONS_CFG, RESOLUTION_OPTIONS[resolution])
         return
@@ -472,7 +474,7 @@ def prepare_flatpak(system, resolution=None):
     _map_pcsx2_controller(lines)
     if lines != before:
         PCSX2_INI.parent.mkdir(parents=True, exist_ok=True)
-        PCSX2_INI.write_text("\n".join(lines) + "\n")
+        write_text_safely(PCSX2_INI, "\n".join(lines) + "\n")
     sync_pcsx2_launcher()
 
 
@@ -516,7 +518,7 @@ def sync_pcsx2_launcher():
     text = text.replace("[Desktop Entry]\n", "[Desktop Entry]\nX-ReyOS-Launcher=true\n", 1)
     if not ours or PCSX2_OVERRIDE.read_text(errors="replace") != text:
         PCSX2_OVERRIDE.parent.mkdir(parents=True, exist_ok=True)
-        PCSX2_OVERRIDE.write_text(text)
+        write_text_safely(PCSX2_OVERRIDE, text)
 
 
 def _apply_pcsx2_graphics(lines, settings, resolution=None):
@@ -695,7 +697,7 @@ def _write_azahar_controls():
                 lines.insert(section + 1, f"{key}={text}")
             else:
                 lines[idx] = f"{key}={text}"
-    AZAHAR_INI.write_text("\n".join(lines) + "\n")
+    write_text_safely(AZAHAR_INI, "\n".join(lines) + "\n")
     if want != written:
         save_settings({"azahar_written": want})
 
@@ -1437,7 +1439,7 @@ def _write_remap(system_id):
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [_REMAP_MARK] + [f'input_player1_btn_{pad} = "{RETROPAD_ID[console]}"' for console, pad in m.items()]
-    path.write_text("\n".join(lines) + "\n")
+    write_text_safely(path, "\n".join(lines) + "\n")
 
 
 def system_controls(brand):
@@ -1559,7 +1561,7 @@ def write_profile(info, binds):
             lines.append(f'input_{key}_{kind} = "{value}"')
     path = profile_path(info["name"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n")
+    write_text_safely(path, "\n".join(lines) + "\n")
     return path
 
 
