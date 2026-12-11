@@ -18,7 +18,7 @@ from pathlib import Path
 
 # Reyva's own version, shown in Settings. Bump it with every release (and the
 # Flatpak metainfo <release>); the .deb/Windows package numbers are separate.
-APP_VERSION = "0.1.17"
+APP_VERSION = "0.1.18"
 
 IS_WINDOWS = sys.platform == "win32"
 IS_FLATPAK = os.path.exists("/.flatpak-info")
@@ -2026,7 +2026,11 @@ class BrowserBackend(QObject):
         # QML hands over a display URL (%20 shown as a space); the launcher
         # needs the exact encoded form.
         url = QUrl(url).toString(QUrl.ComponentFormattingOption.FullyEncoded)
-        if self._portal_launcher_version < 1:
+        # Write the launcher directly whenever that's allowed. Asking the portal
+        # (PrepareInstall) can lock up xdg-desktop-portal 1.22.1 for every app
+        # until it's restarted (ReyOS, 2026-12-04 and 2026-12-11), and the
+        # person already confirmed in Reyva's own dialog.
+        if self._portal_launcher_version < 1 or _flatpak_launcher_dir_writable():
             return self._install_flatpak_file_webapp(app_id, url, title, origin, png_icon)
         icon = _square_png_bytes(QImage(png_icon))
         exec_value = " ".join(
@@ -2808,6 +2812,8 @@ def main():
     # the browser looks the same everywhere. Set through the environment because
     # Plasma's platform theme overrides QQuickStyle.setStyle() but honours this.
     os.environ["QT_QUICK_CONTROLS_STYLE"] = "Fusion"
+    if IS_FLATPAK and linux_dbus is not None:
+        linux_dbus.warn_if_portal_stuck()
     QtWebEngineQuick.initialize()
     app = QApplication(_qt_arguments(sys.argv))
     app.setOrganizationName("ReyOS")

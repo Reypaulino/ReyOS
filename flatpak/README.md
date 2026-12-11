@@ -11,17 +11,15 @@ Python deps bundled by the manifest:
 - `setproctitle` (built from sdist) — process name in system monitors.
 
 Sandbox differences from the Arch/.deb builds (`browserBackend.sandboxed`):
-- "Install This Site as an App" goes through the `org.freedesktop.portal.DynamicLauncher`
-  portal (since 0.1.1): the desktop shows its own confirmation, then writes the
-  launcher to `~/.local/share/xdg-desktop-portal/applications/`. Reyva keeps its
-  list in `webapps/index.json` in its data dir. Hidden if the desktop has no such
-  portal. Tested on KDE Plasma. On stock Ubuntu 24.04 the portal refuses every
-  Flatpak launcher: its AppArmor default (`kernel.apparmor_restrict_unprivileged_userns=1`)
-  stops the portal's bwrap-sandboxed icon check ("Dynamic launcher icon failed
-  validation"). Since 0.1.14 Reyva then writes the launcher itself into
-  `~/.local/share/applications/` (`--filesystem=xdg-data/applications:create`), the
-  same when the portal fails any other way except Cancel (it locked up once on
-  ReyOS with xdg-desktop-portal 1.22.1). Index entries made that way have `"file": true`.
+- "Install This Site as an App": since 0.1.18 Reyva writes the launcher itself into
+  `~/.local/share/applications/` (`--filesystem=xdg-data/applications:create`) and keeps
+  its list in `webapps/index.json` in its data dir (these entries have `"file": true`).
+  The `org.freedesktop.portal.DynamicLauncher` portal (0.1.1 to 0.1.17's first choice,
+  launchers in `~/.local/share/xdg-desktop-portal/applications/`) is used only when that
+  permission was taken away: its icon check locks up xdg-desktop-portal 1.22.1 on ReyOS
+  now and then (every app's portal calls hang until it's restarted), and on stock Ubuntu
+  24.04 AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`) makes it refuse every
+  Flatpak launcher. Apps installed through the portal keep working.
 - "System Password Manager" button is hidden (can't start host apps).
 - Notifications go over D-Bus directly (`notify-send` isn't in the runtime).
 - State lives in `~/.var/app/com.reyapps.Reyva/data/reyos-browser/`

@@ -361,6 +361,31 @@ class Backend(unittest.TestCase):
         self.backend._finish_portal_install("reyos-webapp-z-33333333", "", "cancelled")
         self.assertFalse((main.WEBAPPS_DESKTOP_DIR / "com.reyapps.Reyva.reyos_webapp_z_33333333.desktop").exists())
 
+    def test_install_does_not_ask_the_portal(self):
+        # PrepareInstall can lock up xdg-desktop-portal (ReyOS 2026-12-11).
+        state = self.flatpak_layout()
+        self.backend.notify = lambda title, message: None
+        self.backend._portal_launcher_version = 1
+        self.backend._web_apps_supported = True
+        icon = state / "reyos-webapp-p-55555555.png"
+        icon.write_bytes(b"png")
+        with mock.patch.object(main, "linux_dbus") as portal:
+            self.assertTrue(self.backend._install_portal_webapp(
+                "reyos-webapp-p-55555555", "https://p.example/", "P", "https://p.example", str(icon)))
+            portal.install_launcher.assert_not_called()
+        self.assertEqual(self.backend._pending_portal_installs, {})
+        self.assertTrue((main.WEBAPPS_DESKTOP_DIR / "com.reyapps.Reyva.reyos_webapp_p_55555555.desktop").is_file())
+
+    @unittest.skipIf(main is not None and main.linux_dbus is None, "jeepney helpers not available")
+    def test_stuck_portal_is_reported(self):
+        ld = main.linux_dbus
+        for error, stuck in ((TimeoutError(), True), (OSError("no bus"), False), (None, False)):
+            bus = mock.Mock()
+            bus.send_and_get_reply.side_effect = error
+            with mock.patch.object(ld, "_bus", return_value=bus), mock.patch.object(ld, "notify") as notify:
+                self.assertEqual(ld.warn_if_portal_stuck(), stuck)
+                self.assertEqual(notify.called, stuck)
+
 
     # ---- a portal or wallet that stops answering (ReyOS 2026-12-04)
     @unittest.skipIf(main is not None and main.linux_dbus is None, "jeepney helpers not available")

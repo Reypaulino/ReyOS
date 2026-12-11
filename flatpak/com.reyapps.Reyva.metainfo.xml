@@ -67,6 +67,12 @@
   </requires>
 
   <releases>
+    <release version="0.1.18" date="2026-12-11">
+      <description>
+        <p>Installing a web app no longer goes through the desktop's launcher service, which could lock up on ReyOS and leave Reyva without a window for minutes. Reyva adds the launcher itself after you confirm in its own window; web apps you already installed stay as they are.</p>
+        <p>If that service is stuck when Reyva starts, a notification now says why Reyva is slow and how to fix it.</p>
+      </description>
+    </release>
     <release version="0.1.17" date="2026-12-07">
       <description>
         <p>Installed web apps show under their own icon in the dock on X11 desktops, instead of under Reyva's. Clicking the icon again brings the open window back instead of starting a second copy. Web apps you already installed are fixed too.</p>

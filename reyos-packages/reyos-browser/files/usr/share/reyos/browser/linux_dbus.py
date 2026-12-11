@@ -175,6 +175,35 @@ def _portal_call(connection, method: str, signature: str, body: tuple, timeout: 
     return unwrap_msg(connection.send_and_get_reply(new_method_call(address, method, signature, body), timeout=timeout))
 
 
+# How long start-up waits for the portal before telling the person about it.
+PORTAL_PROBE_TIMEOUT = 3
+
+
+def warn_if_portal_stuck() -> bool:
+    """Call before QApplication. Qt asks the portal for settings while it
+    starts, with its own long timeouts, so a locked-up portal means about three
+    minutes without a window (ReyOS, 2026-12-11). Reyva can't shorten that, but
+    it can say why. True if the portal didn't answer."""
+    # Not Peer.Ping: GDBus answers that from its own thread even while the
+    # portal's main thread is locked up.
+    address = DBusAddress(PORTAL_PATH, bus_name=PORTAL_BUS, interface=PROPS)
+    try:
+        _bus().send_and_get_reply(
+            new_method_call(address, "Get", "ss", ("org.freedesktop.portal.Settings", "version")), timeout=PORTAL_PROBE_TIMEOUT)
+        return False  # any reply, even an error, means it isn't stuck
+    except TimeoutError:
+        pass
+    except Exception:
+        return False  # no session bus: nothing to wait for
+    try:
+        notify("Reyva", "com.reyapps.Reyva", "Reyva is starting slowly",
+               "A desktop service Reyva needs isn't answering, so its window can take a few minutes. "
+               "To fix it, log out and back in.")
+    except Exception:
+        pass
+    return True
+
+
 def dynamic_launcher_version() -> int:
     """Version of the DynamicLauncher portal, 0 if the desktop doesn't offer it."""
     address = DBusAddress(PORTAL_PATH, bus_name=PORTAL_BUS, interface=PROPS)
@@ -274,4 +303,5 @@ __all__ = [
     "launcher_state",
     "notify",
     "uninstall_launcher",
+    "warn_if_portal_stuck",
 ]
