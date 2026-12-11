@@ -4,6 +4,10 @@ Bugs that are confirmed real but not yet fixed. Newest first. See `fixes.md` for
 
 Started 2026-11-02. Bugs reported before then are in `bugs-old.md` (not re-checked): move one here when it's re-confirmed.
 
+## reyos-preload 1.0.0 only prefetches the first 128 KB of each file (2026-12-11)
+
+One `posix_fadvise(POSIX_FADV_WILLNEED)` call reads at most the device's `read_ahead_kb` (128 KB) on current kernels, and 1.0.0 makes one call per file. Measured in a container on ext4: after launch 3 of a test app mapping an 8 MB file, 131 072 B were cached with 1.0.0. The Rust 1.1.0 asks in 128 KB pieces (8 388 608 B cached in the same test). Fixed in 1.1.0, which is built but not published (`rust-phase1-preload.md`).
+
 ## Reyva .deb (and probably Windows): no H.264/AAC video (2026-11-17)
 
 Owner: AnimeKai (`anikai.org`) videos stopped playing after switching from the Flatpak to the `.deb` (journal: `JW Player Error 102630` on every episode). Checked with `MediaSource.isTypeSupported`/`canPlayType` in a page: the `.deb`'s PySide6 6.x pip QtWebEngine says no to `avc1.*` and `mp4a.40.2`, yes to VP9; the Flatpak (Flathub's QtWebEngine) says yes to all. The Shields list was not the cause (same failure with nothing blocked). Windows uses the same pip wheels: probably the same, not checked. Fixing it needs a QtWebEngine built with `-webengine-proprietary-codecs`. Workaround: use the Flatpak (ReyOS's `reyos-browser` already runs the Flatpak).
