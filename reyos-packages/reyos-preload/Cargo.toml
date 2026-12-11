@@ -1,0 +1,25 @@
+[package]
+name = "reyos-preloadd"
+version = "1.1.0"
+edition = "2021"
+description = "ReyOS adaptive preload daemon"
+license = "MIT"
+publish = false
+autobins = false
+
+# Not src/: makepkg uses src/ as its build folder (and the repo ignores it).
+[[bin]]
+name = "reyos-preloadd"
+path = "rust/main.rs"
+
+[dependencies]
+indexmap = { version = "2", features = ["serde"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

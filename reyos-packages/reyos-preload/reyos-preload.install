@@ -1,0 +1,6 @@
+post_upgrade() {
+    # A running daemon keeps the old program until it restarts: restart it
+    # so the new one takes over now (it saves what it learned when stopped).
+    # Does nothing when the service isn't running (e.g. inside a chroot).
+    systemctl try-restart reyos-preloadd.service >/dev/null 2>&1 || true
+}

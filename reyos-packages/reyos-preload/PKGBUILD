@@ -1,16 +1,39 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-preload
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="ReyOS adaptive preload daemon — learns per-app file access patterns and prefetches them into the page cache on launch"
-arch=('any')
+arch=('x86_64')
 license=('MIT')
-depends=('python' 'systemd')
+depends=('gcc-libs' 'glibc' 'systemd')
+makedepends=('cargo')
+install=reyos-preload.install
 source=()
 sha256sums=()
 
+# The daemon is Rust since 1.1.0 (rust/main.rs); 1.0.0 was a Python script.
+# Crates are pinned in Cargo.lock.
+
+prepare() {
+    cd "$startdir"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$startdir"
+    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/target"
+    cargo build --frozen --release
+}
+
+check() {
+    cd "$startdir"
+    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/target"
+    cargo test --frozen
+}
+
 package() {
     cp -a "$startdir/files/usr" "$pkgdir/"
-    chmod 755 "$pkgdir/usr/share/reyos/bin/reyos-preloadd"
     chmod 644 "$pkgdir/usr/lib/systemd/system/reyos-preloadd.service"
+    install -Dm755 "$srcdir/target/release/reyos-preloadd" "$pkgdir/usr/share/reyos/bin/reyos-preloadd"
 }
