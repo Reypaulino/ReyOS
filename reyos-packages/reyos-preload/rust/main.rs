@@ -20,13 +20,18 @@
 //! them), only regular files are prefetched, a failed save is logged instead
 //! of stopping the daemon, SIGTERM ends the wait at once, and files are
 //! asked for in readahead-sized pieces (1.0.0 warmed only the first 128 KB).
+//!
+//! No unsafe code: system calls go through rustix and signal-hook.
+
+#![forbid(unsafe_code)]
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
-use std::os::unix::io::AsRawFd;
+use std::io::{ErrorKind, Read, Write};
+use std::num::NonZeroU64;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -94,7 +99,8 @@ fn save_state(dir: &Path, state: &State) -> std::io::Result<()> {
 fn prune_state(state: &mut State) {
     let exe_stats = &mut state.exe_stats;
     if exe_stats.len() > MAX_TRACKED_EXES {
-        let mut by_launches: Vec<(&String, u64)> = exe_stats.iter().map(|(k, v)| (k, v.launches)).collect();
+        let mut by_launches: Vec<(&String, u64)> =
+            exe_stats.iter().map(|(k, v)| (k, v.launches)).collect();
         by_launches.sort_by_key(|&(_, launches)| launches); // stable, like Python's sorted()
         let drop: HashSet<String> = by_launches[..exe_stats.len() - MAX_TRACKED_EXES]
             .iter()
@@ -152,8 +158,12 @@ fn parse_maps(data: &[u8]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut files = Vec::new();
     for line in data.split(|&b| b == b'\n') {
-        let Some(path) = maps_line_path(line) else { continue };
-        let Ok(path) = std::str::from_utf8(path) else { continue };
+        let Some(path) = maps_line_path(line) else {
+            continue;
+        };
+        let Ok(path) = std::str::from_utf8(path) else {
+            continue;
+        };
         if seen.insert(path) {
             files.push(path.to_owned());
         }
@@ -162,7 +172,9 @@ fn parse_maps(data: &[u8]) -> Vec<String> {
 }
 
 fn mapped_files_for_pid(pid: u32) -> Vec<String> {
-    fs::read(format!("/proc/{pid}/maps")).map(|d| parse_maps(&d)).unwrap_or_default()
+    fs::read(format!("/proc/{pid}/maps"))
+        .map(|d| parse_maps(&d))
+        .unwrap_or_default()
 }
 
 /// Prefetching only when the machine has room for it: load average at most
@@ -179,39 +191,88 @@ fn idle_from(load1: f64, cpu_count: u64, meminfo: &str) -> bool {
             .and_then(|v| v.parse().ok())
     };
     match (field("MemTotal:"), field("MemAvailable:")) {
-        (Some(total), Some(available)) if total > 0 => available as f64 / total as f64 >= MIN_MEM_AVAILABLE_RATIO,
+        (Some(total), Some(available)) if total > 0 => {
+            available as f64 / total as f64 >= MIN_MEM_AVAILABLE_RATIO
+        }
         _ => false,
     }
 }
 
-fn system_is_idle() -> bool {
-    let mut load = [0f64; 3];
-    // SAFETY: getloadavg writes at most 3 values into the array.
-    if unsafe { libc::getloadavg(load.as_mut_ptr(), 3) } < 1 {
-        return false;
+/// The 1-minute load average, the first field of /proc/loadavg (what
+/// getloadavg() returns).
+fn load1_from(loadavg: &str) -> Option<f64> {
+    loadavg.split_whitespace().next()?.parse().ok()
+}
+
+/// Online CPUs from /sys/devices/system/cpu/online ("0-7", "0,2-3"): the
+/// count Python's os.cpu_count() gives.
+fn cpus_from(online: &str) -> Option<u64> {
+    let mut count = 0;
+    for part in online.trim().split(',').filter(|p| !p.is_empty()) {
+        count += match part.split_once('-') {
+            Some((a, b)) => b.parse::<u64>().ok()?.checked_sub(a.parse().ok()?)? + 1,
+            None => {
+                part.parse::<u64>().ok()?;
+                1
+            }
+        };
     }
-    // Same count as Python's os.cpu_count(): online CPUs.
-    let cpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    (count > 0).then_some(count)
+}
+
+fn system_is_idle() -> bool {
+    let Some(load1) = fs::read_to_string("/proc/loadavg")
+        .ok()
+        .as_deref()
+        .and_then(load1_from)
+    else {
+        return false;
+    };
+    let cpus = fs::read_to_string("/sys/devices/system/cpu/online")
+        .ok()
+        .as_deref()
+        .and_then(cpus_from)
+        .or_else(|| {
+            std::thread::available_parallelism()
+                .ok()
+                .map(|n| n.get() as u64)
+        })
+        .unwrap_or(1);
     let Ok(meminfo) = fs::read_to_string("/proc/meminfo") else {
         return false;
     };
-    idle_from(load[0], if cpus > 0 { cpus as u64 } else { 1 }, &meminfo)
+    idle_from(load1, cpus, &meminfo)
 }
 
 /// Asks the kernel to read one file into the page cache. Returns the bytes
 /// requested, or 0 when the file was skipped.
 fn prefetch_file(path: &str, budget_remaining: i64) -> u64 {
-    let Ok(meta) = fs::metadata(path) else { return 0 };
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
     let size = meta.len();
-    if !meta.is_file() || size == 0 || size > MAX_PREFETCH_FILE_BYTES || size as i64 > budget_remaining {
+    if !meta.is_file()
+        || size == 0
+        || size > MAX_PREFETCH_FILE_BYTES
+        || size as i64 > budget_remaining
+    {
         return 0;
     }
-    let Ok(file) = fs::File::open(path) else { return 0 };
+    let Ok(file) = fs::File::open(path) else {
+        return 0;
+    };
     let mut offset = 0;
     while offset < size {
         let len = PREFETCH_PIECE_BYTES.min(size - offset);
-        // SAFETY: a valid open descriptor; WILLNEED only schedules readahead.
-        if unsafe { libc::posix_fadvise(file.as_raw_fd(), offset as libc::off_t, len as libc::off_t, libc::POSIX_FADV_WILLNEED) } != 0 {
+        // WILLNEED only schedules readahead; it never evicts anything.
+        if rustix::fs::fadvise(
+            &file,
+            offset,
+            NonZeroU64::new(len),
+            rustix::fs::Advice::WillNeed,
+        )
+        .is_err()
+        {
             return 0;
         }
         offset += len;
@@ -243,7 +304,13 @@ fn prefetch_for_exe(stats: &ExeStats, prefetch: &mut dyn FnMut(&str, i64) -> u64
 
 /// One newly seen process: count the launch, prefetch what this executable
 /// usually needs (when idle), then learn what it has mapped this time.
-fn record_launch(state: &mut State, exe_path: String, mapped: Vec<String>, idle: bool, prefetch: &mut dyn FnMut(&str, i64) -> u64) {
+fn record_launch(
+    state: &mut State,
+    exe_path: String,
+    mapped: Vec<String>,
+    idle: bool,
+    prefetch: &mut dyn FnMut(&str, i64) -> u64,
+) {
     let stats = state.exe_stats.entry(exe_path).or_default();
     stats.launches += 1;
     if idle {
@@ -254,39 +321,48 @@ fn record_launch(state: &mut State, exe_path: String, mapped: Vec<String>, idle:
     }
 }
 
-/// Blocks SIGTERM/SIGINT so they're only taken by sigtimedwait in wait().
-fn block_stop_signals() -> libc::sigset_t {
-    // SAFETY: plain libc signal-set calls on a local set; single-threaded.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    }
+/// SIGTERM and SIGINT each write a byte to this socket, so wait() can sleep
+/// on it and wake at once when asked to stop.
+fn stop_signals() -> std::io::Result<UnixStream> {
+    let (read, write) = UnixStream::pair()?;
+    signal_hook::low_level::pipe::register(signal_hook::consts::SIGTERM, write.try_clone()?)?;
+    signal_hook::low_level::pipe::register(signal_hook::consts::SIGINT, write)?;
+    Ok(read)
 }
 
 /// Sleeps one scan interval. Returns true when asked to stop.
-fn wait(signals: &libc::sigset_t, interval: Duration) -> bool {
+fn wait(signals: &mut UnixStream, interval: Duration) -> bool {
     let deadline = Instant::now() + interval;
+    let mut byte = [0u8; 1];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if left.is_zero() || signals.set_read_timeout(Some(left)).is_err() {
             return false;
         }
-        let timeout = libc::timespec { tv_sec: left.as_secs() as libc::time_t, tv_nsec: left.subsec_nanos() as libc::c_long };
-        // SAFETY: valid set and timeout; siginfo isn't needed.
-        let signo = unsafe { libc::sigtimedwait(signals, std::ptr::null_mut(), &timeout) };
-        if signo > 0 {
-            return true;
+        match signals.read(&mut byte) {
+            Ok(n) if n > 0 => return true,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return false
+            }
+            // The other end is gone: nothing can ask to stop any more, so
+            // keep the plain interval.
+            _ => {
+                std::thread::sleep(left);
+                return false;
+            }
         }
-        // -1: EAGAIN (time's up, checked above) or EINTR (another signal).
     }
 }
 
 fn main() {
-    let signals = block_stop_signals();
+    let mut signals = match stop_signals() {
+        Ok(signals) => signals,
+        Err(err) => {
+            eprintln!("reyos-preloadd: can't watch for stop signals: {err}");
+            std::process::exit(1);
+        }
+    };
     let dir = Path::new(STATE_DIR);
     let mut state = load_state(&dir.join(STATE_FILE));
     let mut prefetch = |path: &str, budget: i64| prefetch_file(path, budget);
@@ -297,11 +373,14 @@ fn main() {
     let save = |state: &mut State| {
         prune_state(state);
         if let Err(err) = save_state(dir, state) {
-            eprintln!("reyos-preloadd: couldn't save {}: {err}", dir.join(STATE_FILE).display());
+            eprintln!(
+                "reyos-preloadd: couldn't save {}: {err}",
+                dir.join(STATE_FILE).display()
+            );
         }
     };
 
-    while !wait(&signals, SCAN_INTERVAL) {
+    while !wait(&mut signals, SCAN_INTERVAL) {
         let current_pids = list_pids();
         let mut new_pids: Vec<u32> = current_pids.difference(&known_pids).copied().collect();
         new_pids.sort_unstable();
@@ -310,7 +389,9 @@ fn main() {
         let idle = system_is_idle();
 
         for pid in new_pids {
-            let Some(exe_path) = exe_path_for_pid(pid) else { continue };
+            let Some(exe_path) = exe_path_for_pid(pid) else {
+                continue;
+            };
             if !exe_path.starts_with('/') {
                 continue;
             }
@@ -344,7 +425,12 @@ mod tests {
 7f04-7f05 r--p 00000000 103:02 5555 /opt/caf\xe9/bad-utf8.so\n";
         assert_eq!(
             parse_maps(data),
-            vec!["/usr/bin/bash", "/usr/lib/libc.so.6", "/home/rey/My Games/data file.pak", "/memfd:wayland-shm (deleted)"]
+            vec![
+                "/usr/bin/bash",
+                "/usr/lib/libc.so.6",
+                "/home/rey/My Games/data file.pak",
+                "/memfd:wayland-shm (deleted)"
+            ]
         );
     }
 
@@ -359,7 +445,10 @@ mod tests {
         assert_eq!(state.exe_stats.len(), 2);
         let cafe = &state.exe_stats["/usr/bin/café"];
         assert_eq!(cafe.launches, 4);
-        assert_eq!(cafe.files.keys().collect::<Vec<_>>(), vec!["/usr/lib/a.so", "/usr/lib/b.so"]);
+        assert_eq!(
+            cafe.files.keys().collect::<Vec<_>>(),
+            vec!["/usr/lib/a.so", "/usr/lib/b.so"]
+        );
         save_state(&dir, &state).unwrap();
         assert_eq!(load_state(&dir.join(STATE_FILE)), state);
         assert!(!dir.join("state.json.tmp").exists());
@@ -370,9 +459,18 @@ mod tests {
     fn bad_state_starts_fresh() {
         let dir = std::env::temp_dir().join(format!("reyos-preload-bad-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        for text in ["", "{not json", "[]", r#"{"exe_stats": {"/x": {"launches": "many"}}}"#] {
+        for text in [
+            "",
+            "{not json",
+            "[]",
+            r#"{"exe_stats": {"/x": {"launches": "many"}}}"#,
+        ] {
             fs::write(dir.join(STATE_FILE), text).unwrap();
-            assert_eq!(load_state(&dir.join(STATE_FILE)), State::default(), "{text}");
+            assert_eq!(
+                load_state(&dir.join(STATE_FILE)),
+                State::default(),
+                "{text}"
+            );
         }
         assert_eq!(load_state(&dir.join("missing.json")), State::default());
         fs::remove_dir_all(&dir).unwrap();
@@ -384,7 +482,13 @@ mod tests {
         for i in 0..205u64 {
             // launches 0..204, plus a tie at the bottom (i=1 and i=0 both
             // have few launches): the lowest five go.
-            state.exe_stats.insert(format!("/e{i}"), ExeStats { launches: i, files: IndexMap::new() });
+            state.exe_stats.insert(
+                format!("/e{i}"),
+                ExeStats {
+                    launches: i,
+                    files: IndexMap::new(),
+                },
+            );
         }
         let big = &mut state.exe_stats["/e100"];
         for f in 0..45u64 {
@@ -397,10 +501,17 @@ mod tests {
         let files = &state.exe_stats["/e100"].files;
         assert_eq!(files.len(), 40);
         let counts: Vec<u64> = files.values().copied().collect();
-        assert!(counts.windows(2).all(|w| w[0] >= w[1]), "sorted most-seen first");
+        assert!(
+            counts.windows(2).all(|w| w[0] >= w[1]),
+            "sorted most-seen first"
+        );
         // Seven files were seen 0 times; the two that stay are the earliest
         // (a stable sort, like Python's sorted(reverse=True)).
-        let zeros: Vec<&String> = files.iter().filter(|(_, &c)| c == 0).map(|(k, _)| k).collect();
+        let zeros: Vec<&String> = files
+            .iter()
+            .filter(|(_, &c)| c == 0)
+            .map(|(k, _)| k)
+            .collect();
         assert_eq!(zeros, vec!["/f0", "/f7"]);
     }
 
@@ -408,7 +519,13 @@ mod tests {
     fn ties_in_prune_drop_the_earliest_entry() {
         let mut state = State::default();
         for i in 0..201 {
-            state.exe_stats.insert(format!("/e{i}"), ExeStats { launches: 1, files: IndexMap::new() });
+            state.exe_stats.insert(
+                format!("/e{i}"),
+                ExeStats {
+                    launches: 1,
+                    files: IndexMap::new(),
+                },
+            );
         }
         prune_state(&mut state);
         assert!(!state.exe_stats.contains_key("/e0"));
@@ -416,7 +533,10 @@ mod tests {
     }
 
     fn stats(launches: u64, files: &[(&str, u64)]) -> ExeStats {
-        ExeStats { launches, files: files.iter().map(|(p, c)| (p.to_string(), *c)).collect() }
+        ExeStats {
+            launches,
+            files: files.iter().map(|(p, c)| (p.to_string(), *c)).collect(),
+        }
     }
 
     fn asked_for(stats: &ExeStats) -> Vec<String> {
@@ -433,7 +553,10 @@ mod tests {
         // Fewer than 3 launches: nothing.
         assert!(asked_for(&stats(2, &[("/a", 2)])).is_empty());
         // 5 launches: 3/5 = 0.6 passes, 2/5 doesn't; most seen first.
-        assert_eq!(asked_for(&stats(5, &[("/rare", 2), ("/half", 3), ("/always", 5)])), vec!["/always", "/half"]);
+        assert_eq!(
+            asked_for(&stats(5, &[("/rare", 2), ("/half", 3), ("/always", 5)])),
+            vec!["/always", "/half"]
+        );
     }
 
     #[test]
@@ -463,7 +586,10 @@ mod tests {
         assert_eq!(prefetch_file(empty.to_str().unwrap(), 1 << 30), 0);
         assert_eq!(prefetch_file(dir.to_str().unwrap(), 1 << 30), 0, "a folder");
         assert_eq!(prefetch_file("/dev/null", 1 << 30), 0);
-        assert_eq!(prefetch_file(dir.join("gone").to_str().unwrap(), 1 << 30), 0);
+        assert_eq!(
+            prefetch_file(dir.join("gone").to_str().unwrap(), 1 << 30),
+            0
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -476,14 +602,23 @@ mod tests {
             1
         };
         for _ in 0..3 {
-            record_launch(&mut state, "/usr/bin/app".into(), vec!["/lib/x.so".into()], true, &mut fake);
+            record_launch(
+                &mut state,
+                "/usr/bin/app".into(),
+                vec!["/lib/x.so".into()],
+                true,
+                &mut fake,
+            );
         }
         // The 3rd launch is counted before prefetching, but x.so was only
         // learned twice by then: 2/3 = 0.67 passes.
         assert_eq!(*asked.borrow(), vec!["/lib/x.so"]);
         record_launch(&mut state, "/usr/bin/app".into(), vec![], false, &mut fake);
         assert_eq!(asked.borrow().len(), 1, "not idle: no prefetch");
-        assert_eq!(state.exe_stats["/usr/bin/app"], stats(4, &[("/lib/x.so", 3)]));
+        assert_eq!(
+            state.exe_stats["/usr/bin/app"],
+            stats(4, &[("/lib/x.so", 3)])
+        );
     }
 
     /// Comparison with the Python daemon (run on request):
@@ -507,10 +642,39 @@ mod tests {
     }
 
     #[test]
+    fn proc_and_sys_parsing() {
+        assert_eq!(load1_from("0.52 0.58 0.59 2/1012 12345\n"), Some(0.52));
+        assert_eq!(load1_from(""), None);
+        assert_eq!(cpus_from("0-7\n"), Some(8));
+        assert_eq!(cpus_from("0,2-3,6"), Some(4));
+        assert_eq!(cpus_from("0"), Some(1));
+        assert_eq!(cpus_from(""), None);
+        assert_eq!(cpus_from("3-1"), None);
+        assert_eq!(cpus_from("x"), None);
+    }
+
+    #[test]
+    fn wait_times_out_and_stops_on_a_signal_byte() {
+        let (mut read, mut write) = UnixStream::pair().unwrap();
+        let t = Instant::now();
+        assert!(!wait(&mut read, Duration::from_millis(200)));
+        assert!(t.elapsed() >= Duration::from_millis(190));
+        write.write_all(&[1]).unwrap();
+        let t = Instant::now();
+        assert!(wait(&mut read, Duration::from_secs(10)));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
     fn idle_rules() {
-        let mem = |total: u64, avail: u64| format!("MemTotal:       {total} kB\nMemFree:  1 kB\nMemAvailable:   {avail} kB\n");
+        let mem = |total: u64, avail: u64| {
+            format!("MemTotal:       {total} kB\nMemFree:  1 kB\nMemAvailable:   {avail} kB\n")
+        };
         assert!(idle_from(1.0, 4, &mem(1000, 200)));
-        assert!(!idle_from(2.1, 4, &mem(1000, 900)), "load above half a CPU per CPU");
+        assert!(
+            !idle_from(2.1, 4, &mem(1000, 900)),
+            "load above half a CPU per CPU"
+        );
         assert!(!idle_from(0.1, 4, &mem(1000, 199)), "under 20% available");
         assert!(!idle_from(0.1, 4, "MemTotal: 1000 kB\n"), "no MemAvailable");
         assert!(!idle_from(0.1, 4, "MemTotal: 0 kB\nMemAvailable: 0 kB\n"));
