@@ -447,18 +447,24 @@ ApplicationWindow {
         manageAppsDialog.open()
     }
 
-    function confirmInstallApp(url, title) {
-        var view = currentView
+    // view: the tab the dialog was opened from (gone if it was closed since).
+    function confirmInstallApp(view, url, title) {
         if (!view) {
+            browserBackend.installAsApp(url, title, "", "")
             return
         }
         view.runJavaScript(iconLinkFinderScript, function(result) {
+            var icon = view ? String(view.icon) : ""
             if (result && result.length > 0) {
                 browserBackend.installAsApp(url, title, "", result)
+            } else if (!icon.length) {
+                // No icon at all: an Image with an empty source never reports
+                // Ready or Error, so the grabber would never install the app.
+                browserBackend.installAsApp(url, title, "", "")
             } else {
-                appIconGrabber.pageUrl = url
-                appIconGrabber.pageTitle = title
-                appIconGrabber.source = view.icon
+                // A new grabber each time: a shared one did nothing when the
+                // same icon came twice, and two installs could swap icons.
+                appIconGrabber.createObject(window.contentItem, { pageUrl: url, pageTitle: title, source: icon })
             }
         })
     }
@@ -467,6 +473,7 @@ ApplicationWindow {
         if (!currentView || isHomeUrl(currentView.url.toString())) {
             return
         }
+        installAppNameDialog.pendingView = currentView
         installAppNameDialog.pendingUrl = currentView.url.toString()
         installAppNameField.text = currentView.title || currentView.url.host
         installAppNameDialog.open()
@@ -2278,6 +2285,7 @@ ApplicationWindow {
         padding: 20
         topPadding: 14
         property string pendingUrl: ""
+        property var pendingView: null
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: Rectangle { color: accentSurfaceRaised; border.color: accentBorder; border.width: 1; radius: 14 }
         header: DialogHeader {
@@ -2289,7 +2297,7 @@ ApplicationWindow {
             var pendingTitle = installAppNameField.text.trim()
             if (!pendingTitle.length) return
             close()
-            window.confirmInstallApp(installAppNameDialog.pendingUrl, pendingTitle)
+            window.confirmInstallApp(installAppNameDialog.pendingView, installAppNameDialog.pendingUrl, pendingTitle)
         }
         contentItem: ColumnLayout {
             spacing: 8
@@ -2582,36 +2590,38 @@ ApplicationWindow {
         }
     }
 
-    Image {
+    Component {
         id: appIconGrabber
-        parent: window.contentItem
-        x: -1000
-        y: -1000
-        width: 128
-        height: 128
-        fillMode: Image.PreserveAspectFit
-        mipmap: true
-        visible: true
-        property string pageUrl: ""
-        property string pageTitle: ""
-        onStatusChanged: {
-            if (status !== Image.Ready && status !== Image.Error) {
-                return
+        Image {
+            id: grabber
+            x: -1000
+            y: -1000
+            width: 128
+            height: 128
+            fillMode: Image.PreserveAspectFit
+            mipmap: true
+            property string pageUrl: ""
+            property string pageTitle: ""
+            function finish(iconPath) {
+                browserBackend.installAsApp(pageUrl, pageTitle, iconPath, "")
+                destroy()
             }
-            var url = pageUrl
-            var title = pageTitle
-            if (status === Image.Error) {
-                browserBackend.installAsApp(url, title, "", "")
-                return
-            }
-            grabToImage(function(result) {
-                var tmpPath = StandardPaths.writableLocation(StandardPaths.TempLocation).toString().replace(/^file:\/\//, "") + "/reyos-webapp-icon-" + Date.now() + ".png"
-                if (result.saveToFile(tmpPath)) {
-                    browserBackend.installAsApp(url, title, tmpPath, "")
-                } else {
-                    browserBackend.installAsApp(url, title, "", "")
+            onStatusChanged: {
+                if (status === Image.Error) {
+                    finish("")
+                    return
                 }
-            })
+                if (status !== Image.Ready) {
+                    return
+                }
+                var grabbing = grabToImage(function(result) {
+                    var tmpPath = StandardPaths.writableLocation(StandardPaths.TempLocation).toString().replace(/^file:\/\//, "") + "/reyos-webapp-icon-" + Date.now() + ".png"
+                    grabber.finish(result.saveToFile(tmpPath) ? tmpPath : "")
+                })
+                if (!grabbing) {
+                    finish("")
+                }
+            }
         }
     }
 

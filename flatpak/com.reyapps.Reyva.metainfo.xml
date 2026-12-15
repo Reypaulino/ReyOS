@@ -67,6 +67,11 @@
   </requires>
 
   <releases>
+    <release version="0.1.20" date="2026-12-15">
+      <description>
+        <p>Install as App works for sites that have no icon (they get Reyva's), and when you install a site again. Before, nothing was installed and no message was shown.</p>
+      </description>
+    </release>
     <release version="0.1.19" date="2026-12-11">
       <description>
         <p>Downloads work in installed web-app windows: the window asking where to save opens, the toolbar shows the progress, and closing the window during a download asks first. Before, those downloads were silently dropped.</p>
