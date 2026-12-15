@@ -2,6 +2,15 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-15 — Reyva 0.1.20: Install as App works for sites without an icon and when a site is installed again (Flatpak 0.1.20, .deb 0.1.0-134ubuntu1, Windows 0.1.0.119)
+
+Owner, Ubuntu host, Flatpak 0.1.19: "reyva again does not add web app". The site was ReyTV (matched by the CSP errors in that session's journal), which declared no icon at the time and has no `favicon.ico`. Not the portal lock-up of 0.1.16/0.1.18: the portal isn't asked any more.
+
+- **Root cause:** without a declared icon, `confirmInstallApp` gave `view.icon` to one shared `Image` (`appIconGrabber`) that called `installAsApp` only on Ready or Error. An empty icon leaves the status at Null, so nothing was installed and nothing was said. Setting the same icon a second time (remove and reinstall a favicon-only site) doesn't change the status either: same silence.
+- **Fix (`Main.qml`):** no icon installs with Reyva's. Each install creates its own grabber (two installs at once could also swap icons), a `grabToImage()` that can't start still installs, and the icon comes from the tab the dialog was opened from, not the current one.
+- **Tested** (real dialog, Enter key, Xvfb, throwaway profile; no icon, declared icon, favicon only, same site again, ReyTV): 0.1.19 fails 3 of 5. 0.1.20 passes those plus two installs at once with a closed tab, from source, in the `.deb` in a clean `ubuntu:24.04` container, and in the published Flatpak on the Ubuntu host. Unit tests pass. Codex reviewed the final code: ship.
+- **Published:** source main `bb67df91` + pin `8746991c`; Flatpak repo commit `2d93f6b4`; Windows workflow run 49675077386 passed (the install itself wasn't tried on Windows).
+
 ## 2026-12-11 — Reyva 0.1.19: downloads work in web-app windows; new-tab links open (Flatpak 0.1.19, .deb 0.1.0-133ubuntu1, Windows 0.1.0.118)
 
 Laptop handoff 2026-12-11 ~11:45 (patch 0017): downloading from the AnkerGames web app never opened the save window.
