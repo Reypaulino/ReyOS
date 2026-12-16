@@ -135,6 +135,9 @@ fn make_pane(home: PathBuf) -> (gtk::Box, Rc<Pane>) {
     let hidden = gtk::CheckButton::with_label("Show hidden files");
     let list = gtk::ListBox::new();
     let status = gtk::Label::new(None);
+    // A long error must not push the pane out of the window.
+    status.set_wrap(true);
+    status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     let scroll = gtk::ScrolledWindow::builder()
         .vexpand(true)
         .hexpand(true)

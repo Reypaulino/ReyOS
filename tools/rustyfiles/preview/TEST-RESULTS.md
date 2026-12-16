@@ -12,7 +12,7 @@ Developer preview. Not merged, signed or published; Dolphin stays the file manag
 - `PKGBUILD` moved to `packaging/`: makepkg uses `./src` as scratch space, so `makepkg -c` or `-C` next to the crate would have deleted the Rust source.
 - rustfmt, `Cargo.lock` added.
 
-**Checks** (Arch 2026/12/12, Rust 1.100.1): fmt and clippy `-D warnings` clean, 4 tests pass, `makepkg` OK. Codex reviewed four times and its serious findings were fixed; last verdict SHIP as a branch commit.
+**Checks** (Arch 2026/12/12, Rust 1.100.1): fmt and clippy `-D warnings` clean, 4 tests pass, `makepkg` OK. Status text now wraps (checked on X11, after that review). Codex reviewed four times and its serious findings were fixed; last verdict SHIP as a branch commit.
 
 **Run on the released ReyOS 2026.10.18 ISO** (VM, Plasma X11): browse, copy, move, rename, trash, open the trash, preview, refuse to overwrite on copy and move (contents checked on disk), FIFO refused, non-UTF-8 name, unreadable folder, install, launch from the desktop file.
 
