@@ -13,6 +13,13 @@ fn show_image(pic: &gtk::Picture, img: &DynamicImage) {
 }
 
 fn main() -> glib::ExitCode {
+    let args:Vec<_>=std::env::args().collect();
+    if args.len()==3 && args[1]=="--legacy-mode" {
+        return match reyos_capture_preview::legacy_modes::launch(&args[2]) {
+            Ok(())=>glib::ExitCode::SUCCESS,
+            Err(e)=>{eprintln!("{e}");glib::ExitCode::FAILURE}
+        };
+    }
     let app = gtk::Application::builder().application_id("com.reyos.CapturePreview").build();
     app.connect_activate(|app| {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -142,6 +149,75 @@ fn main() -> glib::ExitCode {
                 }
             }
         });
+        let record_bar=gtk::Box::new(gtk::Orientation::Horizontal,6);
+        let source=gtk::DropDown::from_strings(&["Choose monitor/window","Monitor","Window"]);
+        let microphone=gtk::CheckButton::with_label("Microphone");
+        let hardware=gtk::CheckButton::with_label("Prefer hardware");
+        let monitor=gtk::Entry::new();
+        monitor.set_placeholder_text(Some("Optional system audio .monitor source"));
+        monitor.set_hexpand(true);
+        let output=gtk::Entry::new();
+        output.set_placeholder_text(Some("Absolute .mkv destination"));
+        output.set_hexpand(true);
+        let start=gtk::Button::with_label("Start recording");
+        let stop=gtk::Button::with_label("Stop");
+        stop.set_sensitive(false);
+        let active=Rc::new(RefCell::new(None::<std::sync::Arc<std::sync::atomic::AtomicBool>>));
+        let rec_status=gtk::Label::new(Some("Recording idle; audio is off unless selected."));
+        rec_status.set_wrap(true);
+        record_bar.append(&source);record_bar.append(&microphone);record_bar.append(&hardware);
+        record_bar.append(&monitor);record_bar.append(&output);record_bar.append(&start);record_bar.append(&stop);
+        root.append(&record_bar);root.append(&rec_status);
+        let a=active.clone();
+        stop.connect_clicked(move |_| {
+            if let Some(flag)=a.borrow().as_ref(){flag.store(true,std::sync::atomic::Ordering::Release);}
+        });
+        let (a,stop_button,msg,cap)=(active.clone(),stop.clone(),rec_status.clone(),capture.clone());
+        start.connect_clicked(move |button|{
+            if a.borrow().is_some(){return;}
+            let dest=std::path::PathBuf::from(output.text().as_str());
+            if !dest.is_absolute() || dest.extension().and_then(|s|s.to_str())!=Some("mkv"){msg.set_text("Enter an absolute .mkv path");return;}
+            use reyos_capture_preview::native_record::{Source,Options,record};
+            let src=match source.selected(){1=>Source::Monitor,2=>Source::Window,_=>Source::Choose};
+            let mon=monitor.text().trim().to_owned();
+            if !mon.is_empty()&&!mon.ends_with(".monitor"){msg.set_text("Use an explicit .monitor source");return;}
+            let options=Options{microphone:microphone.is_active(),monitor_source:(!mon.is_empty()).then_some(mon),prefer_hardware:hardware.is_active()};
+            let flag=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            *a.borrow_mut()=Some(flag.clone());
+            button.set_sensitive(false);stop_button.set_sensitive(true);cap.set_sensitive(false);
+            msg.set_text("Waiting for desktop sharing consent…");
+            let (tx,rx)=std::sync::mpsc::channel();
+            let (done,finished)=std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {let result=async_std::task::block_on(record(&dest,src,options,flag,tx));let _=done.send(result);});
+            let (a,b,s,m,c)=(a.clone(),button.clone(),stop_button.clone(),msg.clone(),cap.clone());
+            glib::timeout_add_local(Duration::from_millis(100),move||{
+                for text in rx.try_iter(){m.set_text(&text);}
+                match finished.try_recv(){
+                    Err(std::sync::mpsc::TryRecvError::Empty)=>return glib::ControlFlow::Continue,
+                    Ok(Ok(()))=>m.set_text("Recording saved"),
+                    Ok(Err(e))=>m.set_text(&format!("Recording failed or cancelled: {e}")),
+                    Err(_)=>m.set_text("Recording worker stopped"),
+                }
+                a.borrow_mut().take();b.set_sensitive(true);s.set_sensitive(false);c.set_sensitive(true);
+                glib::ControlFlow::Break
+            });
+        });
+        let a=active.clone();
+        window.connect_close_request(move |_|{
+            if let Some(flag)=a.borrow().as_ref(){
+                flag.store(true,std::sync::atomic::Ordering::Release);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        let legacy=gtk::Box::new(gtk::Orientation::Horizontal,6);
+        for (label,mode) in [("Entire desktop","full"),("Current monitor","monitor"),("Active window","window"),("Region","region"),("Under cursor","cursor"),("Record region (legacy)","record-region")]{
+            let b=gtk::Button::with_label(label);
+            let msg=rec_status.clone();
+            b.connect_clicked(move |_|{if let Err(e)=reyos_capture_preview::legacy_modes::launch(mode){msg.set_text(&format!("Compatibility mode failed: {e}"));}});
+            legacy.append(&b);
+        }
+        root.append(&legacy);
         window.present();
     });
     app.run()
