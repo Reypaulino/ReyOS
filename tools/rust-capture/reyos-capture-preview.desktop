@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ReyOS Capture (Rust preview)
+Comment=Capture screenshots with desktop consent
+Exec=reyos-capture-preview
+Icon=camera-photo
+Terminal=false
+Categories=Graphics;Utility;
