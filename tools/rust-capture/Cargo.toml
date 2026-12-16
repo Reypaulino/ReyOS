@@ -1,0 +1,13 @@
+[package]
+name = "reyos-capture-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.10" }
+ashpd = "0.11"
+async-std = "1"
+anyhow = "1"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
