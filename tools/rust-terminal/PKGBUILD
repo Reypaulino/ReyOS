@@ -1,6 +1,6 @@
 # Experimental only; do not replace Konsole or reyos-terminal.
 pkgname=reyos-terminal-rust-preview
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Native Rust GTK4/VTE terminal preview'
 arch=('x86_64')
