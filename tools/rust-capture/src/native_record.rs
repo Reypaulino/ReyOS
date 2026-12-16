@@ -1,13 +1,29 @@
 //! Experimental consent-based PipeWire recording; no persistent portal permissions.
-use anyhow::{anyhow, bail, ensure, Context, Result};
-use ashpd::desktop::{PersistMode,screencast::{Screencast,CursorMode,SourceType}};
-use gstreamer as gst;
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use ashpd::desktop::{
+    PersistMode,
+    screencast::{CursorMode, Screencast, SourceType},
+};
 use gst::prelude::*;
-use std::{os::fd::AsRawFd,path::Path,sync::{Arc,atomic::{AtomicBool,Ordering},mpsc::Sender},time::{Duration,Instant}};
+use gstreamer as gst;
+use std::{
+    os::fd::AsRawFd,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+    time::{Duration, Instant},
+};
 
-#[derive(Clone,Copy)]
-pub enum Source { Monitor, Window, Choose }
-#[derive(Clone,Default)]
+#[derive(Clone, Copy)]
+pub enum Source {
+    Monitor,
+    Window,
+    Choose,
+}
+#[derive(Clone, Default)]
 pub struct Options {
     pub microphone: bool,
     // Explicit PulseAudio/PipeWire monitor source name, not an arbitrary default input.
@@ -15,16 +31,42 @@ pub struct Options {
     pub prefer_hardware: bool,
 }
 
-pub async fn record(destination:&Path, source:Source, options:Options, stop:Arc<AtomicBool>, status:Sender<String>)->Result<()> {
-    ensure!(destination.is_absolute() && destination.extension().and_then(|s|s.to_str())==Some("mkv"),"Choose an absolute .mkv path");
-    ensure!(!destination.exists(),"Destination already exists");
+// Waits for the consent dialog, but gives up as soon as Stop or Close is pressed;
+// closing the session afterwards dismisses the dialog.
+async fn or_stopped<T>(stop: &AtomicBool, wait: impl Future<Output = T>) -> Result<T> {
+    let mut wait = std::pin::pin!(wait);
+    loop {
+        if stop.load(Ordering::Acquire) {
+            bail!("Recording cancelled");
+        }
+        if let Ok(done) =
+            async_std::future::timeout(Duration::from_millis(150), wait.as_mut()).await
+        {
+            return Ok(done);
+        }
+    }
+}
+
+pub async fn record(
+    destination: &Path,
+    source: Source,
+    options: Options,
+    stop: Arc<AtomicBool>,
+    status: Sender<String>,
+) -> Result<()> {
+    ensure!(
+        destination.is_absolute()
+            && destination.extension().and_then(|s| s.to_str()) == Some("mkv"),
+        "Choose an absolute .mkv path"
+    );
+    ensure!(!destination.exists(), "Destination already exists");
     gst::init()?;
-    let portal=Screencast::new().await?;
-    let session=portal.create_session().await?;
+    let portal = Screencast::new().await?;
+    let session = portal.create_session().await?;
     let result=async {
         let types=match source {Source::Monitor=>SourceType::Monitor.into(),Source::Window=>SourceType::Window.into(),Source::Choose=>SourceType::Monitor|SourceType::Window};
         portal.select_sources(&session,CursorMode::Embedded,types,false,None,PersistMode::DoNot).await?.response()?;
-        let streams=portal.start(&session,None).await?.response()?;
+        let streams=or_stopped(&stop,portal.start(&session,None)).await??.response()?;
         let stream=streams.streams().first().context("No selected stream")?;
         if stop.load(Ordering::Acquire){bail!("Recording cancelled");}
         let fd=portal.open_pipe_wire_remote(&session).await?;
@@ -61,12 +103,17 @@ pub async fn record(destination:&Path, source:Source, options:Options, stop:Arc<
         if stop.load(Ordering::Acquire){bail!("Recording cancelled");}
         pipeline.set_state(gst::State::Playing)?;
         let _=status.send(format!("Recording requested — {}. Stop to finalize.",encoder.unwrap_or("software VP8")));
-        let mut finalizing=None;
         let mut playing=false;
+        let outcome=(|| -> Result<()> {
+        let mut finalizing=None;
         let start=Instant::now();
         loop {
+            // Stop first, then the state: a pipeline that starts after this was cancelled in time.
+            // Ask for the state directly, its Playing message may still be queued.
+            let stopping=stop.load(Ordering::Acquire);
+            playing=playing || pipeline.current_state()==gst::State::Playing;
             if !playing && finalizing.is_none() && start.elapsed()>Duration::from_secs(15){bail!("Recording pipeline startup timed out");}
-            if stop.load(Ordering::Acquire) && finalizing.is_none(){
+            if stopping && finalizing.is_none(){
                 if !playing {bail!("Recording cancelled before startup");}
                 ensure!(pipeline.send_event(gst::event::Eos::new()),"Could not finalize recording");
                 finalizing=Some(Instant::now());
@@ -85,12 +132,41 @@ pub async fn record(destination:&Path, source:Source, options:Options, stop:Arc<
             }
         }
         pipeline.set_state(gst::State::Null)?;
-        drop(guard);
         temp.as_file().sync_all()?;
+        Ok(())
+        })();
+        drop(guard);
+        if let Err(e)=outcome {
+            // Full disk, encoder or finalizing error: what was recorded may still play.
+            if playing && temp.as_file().metadata().is_ok_and(|m|m.len()>0) {
+                let (_,kept)=temp.keep().context("Could not keep the recording")?;
+                bail!("{e}. What was recorded is kept in {}",kept.display());
+            }
+            return Err(e);
+        }
         ensure!(temp.as_file().metadata()?.len()>0,"No video recorded");
-        temp.persist_noclobber(destination).map_err(|e|e.error)?;
+        if let Err(e)=temp.persist_noclobber(destination) {
+            // Never throw away a finished recording.
+            let (_,kept)=e.file.keep().context("Could not keep the recording")?;
+            bail!("Could not save to {}: {}. The recording is kept in {}",destination.display(),e.error,kept.display());
+        }
         Ok(())
     }.await;
-    let _=session.close().await;
+    let _ = session.close().await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn waiting_for_consent_can_be_stopped() {
+        async_std::task::block_on(async {
+            let stop = AtomicBool::new(false);
+            assert_eq!(or_stopped(&stop, async { 7 }).await.unwrap(), 7);
+            stop.store(true, Ordering::Release);
+            let never = std::future::pending::<()>();
+            assert!(or_stopped(&stop, never).await.is_err());
+        });
+    }
 }

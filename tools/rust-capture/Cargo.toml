@@ -6,7 +6,8 @@ publish = false
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.10" }
-ashpd = "0.11"
+# async-std, not the default tokio: main.rs drives the portal with async_std::task::block_on.
+ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 async-std = "1"
 anyhow = "1"
 tempfile = "3"
