@@ -15,6 +15,11 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         "tailscale-summary"=>println!("{}",serde_json::to_string(&tailscale_summary(input()?))?),
         "desktop-url"=>println!("{}",serde_json::to_string(&desktop_url(input()?)?)?),
         "probe"=>println!("{}",serde_json::to_string(&probe(input()?)?)?),
+        "bluetooth"=>println!("{}",serde_json::to_string(&status::bluetooth()?)?),
+        "wireguard-summary"=>println!("{}",serde_json::to_string(&status::wireguard(input()?)?)?),
+        "sync-summary"=>println!("{}",serde_json::to_string(&status::sync(input()?)?)?),
+        "validate-links"=>println!("{}",status::validate_links(&input()?)),
+        "watch"=>events::watch()?,
         "device-ids"=>{
             let bus=zbus::blocking::Connection::session()?;
             let proxy=zbus::blocking::Proxy::new(&bus,"org.kde.kdeconnect","/modules/kdeconnect","org.kde.kdeconnect.daemon")?;
