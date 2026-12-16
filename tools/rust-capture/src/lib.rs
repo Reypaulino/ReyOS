@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+pub mod edit;
+pub mod recording;
 use std::{fs, io::{self, Read}, path::Path};
 use anyhow::{Context, ensure};
 use image::{DynamicImage, ImageReader};
