@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ReyOS Terminal (Rust preview)
+Exec=reyos-terminal-preview
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
