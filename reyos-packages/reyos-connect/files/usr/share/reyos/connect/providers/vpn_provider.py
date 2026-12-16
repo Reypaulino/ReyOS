@@ -88,6 +88,14 @@ def tailscale_status():
     except json.JSONDecodeError:
         return {**empty, "installed": True, "error": "Could not parse tailscale status."}
 
+    from providers.rust_engine import call
+    # Pass only fields needed for status; never send login URLs or keys.
+    sanitized = {k: data.get(k) for k in ("BackendState", "HaveNodeKey", "TailscaleIPs") if k in data}
+    sanitized["Peer"] = {str(i): {k: peer[k] for k in ("DNSName", "HostName", "OS", "Online", "TailscaleIPs") if k in peer}
+                         for i, peer in enumerate((data.get("Peer") or {}).values())}
+    native = call("tailscale-summary", sanitized)
+    if isinstance(native, dict) and all(k in native for k in ("running", "authenticated", "connected", "backendState", "selfIp", "peers")):
+        return {**empty, **native, "authUrl": data.get("AuthURL") or ""}
     backend_state = data.get("BackendState", "")
     running = backend_state == "Running"
     authenticated = bool(data.get("HaveNodeKey")) and backend_state != "NeedsLogin"
@@ -259,10 +267,17 @@ def _nmcli_wireguard():
 def wireguard_status():
     units = _wg_quick_units()
     conf_profiles = _wg_quick_conf_profiles()
+    nm = _nmcli_wireguard()
+    from providers.rust_engine import call
+    native = call("wireguard-summary", {"units": list(units.values()),
+                  "profiles": list(conf_profiles) if conf_profiles is not None else None,
+                  "networkManager": nm, "installed": shutil.which("wg") is not None or shutil.which("nmcli") is not None})
+    if isinstance(native, dict) and all(k in native for k in ("installed", "interfaces", "active", "profilesReadable")):
+        return native
     if conf_profiles:
         for name in conf_profiles:
             units.setdefault(name, {"name": name, "active": False, "source": "wg-quick"})
-    interfaces = list(units.values()) + _nmcli_wireguard()
+    interfaces = list(units.values()) + nm
     active = next((i["name"] for i in interfaces if i["active"]), "")
     return {
         "installed": shutil.which("wg") is not None or shutil.which("nmcli") is not None,
