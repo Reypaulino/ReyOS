@@ -1,0 +1,50 @@
+use anyhow::{ensure, Result};
+use image::{DynamicImage, Rgba};
+#[derive(Clone, Copy, Debug)]
+pub enum Edit { Crop, Redact, Rectangle, Arrow }
+pub fn apply(img: &DynamicImage, mode: Edit, a: (u32,u32), b: (u32,u32)) -> Result<DynamicImage> {
+    let (x,y)=(a.0.min(b.0),a.1.min(b.1));
+    let (r,t)=(a.0.max(b.0),a.1.max(b.1));
+    ensure!(r < img.width() && t < img.height() && r>x && t>y,"Invalid selection");
+    if matches!(mode,Edit::Crop) { return Ok(img.crop_imm(x,y,r-x+1,t-y+1)); }
+    let mut out=img.to_rgba8();
+    let ink=Rgba([220,45,55,255]);
+    match mode {
+        Edit::Redact => for yy in y..=t { for xx in x..=r { out.put_pixel(xx,yy,Rgba([0,0,0,255])); }},
+        Edit::Rectangle => for yy in y..=t { for xx in x..=r {
+            if xx-x<3 || r-xx<3 || yy-y<3 || t-yy<3 {out.put_pixel(xx,yy,ink);}
+        }},
+        Edit::Arrow => {
+            let mut line=|a:(f64,f64),b:(f64,f64)| {
+                let steps=(a.0-b.0).abs().max((a.1-b.1).abs()).ceil().max(1.) as u32;
+                for i in 0..=steps {
+                    let f=i as f64/steps as f64;
+                    let xx=(a.0+(b.0-a.0)*f).round() as i64;
+                    let yy=(a.1+(b.1-a.1)*f).round() as i64;
+                    for dy in -1..=1 {for dx in -1..=1 {
+                        let (px,py)=(xx+dx,yy+dy);
+                        if px>=0 && py>=0 && px<out.width() as i64 && py<out.height() as i64 {out.put_pixel(px as u32,py as u32,ink);}
+                    }}
+                }
+            };
+            let start=(a.0 as f64,a.1 as f64); let end=(b.0 as f64,b.1 as f64);
+            line(start,end);
+            let angle=(end.1-start.1).atan2(end.0-start.0);
+            for delta in [-0.55,0.55] { let h=angle+delta; line(end,(end.0-18.*h.cos(),end.1-18.*h.sin())); }
+        }
+        Edit::Crop => unreachable!(),
+    }
+    Ok(DynamicImage::ImageRgba8(out))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn crop_and_redact() {
+        let img=DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(12,12,Rgba([255,255,255,255])));
+        assert_eq!(apply(&img,Edit::Crop,(2,2),(5,5)).unwrap().width(),4);
+        let red=apply(&img,Edit::Redact,(2,2),(5,5)).unwrap().to_rgba8();
+        assert_eq!(*red.get_pixel(2,2),Rgba([0,0,0,255]));
+        assert_eq!(*red.get_pixel(1,1),Rgba([255,255,255,255]));
+        assert!(apply(&img,Edit::Crop,(0,0),(99,99)).is_err());
+    }
+}
