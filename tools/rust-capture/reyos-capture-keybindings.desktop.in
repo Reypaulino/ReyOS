@@ -1,0 +1,52 @@
+# Staged migration template ONLY. Do not install while Spectacle owns the bindings.
+[Desktop Entry]
+Name=ReyOS Capture
+Type=Application
+Exec=reyos-capture-preview
+Icon=reyos-screenshot
+Categories=Utility;Graphics;
+X-KDE-Shortcuts=Print,Meta+Shift+S
+Actions=FullScreenScreenShot;CurrentMonitorScreenShot;ActiveWindowScreenShot;RectangularRegionScreenShot;WindowUnderCursorScreenShot;RecordRegion;RecordScreen;RecordWindow;OpenWithoutScreenshot;
+
+[Desktop Action FullScreenScreenShot]
+Name=Capture Entire Desktop
+Exec=reyos-capture-preview --legacy-mode full
+X-KDE-Shortcuts=Shift+Print
+
+[Desktop Action CurrentMonitorScreenShot]
+Name=Capture Current Monitor
+Exec=reyos-capture-preview --legacy-mode monitor
+
+[Desktop Action ActiveWindowScreenShot]
+Name=Capture Active Window
+Exec=reyos-capture-preview --legacy-mode window
+X-KDE-Shortcuts=Meta+Print
+
+[Desktop Action RectangularRegionScreenShot]
+Name=Capture Rectangular Region
+Exec=reyos-capture-preview --legacy-mode region
+X-KDE-Shortcuts=Meta+Shift+Print
+
+[Desktop Action WindowUnderCursorScreenShot]
+Name=Capture Window Under Cursor
+Exec=reyos-capture-preview --legacy-mode cursor
+X-KDE-Shortcuts=Meta+Ctrl+Print
+
+[Desktop Action RecordRegion]
+Name=Start/Stop Region Recording
+Exec=reyos-capture-preview --legacy-mode record-region
+X-KDE-Shortcuts=Meta+Shift+R,Meta+R
+
+[Desktop Action RecordScreen]
+Name=Start/Stop Screen Recording
+Exec=reyos-capture-preview --legacy-mode record-screen
+X-KDE-Shortcuts=Meta+Alt+R
+
+[Desktop Action RecordWindow]
+Name=Start/Stop Window Recording
+Exec=reyos-capture-preview --legacy-mode record-window
+X-KDE-Shortcuts=Meta+Ctrl+R
+
+[Desktop Action OpenWithoutScreenshot]
+Name=Launch without taking a screenshot
+Exec=reyos-capture-preview
