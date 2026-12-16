@@ -1,0 +1,9 @@
+[package]
+name = "reyos-terminal-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.10" }
+vte = { package = "vte4", version = "0.9" }
