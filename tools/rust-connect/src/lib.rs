@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+pub mod status;
+pub mod events;
 use serde::{Deserialize,Serialize};
 use std::net::{IpAddr,Ipv6Addr,SocketAddr,TcpStream};
 use std::time::{Duration,Instant};
