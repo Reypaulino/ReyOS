@@ -1,13 +1,20 @@
 #![forbid(unsafe_code)]
-use std::{fs,io::{self,Read},path::Path};
-use reyos_gaming_engine::{ScanRequest,scan,gpus,metrics};
-fn input<T:serde::de::DeserializeOwned>(limit:u64)->Result<T,Box<dyn std::error::Error>>{
-    let mut bytes=Vec::new();io::stdin().take(limit+1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64>limit{return Err("Request too large".into());}
+use reyos_gaming_engine::{ScanRequest, gpus, metrics, scan};
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+fn input<T: serde::de::DeserializeOwned>(limit: u64) -> Result<T, Box<dyn std::error::Error>> {
+    let mut bytes = Vec::new();
+    io::stdin().take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err("Request too large".into());
+    }
     Ok(serde_json::from_slice(&bytes)?)
 }
-fn run()->Result<(),Box<dyn std::error::Error>>{
-    let args:Vec<_>=std::env::args().collect();
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str){
         Some("scan") if args.len()==2=>{
             let mut input=Vec::new();io::stdin().take(1024*1024+1).read_to_end(&mut input)?;
@@ -30,4 +37,9 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     }
     Ok(())
 }
-fn main(){if let Err(e)=run(){eprintln!("reyos-gaming-engine: {e}");std::process::exit(1);}}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("reyos-gaming-engine: {e}");
+        std::process::exit(1);
+    }
+}
