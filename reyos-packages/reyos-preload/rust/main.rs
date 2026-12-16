@@ -6,8 +6,9 @@
 //! executable start again — asks the kernel to start warming those files
 //! into the page cache (posix_fadvise WILLNEED) before/while the app finishes
 //! starting. Never evicts anything (no DONTNEED calls) and never touches
-//! swap/anonymous memory, so a wrong prediction can waste some idle IO but
-//! can still contend with foreground applications; cap each scan's I/O.
+//! swap/anonymous memory, so a wrong prediction only wastes some disk
+//! reads. Those can still compete with the app being started, so each scan is
+//! capped and stops as soon as the machine isn't idle.
 //!
 //! Real `preload` was ruled out for ReyOS: AUR-only, largely unmaintained,
 //! and most of its benefit targets mechanical disks. This is a from-scratch,
@@ -31,7 +32,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::num::NonZeroU64;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -247,32 +248,30 @@ fn system_is_idle() -> bool {
     idle_from(load1, cpus, &meminfo)
 }
 
+/// Opens a learned path for reading, but only if it's a regular file. The path
+/// came from a process's maps, so its owner can swap it for something else at
+/// any moment, and opening a device or a FIFO as root has side effects.
+/// O_PATH gets hold of the file without opening it; once that handle is known
+/// to be a regular file, /proc/self/fd reopens the same file, not the path.
+fn open_regular(path: &str) -> Option<(fs::File, u64)> {
+    use rustix::fs::{Mode, OFlags};
+    let handle = rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let handle = fs::File::from(handle);
+    let meta = handle.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let file = fs::File::open(format!("/proc/self/fd/{}", handle.as_raw_fd())).ok()?;
+    Some((file, meta.len()))
+}
+
 /// Asks the kernel to read one file into the page cache. Returns the bytes
 /// requested, or 0 when the file was skipped.
 fn prefetch_file(path: &str, budget_remaining: i64) -> u64 {
-    let Ok(meta) = fs::metadata(path) else {
+    let Some((file, size)) = open_regular(path) else {
         return 0;
     };
-    let size = meta.len();
-    if !meta.is_file()
-        || size == 0
-        || size > MAX_PREFETCH_FILE_BYTES
-        || size as i64 > budget_remaining
-    {
-        return 0;
-    }
-    // Recheck the opened descriptor; a learned path can change after stat.
-    let Ok(file) = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-        .open(path)
-    else {
-        return 0;
-    };
-    let Ok(opened) = file.metadata() else {
-        return 0;
-    };
-    if !opened.is_file() || opened.len() != size {
+    if size == 0 || size > MAX_PREFETCH_FILE_BYTES || size as i64 > budget_remaining {
         return 0;
     }
     let mut offset = 0;
@@ -292,6 +291,41 @@ fn prefetch_file(path: &str, budget_remaining: i64) -> u64 {
         offset += len;
     }
     size
+}
+
+/// What one scan may still prefetch, over all the processes it found. Files
+/// already asked for in this scan are skipped for free: a browser's ten
+/// processes, or two apps sharing libraries, don't use up the budget twice.
+struct ScanBudget {
+    remaining: i64,
+    asked: HashSet<String>,
+}
+
+impl ScanBudget {
+    fn new() -> Self {
+        ScanBudget {
+            remaining: MAX_PREFETCH_SCAN_BYTES,
+            asked: HashSet::new(),
+        }
+    }
+
+    fn prefetch(
+        &mut self,
+        path: &str,
+        budget: i64,
+        idle: impl FnOnce() -> bool,
+        read: impl FnOnce(&str, i64) -> u64,
+    ) -> u64 {
+        if self.remaining <= 0 || self.asked.contains(path) || !idle() {
+            return 0;
+        }
+        let requested = read(path, budget.min(self.remaining));
+        if requested > 0 {
+            self.remaining -= requested as i64;
+            self.asked.insert(path.to_owned());
+        }
+        requested
+    }
 }
 
 /// The files of this executable's usual working set, most often seen first:
@@ -400,14 +434,9 @@ fn main() {
         known_pids = current_pids;
 
         let idle = system_is_idle();
-        let mut scan_budget = MAX_PREFETCH_SCAN_BYTES;
+        let mut scan_budget = ScanBudget::new();
         let mut prefetch = |path: &str, budget: i64| {
-            if scan_budget <= 0 || !system_is_idle() {
-                return 0;
-            }
-            let requested = prefetch_file(path, budget.min(scan_budget));
-            scan_budget -= requested as i64;
-            requested
+            scan_budget.prefetch(path, budget, system_is_idle, prefetch_file)
         };
 
         for pid in new_pids {
@@ -613,6 +642,87 @@ mod tests {
             0
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A learned path that became a FIFO, a device, a folder or a link to one
+    /// is never opened for reading (opening a FIFO would hang here).
+    #[test]
+    fn only_regular_files_are_opened() {
+        let dir = std::env::temp_dir().join(format!("reyos-preload-open-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+        fs::write(path("file"), vec![1u8; 5000]).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(path("fifo"))
+            .status()
+            .unwrap()
+            .success());
+        for (link, target) in [
+            ("to_file", path("file")),
+            ("to_fifo", path("fifo")),
+            ("to_device", "/dev/zero".into()),
+            ("broken", path("gone")),
+        ] {
+            std::os::unix::fs::symlink(target, path(link)).unwrap();
+        }
+        for name in ["fifo", "to_fifo", "to_device", "broken"] {
+            assert!(open_regular(&path(name)).is_none(), "{name}");
+            assert_eq!(prefetch_file(&path(name), 1 << 30), 0, "{name}");
+        }
+        assert_eq!(prefetch_file(&path("to_file"), 1 << 30), 5000);
+        let (mut file, size) = open_regular(&path("file")).unwrap();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        assert_eq!((size, data.len()), (5000, 5000), "a readable file");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scan_budget_covers_every_launch_in_the_scan() {
+        const MB: u64 = 1024 * 1024;
+        let mut scan = ScanBudget::new();
+        let mut read = Vec::new();
+        let mut launch = |scan: &mut ScanBudget, files: &[(&str, u64)]| {
+            prefetch_for_exe(&stats(3, files), &mut |path: &str, budget: i64| {
+                scan.prefetch(
+                    path,
+                    budget,
+                    || true,
+                    |p, left| {
+                        read.push((p.to_owned(), left));
+                        if 30 * MB as i64 > left {
+                            0
+                        } else {
+                            30 * MB
+                        }
+                    },
+                )
+            });
+        };
+        launch(&mut scan, &[("/a", 3)]);
+        launch(&mut scan, &[("/a", 3), ("/b", 3)]); // /a again: free
+        launch(&mut scan, &[("/c", 3)]); // only 4 MB left: too big
+        let left = |mb: u64| (mb * MB) as i64;
+        assert_eq!(
+            read,
+            vec![
+                ("/a".to_owned(), left(64)),
+                ("/b".to_owned(), left(34)),
+                ("/c".to_owned(), left(4))
+            ]
+        );
+        assert_eq!(scan.remaining, left(4));
+    }
+
+    #[test]
+    fn scan_budget_stops_when_busy_and_counts_partial_reads() {
+        let mut scan = ScanBudget::new();
+        let no_read = |_: &str, _: i64| -> u64 { panic!("read while busy") };
+        assert_eq!(scan.prefetch("/a", 100, || false, no_read), 0);
+        assert_eq!(scan.prefetch("/a", 100, || true, |_, _| 40), 40);
+        assert_eq!(scan.remaining, MAX_PREFETCH_SCAN_BYTES - 40);
+        scan.remaining = 0;
+        assert_eq!(scan.prefetch("/b", 100, || true, no_read), 0);
     }
 
     #[test]

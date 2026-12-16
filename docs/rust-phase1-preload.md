@@ -79,3 +79,29 @@ Unchanged: `Nice=19`, `IOSchedulingClass=idle`, `MemoryMax=64M`, `StateDirectory
 ## Next recommendation
 
 Run the laptop benchmarks and 24 h test. If Rust is no worse anywhere: publish 1.1.0 to `reyos-pages` (rebuild, sign, `repo-add`, update test from the signed repo) after the owner approves. Phase 2 not started.
+
+## 2026-12-16: 1.1.0-2 (validation fixes) built, reviewed and tested
+
+Not merged, signed or published. The laptop tests P1–P6 are still to do.
+
+**Changed on top of 27700901:** `open_regular()` opens with `O_PATH`, accepts only a regular file, then reopens that same file through `/proc/self/fd`. A path swapped for a device or FIFO is never opened for reading. `ScanBudget` holds the 64 MB cap for a whole scan, doesn't charge the same file twice and stops when the machine gets busy. Three new tests.
+
+**Build checks** (Arch 2026/12/12, Rust 1.100.1): fmt and clippy `-D warnings` clean, 15 tests pass, 1 ignored (parity). `makepkg` OK. `systemd-analyze verify` clean, `security` exposure 7.3 (root is kept, it's needed to read every process's maps). Codex reviewed the code, unit, scriptlet and PKGBUILD: no problems found.
+
+**Tested in a VM booted from the released ReyOS 2026.10.18 ISO** (kernel 7.2.9, full Plasma session):
+
+| Test | Result |
+|---|---|
+| Upgrade while 1.0.0 is running | Rust daemon running straight away, no `NeedDaemonReload`, learned launches kept (2, then 5) |
+| Old state permissions | folder 755 → 700, file 644 → 600 |
+| Prefetch after cache drop | 0 bytes cached below 3 launches, 8,388,608 of 8,388,608 from then on |
+| Program and file in a normal user's home | learned (the hardening hides nothing needed) |
+| Learned file replaced by a FIFO | daemon keeps running |
+| Suspend (S3) and resume | same PID, still prefetches |
+| Stop | 24 ms |
+| Reinstall while disabled and stopped | stays disabled and stopped |
+| Remove | no process left, learned data kept |
+| Roll back to 1.0.0 | Rust daemon keeps running until `systemctl daemon-reload && systemctl restart reyos-preloadd`; then Python runs and reads the same state |
+| Memory (RSS, one reading, few programs) | Rust 2.8 MB, Python 13.2 MB |
+
+**Not tested:** real hardware, game stutter, 24 h stability, ISO build with this package, memory pressure in the VM.
