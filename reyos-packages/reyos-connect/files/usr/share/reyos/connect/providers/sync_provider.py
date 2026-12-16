@@ -20,6 +20,7 @@ WireGuard addresses (added as explicit static device addresses), never via
 Syncthing's own public relay/discovery infrastructure.
 """
 import json
+import os
 import ipaddress
 import urllib.parse
 import logging
@@ -272,6 +273,19 @@ def list_folders():
             "globalBytes": db_status.get("globalBytes", 0),
             "errors": db_status.get("errors", 0),
         })
+    # Optional native interpretation; keep original fields for QML.
+    from providers.rust_engine import call
+    if os.environ.get("REYOS_RUST_CONNECT") == "1":
+        for folder in folders:
+            known = folder["state"] != "unknown"
+            native = call("sync-summary", {
+                "state": folder["state"], "paused": folder["paused"],
+                "errors": folder["errors"] if known else None,
+                "needBytes": folder["needBytes"] if known else None,
+                "globalBytes": folder["globalBytes"] if known else None,
+                "connected": None})
+            if isinstance(native, dict):
+                folder["rustStatus"] = native
     return folders
 
 
