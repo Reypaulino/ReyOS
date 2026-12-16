@@ -1,6 +1,6 @@
 # Developer preview only; existing Connect package remains unchanged.
 pkgname=reyos-connect-engine
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Experimental Rust device and VPN diagnostics helper'
 arch=('x86_64')
