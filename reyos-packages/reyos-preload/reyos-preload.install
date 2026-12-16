@@ -1,6 +1,13 @@
 post_upgrade() {
-    # A running daemon keeps the old program until it restarts: restart it
-    # so the new one takes over now (it saves what it learned when stopped).
-    # Does nothing when the service isn't running (e.g. inside a chroot).
-    systemctl try-restart reyos-preloadd.service >/dev/null 2>&1 || true
+    # Restart only an already-running service, and reload the changed unit.
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || echo "reyos-preload: daemon-reload failed" >&2
+        systemctl try-restart reyos-preloadd.service || echo "reyos-preload: restart failed" >&2
+    fi
+}
+
+pre_remove() {
+    if [ -d /run/systemd/system ]; then
+        systemctl stop reyos-preloadd.service || echo "reyos-preload: stop failed; check service status" >&2
+    fi
 }
