@@ -1,9 +1,11 @@
 [package]
 name = "reyos-box-preview"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.10" }
 rf-core = { git = "https://github.com/gelenmedya/rustyfiles", rev = "e2eade58ab1afb60ac74961da9f1b4b63e817ae7" }
+
+libc = "0.2"
