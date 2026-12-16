@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+pub mod benchmark;
+pub mod launch;
+pub mod profile;
+pub mod compatibility;
 use serde::{Serialize,Deserialize};
 use std::{collections::HashSet,fs,io,path::{Path,PathBuf}};
 #[derive(Debug,Deserialize)]
@@ -47,7 +51,7 @@ pub fn scan(req:&ScanRequest)->ScanResult{
     result
 }
 #[derive(Debug,Serialize)]
-pub struct Gpu {pub card:String,pub vendor:String,pub device:String,pub driver:Option<String>,pub boot_vga:Option<bool>,pub vram_bytes:Option<u64>}
+pub struct Gpu {pub card:String,pub vendor:String,pub device:String,pub driver:Option<String>,pub boot_vga:Option<bool>,pub vram_bytes:Option<u64>,pub busy_percent:Option<u64>,pub temperature_millidegrees:Option<i64>}
 pub fn gpus(root:&Path)->io::Result<Vec<Gpu>>{
     let mut out=Vec::new();
     for e in fs::read_dir(root)?{
@@ -58,7 +62,7 @@ pub fn gpus(root:&Path)->io::Result<Vec<Gpu>>{
         let read=|n:&str|fs::read_to_string(d.join(n)).ok().map(|s|s.trim().to_owned());
         let (Some(vendor),Some(device))=(read("vendor"),read("device"))else{continue;};
         let driver=fs::read_link(d.join("driver")).ok().and_then(|p|p.file_name().map(|s|s.to_string_lossy().into_owned()));
-        out.push(Gpu{card:name,vendor,device,driver,boot_vga:read("boot_vga").and_then(|s|match s.as_str(){"0"=>Some(false),"1"=>Some(true),_=>None}),vram_bytes:read("mem_info_vram_total").and_then(|s|s.parse().ok())});
+        out.push(Gpu{card:name,vendor,device,driver,boot_vga:read("boot_vga").and_then(|s|match s.as_str(){"0"=>Some(false),"1"=>Some(true),_=>None}),vram_bytes:read("mem_info_vram_total").and_then(|s|s.parse().ok()),busy_percent:read("gpu_busy_percent").and_then(|s|s.parse::<u64>().ok()).filter(|v|*v<=100),temperature_millidegrees:None});
     }
     out.sort_by(|a,b|a.card.cmp(&b.card));Ok(out)
 }
