@@ -1571,7 +1571,7 @@ THUMBNAILS_URL = "https://thumbnails.libretro.com"
 _COVER_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
 
-def scan_games(system):
+def _scan_games_python(system):
     """Each game once: a link in ~/Games/ROMs and the file it points to in
     the games folder are the same game. Hidden folders (.adding, a half
     done "Add games") are skipped."""
@@ -1589,6 +1589,15 @@ def scan_games(system):
                 seen.add(real)
                 yield path
 
+
+def scan_games(system):
+    if os.environ.get("REYOS_RUST_GAMING_SHADOW") != "1":
+        yield from _scan_games_python(system)
+        return
+    paths = list(_scan_games_python(system))
+    from rust_gaming_shadow import compare_scan
+    compare_scan(library_dirs(system), system["exts"], paths)
+    yield from paths
 
 def game_title(path):
     # "Rayman 2_ The Great Escape (USA) (En,Fr)" -> "Rayman 2 The Great Escape";
