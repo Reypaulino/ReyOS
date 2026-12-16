@@ -7,7 +7,7 @@
 //! into the page cache (posix_fadvise WILLNEED) before/while the app finishes
 //! starting. Never evicts anything (no DONTNEED calls) and never touches
 //! swap/anonymous memory, so a wrong prediction can waste some idle IO but
-//! can't make anything slower or less available than it already was.
+//! can still contend with foreground applications; cap each scan's I/O.
 //!
 //! Real `preload` was ruled out for ReyOS: AUR-only, largely unmaintained,
 //! and most of its benefit targets mechanical disks. This is a from-scratch,
@@ -31,6 +31,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::num::NonZeroU64;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -49,6 +50,8 @@ const MIN_FILE_CONFIDENCE: f64 = 0.6;
 
 const MAX_PREFETCH_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PREFETCH_BATCH_BYTES: i64 = 64 * 1024 * 1024;
+// Bound aggregate requested bytes across all newly seen processes in one scan.
+const MAX_PREFETCH_SCAN_BYTES: i64 = 64 * 1024 * 1024;
 
 /// One WILLNEED call reads at most the disk's readahead window
 /// (`read_ahead_kb`, 128 KB by default), so a whole file is asked for in
@@ -258,9 +261,20 @@ fn prefetch_file(path: &str, budget_remaining: i64) -> u64 {
     {
         return 0;
     }
-    let Ok(file) = fs::File::open(path) else {
+    // Recheck the opened descriptor; a learned path can change after stat.
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)
+    else {
         return 0;
     };
+    let Ok(opened) = file.metadata() else {
+        return 0;
+    };
+    if !opened.is_file() || opened.len() != size {
+        return 0;
+    }
     let mut offset = 0;
     while offset < size {
         let len = PREFETCH_PIECE_BYTES.min(size - offset);
@@ -273,7 +287,7 @@ fn prefetch_file(path: &str, budget_remaining: i64) -> u64 {
         )
         .is_err()
         {
-            return 0;
+            return offset;
         }
         offset += len;
     }
@@ -365,7 +379,6 @@ fn main() {
     };
     let dir = Path::new(STATE_DIR);
     let mut state = load_state(&dir.join(STATE_FILE));
-    let mut prefetch = |path: &str, budget: i64| prefetch_file(path, budget);
 
     let mut known_pids: HashSet<u32> = HashSet::new();
     let mut scan_count = 0;
@@ -387,6 +400,15 @@ fn main() {
         known_pids = current_pids;
 
         let idle = system_is_idle();
+        let mut scan_budget = MAX_PREFETCH_SCAN_BYTES;
+        let mut prefetch = |path: &str, budget: i64| {
+            if scan_budget <= 0 || !system_is_idle() {
+                return 0;
+            }
+            let requested = prefetch_file(path, budget.min(scan_budget));
+            scan_budget -= requested as i64;
+            requested
+        };
 
         for pid in new_pids {
             let Some(exe_path) = exe_path_for_pid(pid) else {
