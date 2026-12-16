@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+pub mod operations;
 use rf_core::{Entry, EntryKind, entry::attrs};
 use std::{fs, io, path::{Path, PathBuf}};
 
