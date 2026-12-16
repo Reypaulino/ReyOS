@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use gtk::{gio, glib, prelude::*};
 use std::{cell::{Cell, RefCell}, path::PathBuf, rc::Rc, time::Duration};
-use reyos_box_preview::{listing, Item};
+use reyos_box_preview::{listing, Item, operations};
 
 struct Pane {
     path: RefCell<PathBuf>,
@@ -54,7 +54,29 @@ fn load(p: &Rc<Pane>, path: PathBuf) {
     });
 }
 
-fn make_pane(home: PathBuf) -> gtk::Box {
+fn selected(p: &Pane) -> Option<PathBuf> {
+    let row = p.list.selected_row()?;
+    p.rows.borrow().get(row.index() as usize).map(|i| i.path.clone())
+}
+
+// Run mutations off the UI thread. No shell interpolation or automatic overwrite.
+fn run_operation(p: &Rc<Pane>, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    p.status.set_text("Working…");
+    std::thread::spawn(move || { let _ = tx.send(work()); });
+    let p = p.clone();
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        match rx.try_recv() {
+            Ok(Ok(())) => { let path = p.path.borrow().clone(); load(&p, path); }
+            Ok(Err(e)) => p.status.set_text(&e),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+            Err(_) => p.status.set_text("Operation worker stopped"),
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+fn make_pane(home: PathBuf) -> (gtk::Box, Rc<Pane>) {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
     panel.set_hexpand(true);
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -65,13 +87,23 @@ fn make_pane(home: PathBuf) -> gtk::Box {
     location.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     location.set_hexpand(true);
     toolbar.append(&up); toolbar.append(&refresh); toolbar.append(&location);
+    let address = gtk::Entry::new();
+    address.set_placeholder_text(Some("Absolute folder path or mounted drive"));
+    panel.append(&toolbar);
+    panel.append(&address);
     let search = gtk::SearchEntry::new();
     let hidden = gtk::CheckButton::with_label("Show hidden files");
     let list = gtk::ListBox::new();
     let status = gtk::Label::new(None);
     let scroll = gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&list).build();
-    panel.append(&toolbar); panel.append(&search); panel.append(&hidden); panel.append(&scroll); panel.append(&status);
+    panel.append(&search); panel.append(&hidden); panel.append(&scroll); panel.append(&status);
     let p = Rc::new(Pane { path: RefCell::new(home.clone()), rows: RefCell::new(Vec::new()), generation: Cell::new(0), list, location, status, search, hidden });
+    let q = p.clone();
+    address.connect_activate(move |entry| {
+        let path = PathBuf::from(entry.text().as_str());
+        if path.is_absolute() { load(&q, path); }
+        else { q.status.set_text("Enter an absolute local path"); }
+    });
     let q = p.clone();
     up.connect_clicked(move |_| { let path = q.path.borrow().parent().map(|x| x.to_path_buf()); if let Some(path) = path { load(&q, path); } });
     let q = p.clone();
@@ -85,12 +117,32 @@ fn make_pane(home: PathBuf) -> gtk::Box {
         let selected = q.rows.borrow().get(row.index() as usize).map(|i| (i.path.clone(), i.model.is_dir(), i.openable));
         if let Some((path, is_dir, openable)) = selected {
             if is_dir { load(&q, path); }
-            else if openable { q.status.set_text("Read-only preview: file launching is disabled"); }
+            else if openable {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                std::thread::spawn(move || { let _ = tx.send(operations::text_preview(&path)); });
+                let q = q.clone();
+                glib::timeout_add_local(Duration::from_millis(50), move || {
+                    match rx.try_recv() {
+                        Ok(Ok(text)) => {
+                            let view = gtk::TextView::new();
+                            view.set_editable(false);
+                            view.buffer().set_text(&text);
+                            let scroll = gtk::ScrolledWindow::builder().child(&view).build();
+                            let win = gtk::Window::builder().title("Text preview (first 64 KiB)").default_width(650).default_height(450).child(&scroll).build();
+                            win.present();
+                        }
+                        Ok(Err(e)) => q.status.set_text(&format!("Preview: {e}")),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                        Err(_) => q.status.set_text("Preview worker stopped"),
+                    }
+                    glib::ControlFlow::Break
+                });
+            }
             else { q.status.set_text("Special or unavailable file"); }
         }
     });
     load(&p, home);
-    panel
+    (panel, p)
 }
 
 fn main() -> glib::ExitCode {
@@ -98,10 +150,97 @@ fn main() -> glib::ExitCode {
     let app = gtk::Application::builder().application_id("com.reyos.BoxPreview").flags(gio::ApplicationFlags::NON_UNIQUE).build();
     app.connect_activate(move |app| {
         let layout = gtk::Paned::new(gtk::Orientation::Horizontal);
-        layout.set_start_child(Some(&make_pane(home.clone())));
-        layout.set_end_child(Some(&make_pane(home.clone())));
+        let (left, lp) = make_pane(home.clone());
+        let (right, rp) = make_pane(home.clone());
+        layout.set_start_child(Some(&left));
+        layout.set_end_child(Some(&right));
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        for (label, from, to, moving) in [
+            ("Copy →", lp.clone(), rp.clone(), false),
+            ("← Copy", rp.clone(), lp.clone(), false),
+            ("Move →", lp.clone(), rp.clone(), true),
+            ("← Move", rp.clone(), lp.clone(), true),
+        ] {
+            let b = gtk::Button::with_label(label);
+            b.connect_clicked(move |_| {
+                if let Some(src) = selected(&from) {
+                    let Some(name) = src.file_name() else { return };
+                    let dst = to.path.borrow().join(name);
+                    let dest_pane = to.clone();
+                    run_operation(&from, move || operations::transfer(&src, &dst, moving));
+                    dest_pane.status.set_text("Refresh after transfer completes");
+                }
+            });
+            actions.append(&b);
+        }
+        for (label, pane) in [("Rename left", lp.clone()), ("Rename right", rp.clone())] {
+            let b = gtk::Button::with_label(label);
+            b.connect_clicked(move |_| {
+                let Some(src) = selected(&pane) else { return };
+                let Some(parent) = src.parent().map(|p| p.to_path_buf()) else { return };
+                let dialog = gtk::Dialog::builder().title("Rename selected file").modal(true).build();
+                let entry = gtk::Entry::new();
+                dialog.content_area().append(&entry);
+                dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+                dialog.add_button("Rename", gtk::ResponseType::Accept);
+                let pane = pane.clone();
+                dialog.connect_response(move |d, response| {
+                    if response == gtk::ResponseType::Accept {
+                        match operations::child(&parent, entry.text().as_str()) {
+                            Ok(dst) => { let src = src.clone(); run_operation(&pane, move || operations::transfer(&src, &dst, true)); }
+                            Err(e) => pane.status.set_text(&e.to_string()),
+                        }
+                    }
+                    d.close();
+                });
+                dialog.present();
+            });
+            actions.append(&b);
+        }
+        for (label, pane) in [("Trash left", lp.clone()), ("Trash right", rp.clone())] {
+            let b = gtk::Button::with_label(label);
+            b.connect_clicked(move |_| {
+                let Some(src) = selected(&pane) else { return };
+                let dialog = gtk::Dialog::builder().title("Move selected item to Trash?").modal(true).build();
+                dialog.content_area().append(&gtk::Label::new(Some(&src.to_string_lossy())));
+                dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+                dialog.add_button("Trash", gtk::ResponseType::Accept);
+                let pane = pane.clone();
+                dialog.connect_response(move |d, response| {
+                    if response == gtk::ResponseType::Accept {
+                        let src = src.clone();
+                        run_operation(&pane, move || operations::trash(&src));
+                    }
+                    d.close();
+                });
+                dialog.present();
+            });
+            actions.append(&b);
+        }
+        let restore = gtk::Button::with_label("Desktop Trash");
+        let p = lp.clone();
+        restore.connect_clicked(move |_| {
+            if let Err(e) = operations::restore_trash() { p.status.set_text(&e); }
+        });
+        actions.append(&restore);
+        outer.append(&actions);
+        outer.append(&layout);
+        layout.set_vexpand(true);
+        let themes = gtk::DropDown::from_strings(&["Copper", "Crimson", "Forest", "Graphite", "Slate", "Violet"]);
+        let provider = gtk::CssProvider::new();
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+        let apply = move |index: u32| {
+            let color = ["#ad7041","#b34556","#387d58","#555963","#56758b","#8262ad"].get(index as usize).copied().unwrap_or("#ad7041");
+            provider.load_from_data(&format!("button {{ border-bottom: 2px solid {color}; }} row:selected {{ background-color: {color}; color: white; }}"));
+        };
+        apply(0);
+        themes.connect_selected_notify(move |t| apply(t.selected()));
+        outer.prepend(&themes);
         layout.set_position(500);
-        let window = gtk::ApplicationWindow::builder().application(app).title("ReyOS Box — Rust preview").default_width(1000).default_height(650).child(&layout).build();
+        let window = gtk::ApplicationWindow::builder().application(app).title("ReyOS Box — Rust preview").default_width(1000).default_height(650).child(&outer).build();
         window.present();
     });
     app.run()
