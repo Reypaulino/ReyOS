@@ -376,6 +376,8 @@ class Backend(QObject):
 
     @Slot()
     def refreshVpnStatus(self):
+        if getattr(self, "_vpn_worker", None) is not None and self._vpn_worker.isRunning():
+            return
         def fetch():
             return {
                 "backends": vpn_provider.detect_backends(),
@@ -585,11 +587,28 @@ class Backend(QObject):
 
     @Slot()
     def refreshBluetoothStatus(self):
+        if getattr(self, "_bt_status_worker", None) is not None and self._bt_status_worker.isRunning():
+            self._bt_refresh_pending = True
+            return
+        self._bt_refresh_pending = False
         def fetch():
-            return {"adapter": bt.adapter_status(), "devices": bt.list_paired_devices()}
+            from providers.rust_engine import call
+            legacy = {"adapter": bt.adapter_status(), "devices": bt.list_paired_devices()}
+            native = call("bluetooth")
+            if isinstance(native, dict):
+                old = sorted((d["mac"], d["connected"]) for d in legacy["devices"])
+                new = sorted((d.get("address"), d.get("connected")) for d in native.get("devices", []) if d.get("address"))
+                log.info("Rust Bluetooth parity: %s", old == new)
+            return legacy
         self._bt_status_worker = InfoWorker(fetch)
         self._bt_status_worker.ready.connect(lambda info: self.bluetoothStatusReady.emit(info or {}))
+        self._bt_status_worker.finished.connect(self._finish_bluetooth_refresh)
         self._bt_status_worker.start()
+
+    @Slot()
+    def _finish_bluetooth_refresh(self):
+        if getattr(self, "_bt_refresh_pending", False):
+            QTimer.singleShot(0, self.refreshBluetoothStatus)
 
     @Slot(str)
     def connectBluetoothDevice(self, mac):
