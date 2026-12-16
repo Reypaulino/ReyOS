@@ -1,7 +1,7 @@
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use image::{DynamicImage, Rgba};
 #[derive(Clone, Copy, Debug)]
-pub enum Edit { Crop, Redact, Rectangle, Arrow }
+pub enum Edit { Crop, Redact, Rectangle, Arrow, Blur }
 pub fn apply(img: &DynamicImage, mode: Edit, a: (u32,u32), b: (u32,u32)) -> Result<DynamicImage> {
     let (x,y)=(a.0.min(b.0),a.1.min(b.1));
     let (r,t)=(a.0.max(b.0),a.1.max(b.1));
@@ -32,7 +32,26 @@ pub fn apply(img: &DynamicImage, mode: Edit, a: (u32,u32), b: (u32,u32)) -> Resu
             let angle=(end.1-start.1).atan2(end.0-start.0);
             for delta in [-0.55,0.55] { let h=angle+delta; line(end,(end.0-18.*h.cos(),end.1-18.*h.sin())); }
         }
+        Edit::Blur => {
+            let cropped=img.crop_imm(x,y,r-x+1,t-y+1).blur(12.0).to_rgba8();
+            for (xx,yy,pixel) in cropped.enumerate_pixels(){out.put_pixel(x+xx,y+yy,*pixel);}
+        }
         Edit::Crop => unreachable!(),
+    }
+    Ok(DynamicImage::ImageRgba8(out))
+}
+pub fn text(img:&DynamicImage, origin:(u32,u32), text:&str)->Result<DynamicImage>{
+    use font8x8::UnicodeFonts;
+    ensure!(!text.is_empty() && text.chars().count()<=120,"Enter 1–120 characters");
+    let mut out=img.to_rgba8();
+    let mut x=origin.0;
+    for ch in text.chars(){
+        let glyph=font8x8::BASIC_FONTS.get(ch).context("Unsupported text character")?;
+        ensure!(x.checked_add(16).is_some_and(|v|v<=out.width()) && origin.1.checked_add(16).is_some_and(|v|v<=out.height()),"Text exceeds image");
+        for (row,bits) in glyph.iter().enumerate(){for col in 0..8u32{
+            if bits & (1u8<<col)!=0{for dy in 0..2{for dx in 0..2{out.put_pixel(x+col*2+dx,origin.1+row as u32*2+dy,Rgba([220,45,55,255]));}}}
+        }}
+        x+=16;
     }
     Ok(DynamicImage::ImageRgba8(out))
 }
