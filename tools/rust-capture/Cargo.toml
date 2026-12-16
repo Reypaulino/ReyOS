@@ -13,3 +13,5 @@ tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 gstreamer = "0.24"
+
+font8x8 = "0.3"
