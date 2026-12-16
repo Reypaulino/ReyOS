@@ -1,0 +1,27 @@
+# Experimental helper; no change to existing game UI or launchers.
+pkgname=reyos-gaming-engine
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Read-only native Rust gaming library and hardware metrics helper'
+arch=('x86_64')
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+makedepends=('cargo')
+source=()
+sha256sums=()
+prepare() {
+  cd "$startdir"
+  test -f Cargo.lock || { echo 'Generate and review Cargo.lock first'; return 1; }
+  cargo fetch --locked
+}
+build() {
+  cd "$startdir"
+  CARGO_TARGET_DIR="$srcdir/target" cargo build --release --frozen
+}
+check() {
+  cd "$startdir"
+  CARGO_TARGET_DIR="$srcdir/target" cargo test --frozen
+}
+package() {
+  install -Dm755 "$srcdir/target/release/reyos-gaming-engine" "$pkgdir/usr/bin/reyos-gaming-engine"
+}
