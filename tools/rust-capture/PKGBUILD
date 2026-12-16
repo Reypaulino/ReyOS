@@ -1,6 +1,6 @@
 # Developer preview; keep reyos-screenshot and Spectacle installed.
 pkgname=reyos-capture-rust-preview
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Experimental native Rust screenshot application'
 arch=('x86_64')
