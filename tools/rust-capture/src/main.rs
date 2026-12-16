@@ -46,10 +46,13 @@ fn main() -> glib::ExitCode {
         let current: Rc<RefCell<Option<DynamicImage>>> = Rc::new(RefCell::new(None));
         let undo: Rc<RefCell<Option<DynamicImage>>> = Rc::new(RefCell::new(None));
         let edit_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let mode = gtk::DropDown::from_strings(&["Crop","Black redact","Rectangle","Arrow"]);
+        let mode = gtk::DropDown::from_strings(&["Crop","Black redact","Rectangle","Arrow","Blur","Text"]);
         let coords = gtk::Entry::new();
         coords.set_placeholder_text(Some("x1,y1,x2,y2 (image pixels)"));
         coords.set_hexpand(true);
+        let annotation=gtk::Entry::new();
+        annotation.set_placeholder_text(Some("Text annotation"));
+        edit_bar.append(&annotation);
         let apply = gtk::Button::with_label("Apply edit");
         let back = gtk::Button::with_label("Undo");
         edit_bar.append(&mode); edit_bar.append(&coords); edit_bar.append(&apply); edit_bar.append(&back);
@@ -62,8 +65,9 @@ fn main() -> glib::ExitCode {
             let mut data=d.borrow_mut();
             let Some(img)=data.as_ref() else {return;};
             use reyos_capture_preview::edit::{Edit,apply};
-            let kind=match mode.selected(){0=>Edit::Crop,1=>Edit::Redact,2=>Edit::Rectangle,_=>Edit::Arrow};
-            match apply(img,kind,(v[0],v[1]),(v[2],v[3])) {
+            let kind=match mode.selected(){0=>Edit::Crop,1=>Edit::Redact,2=>Edit::Rectangle,4=>Edit::Blur,_=>Edit::Arrow};
+            let result=if mode.selected()==5 {reyos_capture_preview::edit::text(img,(v[0],v[1]),annotation.text().as_str())} else {apply(img,kind,(v[0],v[1]),(v[2],v[3]))};
+            match result {
                 Ok(result)=>{show_image(&p,&result);*u.borrow_mut()=data.replace(result);m.set_text("Edit applied; export saves the edited image.");}
                 Err(e)=>m.set_text(&e.to_string()),
             }
@@ -79,8 +83,15 @@ fn main() -> glib::ExitCode {
             let c=["#ad7041","#b34556","#387d58","#555963","#56758b","#8262ad"].get(i as usize).copied().unwrap_or("#ad7041");
             css.load_from_data(&format!("button {{ border-bottom: 2px solid {c}; }}"));
         };
-        set_theme(0);
-        themes.connect_selected_notify(move |t|set_theme(t.selected()));
+        let cfg=glib::user_config_dir().join("reyos-capture-preview").join("theme");
+        let saved=std::fs::read_to_string(&cfg).ok().and_then(|s|s.trim().parse::<u32>().ok()).filter(|i|*i<6).unwrap_or(0);
+        themes.set_selected(saved);
+        set_theme(saved);
+        themes.connect_selected_notify(move |t|{
+            set_theme(t.selected());
+            if let Some(parent)=cfg.parent(){let _=std::fs::create_dir_all(parent);}
+            let _=std::fs::write(&cfg,t.selected().to_string());
+        });
         root.prepend(&themes);
         let shortcuts=gtk::EventControllerKey::new();
         let (cap,cp_button,save_button)=(capture.clone(),copy.clone(),save.clone());
