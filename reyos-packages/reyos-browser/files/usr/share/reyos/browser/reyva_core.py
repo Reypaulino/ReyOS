@@ -10,12 +10,64 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 # ---------------------------------------------------------------- Shields
+
+
+# The native preview has no access to profile data or the network. Only
+# public filter-list text is sent to the subprocess; no per-request IPC.
+SHIELDS_MAX_BYTES = 32 * 1024 * 1024
+_SHIELDS_ENGINE = Path(__file__).resolve().with_name("reyva-shields-engine")
+_HOSTS_LINE_RE = re.compile(r"^(?:0\.0\.0\.0|127\.0\.0\.1)\s+([a-z0-9.-]+)\s*$", re.IGNORECASE)
+_NATIVE_DOMAIN_RE = re.compile(r"[!-~]+\Z")
+_EXCLUDED_DOMAINS = {"localhost", "localhost.localdomain", "local", "broadcasthost"}
+
+
+def _parse_domain_lines_python(text: str) -> set[str]:
+    domains = set()
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        hosts_match = _HOSTS_LINE_RE.match(line)
+        domain = hosts_match.group(1) if hosts_match else line
+        domain = domain.lower().rstrip(".")
+        if domain and " " not in domain and "\t" not in domain and domain not in _EXCLUDED_DOMAINS:
+            domains.add(domain)
+    return domains
+
+
+def parse_domain_lines(text: str) -> set[str]:
+    """Rust preview for ASCII lists, with the exact legacy parser as fallback."""
+    if (os.environ.get("REYVA_RUST_SHIELDS") == "1" and len(text) <= SHIELDS_MAX_BYTES
+            and text.isascii() and _SHIELDS_ENGINE.is_file()):
+        try:
+            result = subprocess.run([str(_SHIELDS_ENGINE), "parse-v1"],
+                                    input=text.encode("ascii"), capture_output=True,
+                                    check=True, timeout=10)
+            # Native output cannot exceed the original ASCII input by more
+            # than a header and one final newline.
+            if len(result.stdout) > len(text) + 32:
+                raise ValueError("oversized response")
+            lines = result.stdout.decode("ascii").splitlines()
+            if not lines or lines[0] != "REYVA-SHIELDS-1":
+                raise ValueError("invalid engine version")
+            domains = set(lines[1:])
+            if len(domains) != len(lines) - 1 or any(
+                not d or d != d.lower().rstrip(".") or d in _EXCLUDED_DOMAINS
+                or not _NATIVE_DOMAIN_RE.fullmatch(d)
+                for d in domains
+            ):
+                raise ValueError("invalid native domain")
+            return domains
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    return _parse_domain_lines_python(text)
 
 
 def host_blocked(host: str, domains) -> bool:
