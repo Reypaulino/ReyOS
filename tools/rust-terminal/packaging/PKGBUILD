@@ -1,9 +1,13 @@
-# Experimental only; do not replace Konsole or reyos-terminal.
+# Konsole stays installed; reyos-terminal is the separate branding package.
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
-pkgname=reyos-terminal-rust-preview
+pkgname=reyos-term
 pkgver=0.2.0
-pkgrel=2
-pkgdesc="ReyOS Terminal (Rust, GTK4 + VTE)"
+pkgrel=1
+pkgdesc='ReyOS Terminal (GTK4 + VTE)'
+# Was the Terminal test package; upgrading replaces it.
+replaces=('reyos-terminal-rust-preview')
+conflicts=('reyos-terminal-rust-preview')
+provides=('reyos-terminal-rust-preview')
 arch=('x86_64')
 license=('MIT')
 depends=('gtk4' 'vte4' 'glibc' 'gcc-libs' 'bash')
@@ -24,6 +28,6 @@ check() {
   CARGO_TARGET_DIR="$srcdir/target" cargo test --frozen
 }
 package() {
-  install -Dm755 "$srcdir/target/release/reyos-terminal-preview" "$pkgdir/usr/bin/reyos-terminal-preview"
+  install -Dm755 "$srcdir/target/release/reyos-term" "$pkgdir/usr/bin/reyos-term"
   install -Dm644 "$startdir/../com.reyos.Terminal.desktop" "$pkgdir/usr/share/applications/com.reyos.Terminal.desktop"
 }
