@@ -1,0 +1,13 @@
+#!/bin/bash
+build() {
+    local f
+    for f in reyos-recovery-console lsblk blkid sfdisk e2fsck resize2fs dumpe2fs; do
+        add_binary "/usr/bin/$f" || return 1
+    done
+    add_runscript
+}
+help() {
+    cat <<HELPEOF
+Starts the ReyOS Recovery menu in the initramfs before mounting any installed root.
+HELPEOF
+}
