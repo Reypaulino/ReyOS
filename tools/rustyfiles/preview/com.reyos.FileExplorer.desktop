@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ReyOS File Explorer
+GenericName=File Manager
+Comment=Browse and manage your files
+Exec=reyos-box-preview
+Icon=system-file-manager
+Terminal=false
+StartupWMClass=com.reyos.FileExplorer
+Categories=System;FileManager;
+Keywords=files;folders;explorer;box;

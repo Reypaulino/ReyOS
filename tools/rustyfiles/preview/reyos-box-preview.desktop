@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=ReyOS Box (Rust preview)
-Comment=Experimental file manager
-Exec=reyos-box-preview
-Icon=system-file-manager
-Terminal=false
-Categories=System;FileManager;

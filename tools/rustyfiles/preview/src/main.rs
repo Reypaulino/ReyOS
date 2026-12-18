@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! ReyOS Box: a Dolphin-style layout (places, one folder view, optional split)
+//! ReyOS File Explorer (formerly Box): a Dolphin-style layout (places, one folder view, optional split)
 //! over the conservative operations in `operations`.
 use gtk::{gio, glib, prelude::*};
 use reyos_box_preview::{Item, display_name, listing, operations};
@@ -389,7 +389,7 @@ fn open_inspected(v: &Rc<View>, path: PathBuf, window: &gtk::ApplicationWindow, 
         Found::Missing => v.status.set_text("This file is no longer there"),
         Found::Special => v.status.set_text("Special or unavailable file"),
         Found::File { program: true, .. } => v.status.set_text(&format!(
-            "{name} is a program. Box doesn't start programs; use Dolphin or a terminal."
+            "{name} is a program. File Explorer doesn't start programs; use Dolphin or a terminal."
         )),
         Found::File { kind, .. } if gio::content_type_is_a(&kind, "text/plain") => {
             v.status.set_text("");
@@ -622,7 +622,7 @@ fn build(app: &gtk::Application, home: &Path) {
 
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("ReyOS Box")
+        .title("ReyOS File Explorer")
         .default_width(1150)
         .default_height(720)
         .child(&main)
@@ -662,7 +662,7 @@ fn build(app: &gtk::Application, home: &Path) {
                 .file_name()
                 .map(|n| display_name(n).into_owned())
                 .unwrap_or_else(|| "/".into());
-            window.set_title(Some(&format!("{name} — ReyOS Box")));
+            window.set_title(Some(&format!("{name} — ReyOS File Explorer")));
         })
     };
     for v in &views {
@@ -1113,7 +1113,7 @@ fn main() -> glib::ExitCode {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"));
     let app = gtk::Application::builder()
-        .application_id("com.reyos.BoxPreview")
+        .application_id("com.reyos.FileExplorer")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_activate(move |app| build(app, &home));

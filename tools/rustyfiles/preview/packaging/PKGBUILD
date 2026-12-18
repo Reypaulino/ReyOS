@@ -2,8 +2,8 @@
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
 pkgname=reyos-box-rust-preview
 pkgver=0.3.0
-pkgrel=2
-pkgdesc='Experimental RustyFiles-based GTK file manager'
+pkgrel=3
+pkgdesc="ReyOS File Explorer (Rust, based on RustyFiles)"
 arch=('x86_64')
 license=('MIT')
 depends=('gtk4' 'xdg-utils' 'glib2' 'glibc' 'gcc-libs')
@@ -25,6 +25,6 @@ check() {
 }
 package() {
   install -Dm755 "$srcdir/target/release/reyos-box-preview" "$pkgdir/usr/bin/reyos-box-preview"
-  install -Dm644 "$startdir/../reyos-box-preview.desktop" "$pkgdir/usr/share/applications/reyos-box-preview.desktop"
+  install -Dm644 "$startdir/../com.reyos.FileExplorer.desktop" "$pkgdir/usr/share/applications/com.reyos.FileExplorer.desktop"
   install -Dm644 "$startdir/../LICENSE.rustyfiles" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.rustyfiles"
 }
