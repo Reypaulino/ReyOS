@@ -5,6 +5,7 @@ Reads the repo database over HTTPS like reyos-check-updates (the login
 notifier) does, so it needs no password and doesn't touch pacman's own sync
 databases. "Update all" then installs everything through the update channel
 in one transaction."""
+import gzip
 import io
 import re
 import subprocess
@@ -58,7 +59,14 @@ def repo_versions():
         return {}
     versions = {}
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as tar:
+        # Decompress with a cap first: tarfile reads PAX/GNU long headers
+        # before any per-member accounting, so a crafted database could
+        # otherwise expand far past MAX_TAR_BYTES in memory.
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+            plain = gz.read(MAX_TAR_BYTES + 1)
+        if len(plain) > MAX_TAR_BYTES:
+            return {}
+        with tarfile.open(fileobj=io.BytesIO(plain), mode="r:") as tar:
             expanded = 0
             for index, member in enumerate(tar):
                 expanded += member.size
@@ -76,17 +84,22 @@ def repo_versions():
                 name, version = fields.get("%NAME%"), fields.get("%VERSION%")
                 if package_engine.valid_name(name) and package_engine.valid_version(version):
                     versions[name] = version
-    except (tarfile.TarError, OSError, EOFError, ValueError):
+    except (tarfile.TarError, OSError, EOFError, ValueError, gzip.BadGzipFile):
         return {}
     return versions
 
 
+class VersionCheckError(RuntimeError):
+    """Versions couldn't be compared: an update check error, never "current"."""
+
+
 def _newer(remote, local):
     try:
-        out = subprocess.run(["vercmp", remote, local], capture_output=True, text=True, timeout=3).stdout.strip()
+        out = subprocess.run(["vercmp", remote, local], capture_output=True, text=True,
+                             timeout=3, check=True).stdout.strip()
         return int(out) > 0
-    except (ValueError, OSError, subprocess.SubprocessError):
-        return False
+    except (ValueError, OSError, subprocess.SubprocessError) as e:
+        raise VersionCheckError(f"couldn't compare {remote} with {local}") from e
 
 
 def reyos_updates(remote=None):
@@ -100,7 +113,9 @@ def reyos_updates(remote=None):
     native = package_engine.plan_updates(remote)
     if native is not None:
         return [dict(u, name=FRIENDLY.get(u["package"], u["package"])) for u in native]
-    out = subprocess.run(["pacman", "-Q", "--", *remote], capture_output=True, text=True).stdout
+    # One bounded query of everything installed (not one argument per repo
+    # package: a big repo would pass the argument-size limit).
+    out = package_engine.run_bounded(["pacman", "-Q"], b"", 8 * 1024 * 1024, 15).decode("utf-8", "replace")
     found = []
     for line in out.splitlines():
         parts = line.split()
@@ -124,10 +139,15 @@ def system_update_count():
 def check():
     """What the dialog lists: {"reyos": [...], "flatpaks": [...], "system": N},
     each item with a "text" line ready to show."""
-    reyos = reyos_updates()
+    # The background offer only lists what it knows; a failed version check
+    # offers nothing (and says so) rather than claiming everything is current.
+    try:
+        reyos, reyos_error = reyos_updates(), False
+    except (VersionCheckError, OSError, ValueError, subprocess.SubprocessError):
+        reyos, reyos_error = [], True
     for u in reyos:
         u["text"] = f"{u['name']} {u['installed']} → {u['version']}"
     flatpaks = flatpak_updates.available_updates()
     for u in flatpaks:
         u["text"] = flatpak_updates.describe(u)
-    return {"reyos": reyos, "flatpaks": flatpaks, "system": system_update_count()}
+    return {"reyos": reyos, "reyosError": reyos_error, "flatpaks": flatpaks, "system": system_update_count()}

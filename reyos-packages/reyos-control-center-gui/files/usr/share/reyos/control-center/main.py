@@ -624,7 +624,11 @@ class PkgWorker(_Worker):
         repo = app_updates.repo_versions()
         if not repo:
             return False, "Couldn't reach the ReyOS package repository. Check your network connection."
-        to_install = [u["package"] for u in app_updates.reyos_updates(repo)] + self._missing_default_apps(set(repo))
+        try:
+            updates = app_updates.reyos_updates(repo)
+        except (app_updates.VersionCheckError, OSError, ValueError, subprocess.SubprocessError):
+            return False, "Couldn't compare ReyOS app versions, so nothing was changed. Try again later."
+        to_install = [u["package"] for u in updates] + self._missing_default_apps(set(repo))
         if not to_install:
             return True, "ReyOS apps are already up to date."
         emit("Updating " + ", ".join(to_install) + " with the system's other waiting updates...")

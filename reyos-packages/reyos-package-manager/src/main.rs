@@ -5,7 +5,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const PACMAN: &str = "/usr/bin/pacman";
 const FLATPAK: &str = "/usr/bin/flatpak";
@@ -31,13 +31,18 @@ fn quote(value: &str) -> String {
 }
 
 fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 255
+    !name.is_empty()
+        && name.len() <= 255
         && matches!(name.as_bytes()[0], b'a'..=b'z' | b'0'..=b'9' | b'@' | b'_' | b'+')
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"@._+-".contains(&b))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"@._+-".contains(&b))
 }
 
 fn valid_version(version: &str) -> bool {
-    !version.is_empty() && version.len() <= 255 && !version.starts_with('-')
+    !version.is_empty()
+        && version.len() <= 255
+        && !version.starts_with('-')
         && version.bytes().all(|b| (33..=126).contains(&b))
 }
 
@@ -49,8 +54,12 @@ fn inventory(text: &str) -> io::Result<Inventory> {
         let mut parts = line.split_whitespace();
         let name = parts.next().ok_or_else(|| invalid("missing package"))?;
         let version = parts.next().ok_or_else(|| invalid("missing version"))?;
-        if parts.next().is_some() || !valid_name(name) || !valid_version(version)
-            || packages.insert(name.to_owned(), version.to_owned()).is_some()
+        if parts.next().is_some()
+            || !valid_name(name)
+            || !valid_version(version)
+            || packages
+                .insert(name.to_owned(), version.to_owned())
+                .is_some()
         {
             return Err(invalid("invalid or duplicate package row"));
         }
@@ -58,21 +67,49 @@ fn inventory(text: &str) -> io::Result<Inventory> {
     Ok(packages)
 }
 
-fn output(program: &str, args: &[&str], seconds: &str, allow_empty_one: bool) -> io::Result<String> {
-    let result = Command::new("/usr/bin/timeout")
+fn output(
+    program: &str,
+    args: &[&str],
+    seconds: &str,
+    allow_empty_one: bool,
+) -> io::Result<String> {
+    let mut child = Command::new("/usr/bin/timeout")
         .args(["--kill-after=1s", seconds, program])
         .args(args)
-        .output()?;
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Read both pipes with a cap while the command runs (never buffer more
+    // than MAX_INPUT + 1 bytes); stderr on its own thread so neither pipe
+    // can fill up and stall the other. Anything past the cap is discarded.
+    let mut stderr = child.stderr.take().ok_or_else(|| invalid("no stderr"))?;
+    let errors = std::thread::spawn(move || {
+        let mut head = Vec::new();
+        let _ = (&mut stderr).take(4096).read_to_end(&mut head);
+        let _ = io::copy(&mut stderr, &mut io::sink());
+        head
+    });
+    let mut stdout = child.stdout.take().ok_or_else(|| invalid("no stdout"))?;
+    let mut out = Vec::new();
+    (&mut stdout).take(MAX_INPUT + 1).read_to_end(&mut out)?;
+    let oversized = out.len() as u64 > MAX_INPUT;
+    if oversized {
+        let _ = child.kill();
+    }
+    let _ = io::copy(&mut stdout, &mut io::sink());
+    let status = child.wait()?;
+    let err = errors.join().unwrap_or_default();
+    if oversized {
+        return Err(invalid("oversized package query"));
+    }
     // Pacman's orphan query can exit 1 if no packages match.
-    if !(result.status.success() || (allow_empty_one && result.status.code() == Some(1)
-        && result.stdout.is_empty() && result.stderr.is_empty()))
+    if !(status.success()
+        || (allow_empty_one && status.code() == Some(1) && out.is_empty() && err.is_empty()))
     {
         return Err(invalid("package query failed"));
     }
-    if result.stdout.len() as u64 > MAX_INPUT {
-        return Err(invalid("oversized package query"));
-    }
-    String::from_utf8(result.stdout).map_err(|_| invalid("invalid package query encoding"))
+    String::from_utf8(out).map_err(|_| invalid("invalid package query encoding"))
 }
 
 fn installed() -> io::Result<Inventory> {
@@ -81,10 +118,18 @@ fn installed() -> io::Result<Inventory> {
 
 fn search(packages: &Inventory, query: &str) -> String {
     let query = query.trim().to_lowercase();
-    let rows = packages.iter().filter(|(name, _)| !query.is_empty() && name.contains(query.as_str()))
-        .take(60).map(|(name, version)| {
-            format!("{{\"name\":{},\"version\":{}}}", quote(name), quote(version))
-        }).collect::<Vec<_>>();
+    let rows = packages
+        .iter()
+        .filter(|(name, _)| !query.is_empty() && name.contains(query.as_str()))
+        .take(60)
+        .map(|(name, version)| {
+            format!(
+                "{{\"name\":{},\"version\":{}}}",
+                quote(name),
+                quote(version)
+            )
+        })
+        .collect::<Vec<_>>();
     format!("{{\"schema\":1,\"packages\":[{}]}}", rows.join(","))
 }
 
@@ -111,8 +156,12 @@ where
     for (name, version) in remote {
         if let Some(current) = local.get(name) {
             if current != version && newer(version, current)? {
-                rows.push(format!("{{\"package\":{},\"installed\":{},\"version\":{}}}",
-                    quote(name), quote(current), quote(version)));
+                rows.push(format!(
+                    "{{\"package\":{},\"installed\":{},\"version\":{}}}",
+                    quote(name),
+                    quote(current),
+                    quote(version)
+                ));
             }
         }
     }
@@ -121,7 +170,10 @@ where
 
 fn vercmp(remote: &str, local: &str) -> io::Result<bool> {
     let comparison = output(VERCMP, &[remote, local], "2s", false)?;
-    let value: i32 = comparison.trim().parse().map_err(|_| invalid("invalid vercmp result"))?;
+    let value: i32 = comparison
+        .trim()
+        .parse()
+        .map_err(|_| invalid("invalid vercmp result"))?;
     Ok(value > 0)
 }
 
@@ -142,10 +194,11 @@ fn cache_bytes(root: &Path) -> io::Result<u64> {
     let mut sum = 0_u64;
     for entry in fs::read_dir(root)? {
         let Ok(entry) = entry else { continue };
-        if entry.file_name().to_string_lossy().contains(".pkg.tar")
-        {
+        if entry.file_name().to_string_lossy().contains(".pkg.tar") {
             if let Ok(meta) = entry.path().metadata() {
-                sum = sum.checked_add(meta.len()).ok_or_else(|| invalid("cache size overflow"))?;
+                sum = sum
+                    .checked_add(meta.len())
+                    .ok_or_else(|| invalid("cache size overflow"))?;
             }
         }
     }
@@ -159,11 +212,20 @@ struct Flatpak {
     scope: &'static str,
 }
 
-fn flatpak_rows(apps: &mut BTreeMap<String, Flatpak>, text: &str, scope: &'static str) -> io::Result<()> {
+fn flatpak_rows(
+    apps: &mut BTreeMap<String, Flatpak>,
+    text: &str,
+    scope: &'static str,
+) -> io::Result<()> {
     for line in text.lines().filter(|row| !row.trim().is_empty()) {
         let mut cols = line.split('\t');
         let id = cols.next().unwrap_or("");
-        if id.is_empty() || id.len() > 255 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        if id.is_empty()
+            || id.len() > 255
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
             return Err(invalid("invalid Flatpak id"));
         }
         let name = cols.next().unwrap_or(id);
@@ -171,30 +233,54 @@ fn flatpak_rows(apps: &mut BTreeMap<String, Flatpak>, text: &str, scope: &'stati
         if cols.next().is_some() || name.len() > 1024 || version.len() > 255 {
             return Err(invalid("invalid Flatpak row"));
         }
-        apps.entry(id.to_owned()).or_insert_with(|| Flatpak { name: name.to_owned(), version: version.to_owned(), scope });
+        apps.entry(id.to_owned()).or_insert_with(|| Flatpak {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            scope,
+        });
     }
     Ok(())
 }
 
 fn flatpaks_json(apps: &BTreeMap<String, Flatpak>) -> String {
-    let rows = apps.iter().map(|(id, info)| format!(
-        "{{\"appId\":{},\"name\":{},\"version\":{},\"scope\":{}}}",
-        quote(id), quote(&info.name), quote(&info.version), quote(info.scope)
-    )).collect::<Vec<_>>();
+    let rows = apps
+        .iter()
+        .map(|(id, info)| {
+            format!(
+                "{{\"appId\":{},\"name\":{},\"version\":{},\"scope\":{}}}",
+                quote(id),
+                quote(&info.name),
+                quote(&info.version),
+                quote(info.scope)
+            )
+        })
+        .collect::<Vec<_>>();
     format!("{{\"schema\":1,\"apps\":[{}]}}", rows.join(","))
 }
 
 fn flatpaks() -> io::Result<String> {
     let mut apps = BTreeMap::new();
     for (flag, scope) in [("--user", "user"), ("--system", "system")] {
-        let text = output(FLATPAK, &["list", flag, "--app", "--columns=application,name,version"], "8s", false)?;
+        let text = output(
+            FLATPAK,
+            &["list", flag, "--app", "--columns=application,name,version"],
+            "8s",
+            false,
+        )?;
         flatpak_rows(&mut apps, &text, scope)?;
     }
     Ok(flatpaks_json(&apps))
 }
 
 fn run() -> io::Result<String> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    // args_os: a non-UTF-8 argument is an error, not a panic.
+    let args: Vec<String> = env::args_os()
+        .skip(1)
+        .map(|a| {
+            a.into_string()
+                .map_err(|_| invalid("arguments must be valid UTF-8"))
+        })
+        .collect::<io::Result<_>>()?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["search", query] if query.len() <= 1024 => Ok(search(&installed()?, query)),
@@ -210,8 +296,14 @@ fn run() -> io::Result<String> {
 
 fn main() -> std::process::ExitCode {
     match run() {
-        Ok(result) => { println!("{result}"); std::process::ExitCode::SUCCESS }
-        Err(error) => { eprintln!("reyos-package-manager: {error}"); std::process::ExitCode::FAILURE }
+        Ok(result) => {
+            println!("{result}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("reyos-package-manager: {error}");
+            std::process::ExitCode::FAILURE
+        }
     }
 }
 
@@ -221,7 +313,10 @@ mod tests {
 
     #[test]
     fn search_is_sorted_and_limited() {
-        let data = (0..80).rev().map(|n| format!("app{n:02} 1.0-1\n")).collect::<String>();
+        let data = (0..80)
+            .rev()
+            .map(|n| format!("app{n:02} 1.0-1\n"))
+            .collect::<String>();
         let packages = inventory(&data).unwrap();
         let found = search(&packages, " APP");
         assert_eq!(found.matches("\"name\":").count(), 60);
@@ -240,9 +335,13 @@ mod tests {
         let plan = update_plan(&local, &remote, |new, old| {
             comparisons.push((new.to_owned(), old.to_owned()));
             Ok(new == "1:1.1-1")
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(comparisons.len(), 2);
-        assert_eq!(plan, r#"{"schema":1,"updates":[{"package":"reyos-a","installed":"1:1.0-1","version":"1:1.1-1"}]}"#);
+        assert_eq!(
+            plan,
+            r#"{"schema":1,"updates":[{"package":"reyos-a","installed":"1:1.0-1","version":"1:1.1-1"}]}"#
+        );
         assert!(update_plan(&local, &remote, |_, _| Err(invalid("vercmp failed"))).is_err());
     }
 
@@ -250,7 +349,12 @@ mod tests {
     fn flatpak_user_precedence_and_unicode() {
         let mut apps = BTreeMap::new();
         flatpak_rows(&mut apps, "com.test.App\tCafé\t1.0\n", "user").unwrap();
-        flatpak_rows(&mut apps, "com.test.App\tSystem\t2.0\ncom.test.Other\tOther\t\n", "system").unwrap();
+        flatpak_rows(
+            &mut apps,
+            "com.test.App\tSystem\t2.0\ncom.test.Other\tOther\t\n",
+            "system",
+        )
+        .unwrap();
         assert_eq!(apps["com.test.App"].scope, "user");
         assert!(flatpaks_json(&apps).contains("Café"));
         assert_eq!(apps["com.test.Other"].version, "");
@@ -259,13 +363,23 @@ mod tests {
 
     #[test]
     fn orphan_query_and_cache_count() {
-        assert_eq!(orphans("one\ntwo\n").unwrap(), r#"{"schema":1,"names":["one","two"]}"#);
+        assert_eq!(
+            orphans("one\ntwo\n").unwrap(),
+            r#"{"schema":1,"names":["one","two"]}"#
+        );
         assert!(orphans("--ignore").is_err());
-        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let temp = env::temp_dir().join(format!("reyos-pkg-{}-{id}", std::process::id()));
         fs::create_dir(&temp).unwrap();
         struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
         let _cleanup = Cleanup(temp.clone());
         fs::write(temp.join("a.pkg.tar.zst"), [0; 123]).unwrap();
         fs::write(temp.join("b.pkg.tar.zst.sig"), [0; 50]).unwrap();

@@ -26,54 +26,77 @@ class Native(unittest.TestCase):
 
     @staticmethod
     def response(data):
-        return subprocess.CompletedProcess([], 0, json.dumps(data), "")
+        return json.dumps(data).encode()
 
     def test_search_one_call_and_empty_success(self):
-        with mock.patch("package_engine.subprocess.run", return_value=self.response(
+        with mock.patch("package_engine.run_bounded", return_value=self.response(
             {"schema": 1, "packages": [{"name": "reyos-reader", "version": "1:1.0-2"}]})) as run:
             self.assertEqual(engine.search("reader"), [{"name": "reyos-reader", "version": "1:1.0-2"}])
             self.assertEqual(run.call_args.args[0], [str(engine.ENGINE), "search", "reader"])
-            self.assertNotIn("shell", run.call_args.kwargs)
-        with mock.patch("package_engine.subprocess.run", return_value=self.response({"schema": 1, "packages": []})):
+        with mock.patch("package_engine.run_bounded", return_value=self.response({"schema": 1, "packages": []})):
             self.assertEqual(engine.search("unknown"), [])
 
     def test_invalid_or_unavailable_falls_back(self):
         for payload in ({"schema": True, "names": []}, {"schema": 1, "names": ["--force"]},
                         {"schema": 1, "names": "bad"}, {"schema": 1, "names": [] , "extra": 1}):
-            with mock.patch("package_engine.subprocess.run", return_value=self.response(payload)):
+            with mock.patch("package_engine.run_bounded", return_value=self.response(payload)):
                 self.assertIsNone(engine.orphan_names())
-        with mock.patch("package_engine.subprocess.run", side_effect=subprocess.TimeoutExpired("orphans", 8)):
+        with mock.patch("package_engine.run_bounded", side_effect=subprocess.TimeoutExpired("orphans", 8)):
             self.assertIsNone(engine.orphan_names())
         with mock.patch.dict(os.environ, {"REYOS_PACKAGE_MANAGER_LEGACY": "1"}), \
-             mock.patch("package_engine.subprocess.run") as run:
+             mock.patch("package_engine.run_bounded") as run:
             self.assertIsNone(engine.orphan_names())
             run.assert_not_called()
 
     def test_cache_and_flatpak_contracts(self):
-        with mock.patch("package_engine.subprocess.run", return_value=self.response({"schema": 1, "bytes": 0})):
+        with mock.patch("package_engine.run_bounded", return_value=self.response({"schema": 1, "bytes": 0})):
             self.assertEqual(engine.cache_bytes(), 0)
-        with mock.patch("package_engine.subprocess.run", return_value=self.response({"schema": 1, "bytes": -2})):
+        with mock.patch("package_engine.run_bounded", return_value=self.response({"schema": 1, "bytes": -2})):
             self.assertIsNone(engine.cache_bytes())
         rows = [{"appId": "com.reyapps.Reyva", "name": "Reyva", "version": "0.1.20", "scope": "user"}]
-        with mock.patch("package_engine.subprocess.run", return_value=self.response({"schema": 1, "apps": rows})):
+        with mock.patch("package_engine.run_bounded", return_value=self.response({"schema": 1, "apps": rows})):
             self.assertEqual(flatpak_updates.installed_apps(),
                              {"com.reyapps.Reyva": {"name": "Reyva", "version": "0.1.20", "scope": "user"}})
 
     def test_update_plan_contract_and_legacy_fallback(self):
         remote = {"reyos-reader": "2", "reyos-base": "1:1.2-1"}
         update = {"package": "reyos-reader", "installed": "1", "version": "2"}
-        with mock.patch("package_engine.subprocess.run", return_value=self.response({"schema": 1, "updates": [update]})) as run:
+        with mock.patch("package_engine.run_bounded", return_value=self.response({"schema": 1, "updates": [update]})) as run:
             self.assertEqual(app_updates.reyos_updates(remote), [dict(update, name="ReyOS Reader")])
-            self.assertIn("reyos-reader\t2\n", run.call_args.kwargs["input"])
-        with mock.patch("package_engine.subprocess.run", return_value=self.response(
+            self.assertIn(b"reyos-reader\t2\n", run.call_args.args[1])
+        with mock.patch("package_engine.run_bounded", return_value=self.response(
             {"schema": 1, "updates": [dict(update, version="999")]})):
             self.assertIsNone(engine.plan_updates(remote))
         with mock.patch.object(engine, "plan_updates", return_value=None), \
-             mock.patch("app_updates.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "reyos-reader 1\n", "")) as run, \
+             mock.patch("package_engine.run_bounded", return_value=b"reyos-reader 1\nother 3\n") as run, \
              mock.patch.object(app_updates, "_newer", return_value=True):
             self.assertEqual(app_updates.reyos_updates({"reyos-reader": "2", "--bad": "3"}),
                              [dict(update, name="ReyOS Reader")])
-            self.assertEqual(run.call_args.args[0], ["pacman", "-Q", "--", "reyos-reader"])
+            # One query of everything installed, never one argument per repo name.
+            self.assertEqual(run.call_args.args[0], ["pacman", "-Q"])
+        many = {f"reyos-p{i}": "1" for i in range(50_000)}
+        with mock.patch.object(engine, "plan_updates", return_value=None), \
+             mock.patch("package_engine.run_bounded", return_value=b"reyos-p7 0\n") as run, \
+             mock.patch.object(app_updates, "_newer", return_value=True):
+            self.assertEqual([u["package"] for u in app_updates.reyos_updates(many)], ["reyos-p7"])
+            self.assertEqual(run.call_args.args[0], ["pacman", "-Q"])
+
+    def test_failed_version_comparison_is_an_error(self):
+        for fail in (FileNotFoundError("vercmp"), subprocess.TimeoutExpired("vercmp", 3),
+                     subprocess.CalledProcessError(1, "vercmp")):
+            with mock.patch("app_updates.subprocess.run", side_effect=fail):
+                with self.assertRaises(app_updates.VersionCheckError):
+                    app_updates._newer("2", "1")
+        with mock.patch.object(engine, "plan_updates", return_value=None), \
+             mock.patch("package_engine.run_bounded", return_value=b"reyos-reader 1\n"), \
+             mock.patch("app_updates.subprocess.run", side_effect=FileNotFoundError("vercmp")):
+            with self.assertRaises(app_updates.VersionCheckError):
+                app_updates.reyos_updates({"reyos-reader": "2"})
+            with mock.patch.object(app_updates.flatpak_updates, "available_updates", return_value=[]), \
+                 mock.patch.object(app_updates, "system_update_count", return_value=0):
+                result = app_updates.check()
+            self.assertEqual(result["reyos"], [])
+            self.assertTrue(result["reyosError"])
 
     def test_repo_stream_validates_names_and_bounds(self):
         raw = io.BytesIO()
@@ -90,6 +113,40 @@ class Native(unittest.TestCase):
              mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"), \
              mock.patch.object(app_updates, "MAX_REPO_BYTES", 20):
             self.assertEqual(app_updates.repo_versions(), {})
+
+    def test_pax_header_bomb_rejected(self):
+        # A huge PAX header decompresses before tarfile counts members; the
+        # stream is now capped before tarfile sees it.
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+            data = b"%NAME%\nreyos-reader\n\n%VERSION%\n2.0-1\n"
+            meta = tarfile.TarInfo("p/desc")
+            meta.size = len(data)
+            meta.pax_headers = {"comment": "x" * 50_000}
+            archive.addfile(meta, io.BytesIO(data))
+        with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(raw.getvalue())), \
+             mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"), \
+             mock.patch.object(app_updates, "MAX_TAR_BYTES", 1024):
+            self.assertEqual(app_updates.repo_versions(), {})
+        with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(raw.getvalue())), \
+             mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"):
+            self.assertEqual(app_updates.repo_versions(), {"reyos-reader": "2.0-1"})
+
+    def test_run_bounded_caps_output_and_time(self):
+        with self.assertRaises(ValueError):
+            engine.run_bounded(["yes"], b"", 4096, 5)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            engine.run_bounded(["sleep", "30"], b"", 4096, 0.5)
+        with self.assertRaises(subprocess.CalledProcessError):
+            engine.run_bounded(["sh", "-c", "echo partial; exit 1"], b"", 4096, 5)
+        self.assertEqual(engine.run_bounded(["cat"], b"in", 4096, 5), b"in")
+
+    @unittest.skipUnless(os.environ.get("REYOS_TEST_PACKAGE_ENGINE"), "compiled executable needed")
+    def test_real_cli_rejects_non_utf8_arguments(self):
+        exe = os.environ["REYOS_TEST_PACKAGE_ENGINE"]
+        result = subprocess.run([exe.encode(), b"search", b"\xff"], capture_output=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(b"panicked", result.stderr)
 
     @unittest.skipUnless(os.environ.get("REYOS_TEST_PACKAGE_ENGINE"), "compiled executable needed")
     def test_real_cli_does_not_accept_transaction_verbs(self):

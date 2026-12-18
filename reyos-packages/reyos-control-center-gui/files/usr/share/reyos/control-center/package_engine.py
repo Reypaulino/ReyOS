@@ -19,21 +19,57 @@ def valid_version(value):
             and not value.startswith("-") and all(33 <= ord(c) <= 126 for c in value))
 
 
+def run_bounded(cmd, input_bytes=b"", limit=MAX_OUTPUT, timeout=8):
+    """stdout of cmd, read with a cap while it runs (never more than limit
+    bytes buffered); stderr discarded. Raises on timeout, oversize or a
+    non-zero exit, and the process is always killed and reaped."""
+    import selectors
+    import tempfile
+    import time
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write(input_bytes)
+        stdin.seek(0)
+        proc = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        out, size = [], 0
+        deadline = time.monotonic() + timeout
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    if not sel.select(left):
+                        continue
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > limit:
+                        raise ValueError("oversized output")
+                    out.append(chunk)
+            if proc.wait(max(0.1, deadline - time.monotonic())) != 0:
+                raise subprocess.CalledProcessError(proc.returncode, cmd)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+    return b"".join(out)
+
+
 def _call(command, *args, input_text=None, timeout=8, validate):
     if os.environ.get("REYOS_PACKAGE_MANAGER_LEGACY") == "1" or not ENGINE.is_file():
         return None
     try:
-        result = subprocess.run([str(ENGINE), command, *args], input=input_text,
-                                capture_output=True, encoding="utf-8",
-                                timeout=timeout, check=True)
-        if len(result.stdout) > MAX_OUTPUT:
-            return None
-        payload = json.loads(result.stdout)
+        stdout = run_bounded([str(ENGINE), command, *args],
+                             (input_text or "").encode("utf-8"), MAX_OUTPUT, timeout)
+        payload = json.loads(stdout.decode("utf-8"))
         if (not isinstance(payload, dict) or type(payload.get("schema")) is not int
                 or payload["schema"] != 1 or not validate(payload)):
             return None
         return payload
-    except (OSError, ValueError, subprocess.SubprocessError, TypeError):
+    except (OSError, ValueError, subprocess.SubprocessError, TypeError, UnicodeDecodeError):
         return None
 
 
