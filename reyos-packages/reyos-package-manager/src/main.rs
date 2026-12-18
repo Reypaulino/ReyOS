@@ -94,9 +94,8 @@ fn output(
     let mut out = Vec::new();
     (&mut stdout).take(MAX_INPUT + 1).read_to_end(&mut out)?;
     let oversized = out.len() as u64 > MAX_INPUT;
-    if oversized {
-        let _ = child.kill();
-    }
+    // Discard the rest. Never kill `timeout` itself: it is what enforces the
+    // deadline on the real command (and its children).
     let _ = io::copy(&mut stdout, &mut io::sink());
     let status = child.wait()?;
     let err = errors.join().unwrap_or_default();

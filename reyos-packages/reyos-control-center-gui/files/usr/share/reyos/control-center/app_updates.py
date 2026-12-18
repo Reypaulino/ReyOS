@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 import flatpak_updates
@@ -84,7 +85,7 @@ def repo_versions():
                 name, version = fields.get("%NAME%"), fields.get("%VERSION%")
                 if package_engine.valid_name(name) and package_engine.valid_version(version):
                     versions[name] = version
-    except (tarfile.TarError, OSError, EOFError, ValueError, gzip.BadGzipFile):
+    except (tarfile.TarError, OSError, EOFError, ValueError, gzip.BadGzipFile, zlib.error):
         return {}
     return versions
 
@@ -105,7 +106,13 @@ def _newer(remote, local):
 def reyos_updates(remote=None):
     """[{"package", "name", "installed", "version"}] for installed reyos-*
     packages the repo has a newer version of."""
-    remote = repo_versions() if remote is None else remote
+    if remote is None:
+        remote = repo_versions()
+        # The repo always holds ReyOS packages: an empty answer means it
+        # couldn't be read (network, corrupt or oversized database), which
+        # must surface as an error, never as "everything is current".
+        if not remote:
+            raise VersionCheckError("couldn't read the ReyOS package repository")
     remote = {name: version for name, version in remote.items()
               if package_engine.valid_name(name) and package_engine.valid_version(version)}
     if not remote:

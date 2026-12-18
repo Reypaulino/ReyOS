@@ -93,10 +93,21 @@ class Native(unittest.TestCase):
             with self.assertRaises(app_updates.VersionCheckError):
                 app_updates.reyos_updates({"reyos-reader": "2"})
             with mock.patch.object(app_updates.flatpak_updates, "available_updates", return_value=[]), \
-                 mock.patch.object(app_updates, "system_update_count", return_value=0):
+                 mock.patch.object(app_updates, "system_update_count", return_value=0), \
+                 mock.patch.object(app_updates, "repo_versions", return_value={"reyos-reader": "2"}):
                 result = app_updates.check()
             self.assertEqual(result["reyos"], [])
             self.assertTrue(result["reyosError"])
+
+    def test_unreadable_repo_is_an_error(self):
+        with mock.patch.object(app_updates, "repo_versions", return_value={}):
+            with self.assertRaises(app_updates.VersionCheckError):
+                app_updates.reyos_updates()
+            with mock.patch.object(app_updates.flatpak_updates, "available_updates", return_value=[]), \
+                 mock.patch.object(app_updates, "system_update_count", return_value=0):
+                result = app_updates.check()
+        self.assertEqual(result["reyos"], [])
+        self.assertTrue(result["reyosError"])
 
     def test_repo_stream_validates_names_and_bounds(self):
         raw = io.BytesIO()
@@ -131,6 +142,13 @@ class Native(unittest.TestCase):
         with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(raw.getvalue())), \
              mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"):
             self.assertEqual(app_updates.repo_versions(), {"reyos-reader": "2.0-1"})
+
+    def test_corrupt_deflate_rejected(self):
+        # Valid gzip header, garbage DEFLATE body: zlib.error, not a crash.
+        bad = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" + b"\xff" * 64
+        with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(bad)), \
+             mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"):
+            self.assertEqual(app_updates.repo_versions(), {})
 
     def test_run_bounded_caps_output_and_time(self):
         with self.assertRaises(ValueError):
