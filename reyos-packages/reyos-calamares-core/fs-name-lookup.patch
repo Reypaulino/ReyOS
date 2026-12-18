@@ -1,0 +1,38 @@
+diff --git a/src/modules/partition/core/PartUtils.cpp b/src/modules/partition/core/PartUtils.cpp
+index 3652c5c0f..1ba55fb51 100644
+--- a/src/modules/partition/core/PartUtils.cpp
++++ b/src/modules/partition/core/PartUtils.cpp
+@@ -594,18 +594,26 @@ canonicalFilesystemName( const QString& fsName, FileSystem::Type* fsType )
+         return fsName;
+     }
+ 
+-    // Second pass: try case-insensitive
++    // Second pass: kpmcore's untranslated (config) names, case-insensitive.
++    // Since kpmcore 26.12 typeForName() matches display names ("Btrfs"),
++    // so config spellings such as "btrfs" only match here.
+     const auto fstypes = FileSystem::types();
+     for ( FileSystem::Type t : fstypes )
++    {
++        if ( 0 == QString::compare( fsName, FileSystem::untranslatedNameForType( t ), Qt::CaseInsensitive ) )
++        {
++            type = t;  // assign through the scoped setter, or it overwrites *fsType
++            return FileSystem::untranslatedNameForType( t );
++        }
++    }
++
++    // Third pass: display names, case-insensitive
++    for ( FileSystem::Type t : fstypes )
+     {
+         if ( 0 == QString::compare( fsName, FileSystem::nameForType( t, fsLanguage ), Qt::CaseInsensitive ) )
+         {
+-            QString fsRealName = FileSystem::nameForType( t, fsLanguage );
+-            if ( fsType )
+-            {
+-                *fsType = t;
+-            }
+-            return fsRealName;
++            type = t;
++            return FileSystem::nameForType( t, fsLanguage );
+         }
+     }
+ 
