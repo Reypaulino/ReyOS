@@ -1,6 +1,6 @@
 #!/bin/sh
-# Invoke the stable executable path, not python3: the optional Rust system
-# services package installs a native-dispatch shell wrapper at this path.
+# Invoke the stable executable path; the optional Rust system services
+# package swaps in a native backend behind it (python3 callers work too).
 PK=$(/usr/share/reyos/bin/reyos-gpu-detect --packages) || {
     echo "GPU detection failed; check Control Center > Drivers after installation"
     exit 0
