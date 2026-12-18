@@ -129,6 +129,25 @@ class RecoveryConfiguration(unittest.TestCase):
                 prepare.remove_entry(conf, A)        # not the entry we added: untouched
             self.assertIn(B, conf.read_text())
 
+    def test_generator_snapshot_entries_are_consistent(self):
+        gl = importlib.machinery.SourceFileLoader("limine_entries", str(ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries"))
+        gen = importlib.util.module_from_spec(importlib.util.spec_from_loader(gl.name, gl))
+        gl.exec_module(gen)
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            esp = Path(tmp)
+            def snap(dirname, name):
+                d = esp/"reyos-snapshots"/dirname
+                d.mkdir(parents=True)
+                for f in ("vmlinuz-linux", "initramfs-linux.img"):
+                    (d/f).write_bytes(b"x")
+                (d/"info.json").write_text(json.dumps({"subvol": f"/timeshift-btrfs/snapshots/{name}/@"}))
+            snap("2026-12-01_10-00-00", "2026-12-01_10-00-00")          # consistent
+            snap("2026-12-02_10-00-00", "2026-11-01_10-00-00")          # metadata names another snapshot
+            snap(".2026-12-03_10-00-00.part", "2026-12-03_10-00-00")    # unfinished copy
+            self.assertEqual([s[3] for s in gen.snapshots(esp)],
+                             ["/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@"])
+
     def test_shares_lock_with_limine_generator(self):
         generator = (ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries").read_text()
         self.assertIn(f'open("{prepare.LIMINE_LOCK}"', generator)

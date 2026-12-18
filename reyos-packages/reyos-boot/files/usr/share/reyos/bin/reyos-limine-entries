@@ -83,12 +83,16 @@ def snapshots(esp):
     if not base.is_dir():
         return out
     for d in sorted(base.iterdir(), reverse=True):
+        # ".NAME.part" is reyos-snapshots' unfinished copy: never an entry.
+        if d.name.startswith(".") or not d.is_dir():
+            continue
         try:
             info = json.loads((d / "info.json").read_text())
         except (OSError, ValueError):
             continue
         if (d / "vmlinuz-linux").is_file() and (d / "initramfs-linux.img").is_file() \
-                and re.fullmatch(r"/timeshift-btrfs/snapshots/[\w.-]+/@", info.get("subvol", "")):
+                and info.get("subvol") == f"/timeshift-btrfs/snapshots/{d.name}/@" \
+                and re.fullmatch(r"[\w.-]+", d.name):
             out.append((info.get("title") or f"ReyOS snapshot ({d.name})",
                         f"reyos-snapshots/{d.name}/vmlinuz-linux",
                         f"reyos-snapshots/{d.name}/initramfs-linux.img",
