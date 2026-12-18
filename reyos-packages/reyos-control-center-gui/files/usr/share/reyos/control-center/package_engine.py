@@ -69,7 +69,8 @@ def _call(command, *args, input_text=None, timeout=8, validate):
                 or payload["schema"] != 1 or not validate(payload)):
             return None
         return payload
-    except (OSError, ValueError, subprocess.SubprocessError, TypeError, UnicodeDecodeError):
+    except (OSError, ValueError, subprocess.SubprocessError, TypeError, UnicodeDecodeError,
+            RecursionError):
         return None
 
 

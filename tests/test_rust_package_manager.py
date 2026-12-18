@@ -141,9 +141,11 @@ class Native(unittest.TestCase):
              mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"), \
              mock.patch.object(app_updates, "MAX_TAR_BYTES", 1024):
             self.assertEqual(app_updates.repo_versions(), {})
+        # PAX headers never appear in a repo-add database: rejected outright
+        # (a global PAX path header could bloat every member's name).
         with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(raw.getvalue())), \
              mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"):
-            self.assertEqual(app_updates.repo_versions(), {"reyos-reader": "2.0-1"})
+            self.assertEqual(app_updates.repo_versions(), {})
 
     def test_corrupt_deflate_rejected(self):
         # Valid gzip header, garbage DEFLATE body: zlib.error, not a crash.
@@ -185,6 +187,21 @@ class Native(unittest.TestCase):
         with url, mock.patch("app_updates.urllib.request.urlopen",
                              side_effect=http.client.IncompleteRead(b"x", 10)):
             self.assertEqual(app_updates.repo_versions(), {})
+
+    def test_malformed_utf8_record_rejected(self):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.USTAR_FORMAT) as archive:
+            data = b"%NAME%\nreyos-\xffreader\n\n%VERSION%\n2.0-1\n"
+            meta = tarfile.TarInfo("p/desc")
+            meta.size = len(data)
+            archive.addfile(meta, io.BytesIO(data))
+        with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(raw.getvalue())), \
+             mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"):
+            self.assertEqual(app_updates.repo_versions(), {})
+
+    def test_deep_json_from_engine_falls_back(self):
+        with mock.patch("package_engine.run_bounded", return_value=b"[" * 200_000):
+            self.assertIsNone(engine._call("installed-names", validate=lambda p: True))
 
     def test_run_bounded_caps_output_and_time(self):
         with self.assertRaises(ValueError):

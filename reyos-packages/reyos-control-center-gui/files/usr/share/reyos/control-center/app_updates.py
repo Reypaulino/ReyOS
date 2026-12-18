@@ -10,7 +10,6 @@ import http.client
 import io
 import re
 import subprocess
-import tarfile
 import urllib.error
 import urllib.request
 import zlib
@@ -61,40 +60,64 @@ def repo_versions():
         return {}
     versions = {}
     try:
-        # Decompress with a cap first: tarfile reads PAX/GNU long headers
-        # before any per-member accounting, so a crafted database could
-        # otherwise expand far past MAX_TAR_BYTES in memory.
+        # Decompress with a cap, then read the archive with a strict ustar
+        # reader: repo-add writes only plain files and directories, so any
+        # other header (PAX, GNU long names, links) means a damaged or hostile
+        # database and nothing from it is trusted.
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
             plain = gz.read(MAX_TAR_BYTES + 1)
         if len(plain) > MAX_TAR_BYTES:
             return {}
-        with tarfile.open(fileobj=io.BytesIO(plain), mode="r:") as tar:
-            expanded = 0
-            for index, member in enumerate(tar):
-                expanded += member.size
-                if index >= 50_000 or expanded > MAX_TAR_BYTES:
-                    return {}
-                if not member.name.endswith("/desc") or not member.isfile():
-                    continue
-                if member.size > MAX_DESC_BYTES:
-                    return {}
-                desc = tar.extractfile(member)
-                if desc is None:
-                    continue
-                lines = desc.read().decode(errors="ignore").splitlines()
-                fields = {lines[i]: lines[i + 1] for i in range(len(lines) - 1) if lines[i].startswith("%")}
-                name, version = fields.get("%NAME%"), fields.get("%VERSION%")
-                if package_engine.valid_name(name) and package_engine.valid_version(version):
-                    versions[name] = version
-            # tarfile stops quietly at a bad header or a cut-off archive; a
-            # complete one ends in at least two zero blocks and nothing else.
-            rest = plain[tar.offset:]
-            if len(rest) < 1024 or rest.strip(b"\0"):
-                return {}
-    except (tarfile.TarError, OSError, EOFError, ValueError, gzip.BadGzipFile, zlib.error,
-            RecursionError):
+        for desc in _ustar_descs(plain):
+            # Strict decoding: a malformed record rejects the database rather
+            # than turning into a different, valid-looking name.
+            lines = desc.decode("utf-8").splitlines()
+            fields = {lines[i]: lines[i + 1] for i in range(len(lines) - 1) if lines[i].startswith("%")}
+            name, version = fields.get("%NAME%"), fields.get("%VERSION%")
+            if package_engine.valid_name(name) and package_engine.valid_version(version):
+                versions[name] = version
+    except (OSError, EOFError, ValueError, gzip.BadGzipFile, zlib.error):
         return {}
     return versions
+
+
+def _ustar_descs(plain):
+    """The contents of each */desc file in a plain ustar archive. Raises
+    ValueError on anything else: other entry types, bad checksums, a cut-off
+    archive or a missing end-of-archive marker."""
+    offset = entries = 0
+    while True:
+        header = plain[offset:offset + 512]
+        if len(header) < 512:
+            raise ValueError("truncated archive")
+        if header == b"\0" * 512:
+            rest = plain[offset:]
+            if len(rest) < 1024 or rest.strip(b"\0"):
+                raise ValueError("bad end of archive")
+            return
+        if header[257:262] != b"ustar":
+            raise ValueError("not ustar")
+        if int(header[148:156].strip(b"\0 "), 8) != sum(header[:148]) + 8 * 32 + sum(header[156:]):
+            raise ValueError("bad header checksum")
+        kind = header[156:157]
+        size = int(header[124:136].strip(b"\0 ") or b"0", 8)
+        if kind not in (b"0", b"\0", b"5") or (kind == b"5" and size):
+            raise ValueError("unexpected entry type")
+        entries += 1
+        if entries > 100_000:
+            raise ValueError("too many entries")
+        name = header[:100].rstrip(b"\0").decode("ascii")
+        prefix = header[345:500].rstrip(b"\0").decode("ascii")
+        if prefix:
+            name = prefix + "/" + name
+        data = offset + 512
+        if data + size > len(plain):
+            raise ValueError("truncated entry")
+        if kind != b"5" and name.endswith("/desc"):
+            if size > MAX_DESC_BYTES:
+                raise ValueError("oversized desc")
+            yield plain[data:data + size]
+        offset = data + (size + 511) // 512 * 512
 
 
 class VersionCheckError(RuntimeError):
