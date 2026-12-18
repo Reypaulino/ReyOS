@@ -1,0 +1,33 @@
+name: Rust installer preview
+on:
+  push:
+    branches: [feature/rust-installer]
+    paths:
+      - 'reyos-packages/reyos-installer-engine/**'
+      - 'reyos-packages/reyos-calamares/**'
+      - 'tests/test_rust_installer.py'
+      - '.github/workflows/rust-installer-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test EFI fixture safety and partition diagnostics
+        run: |
+          cd reyos-packages/reyos-installer-engine
+          cargo test --locked --offline
+          cargo build --release --locked --offline
+          cargo clippy --locked --offline --all-targets -- -D warnings
+      - name: Wrapper tests (never write firmware)
+        env:
+          REYOS_TEST_INSTALLER_ENGINE: ${{ github.workspace }}/reyos-packages/reyos-installer-engine/target/release/reyos-installer-engine
+        run: |
+          python3 tests/test_rust_installer.py
+          bash -n reyos-packages/reyos-installer-engine/PKGBUILD
+          bash -n reyos-packages/reyos-calamares/PKGBUILD
+          sh -n reyos-packages/reyos-calamares/files/usr/share/reyos/bin/reyos-efi-entry
+          sh -n reyos-packages/reyos-calamares/files/usr/share/reyos/bin/reyos-hw-drivers
