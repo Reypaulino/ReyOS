@@ -59,6 +59,19 @@ class EngineTests(unittest.TestCase):
             with mock.patch("rust_engine.subprocess.run", side_effect=error):
                 self.assertIsNone(rust_engine.sample_stats())
 
+    def test_network_and_about_contracts(self):
+        network = {"schema": 1, "addresses": [{"iface": "eth0", "address": "192.0.2.1/24"}],
+                   "gateway": "", "ports": [{"proto": "tcp", "address": "127.0.0.1:123"}]}
+        about = {"schema": 1, "osName": "ReyOS", "kernel": "6.12", "arch": "x86_64",
+                 "hostname": "test", "cpuModel": "TEST", "gpuModel": "Unknown"}
+        for payload, call in ((network, rust_engine.network_info), (about, rust_engine.about_info)):
+            with mock.patch("rust_engine.subprocess.run", return_value=self.result(payload)):
+                self.assertEqual(call(), {k: v for k, v in payload.items() if k != "schema"})
+        with mock.patch("rust_engine.subprocess.run", return_value=self.result(dict(network, ports=[False]))):
+            self.assertIsNone(rust_engine.network_info())
+        with mock.patch("rust_engine.subprocess.run", return_value=self.result(dict(about, gpuModel=[]))):
+            self.assertIsNone(rust_engine.about_info())
+
     def test_zero_disk_usage_is_a_valid_result(self):
         with mock.patch("rust_engine.subprocess.run", return_value=self.result({"schema": 1, "bytes": 0})):
             self.assertEqual(rust_engine.flatpak_bytes("/user", "/system"), 0)
