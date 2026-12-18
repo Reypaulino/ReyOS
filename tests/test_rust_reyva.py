@@ -41,7 +41,7 @@ class ShieldsDownload(unittest.TestCase):
                 return self.f
 
         raw = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
-               b"10\r\n0.0.0.0 a.example\r\n" b"20\r\n0.0.0.0 b.ex")  # cut mid-chunk
+               b"11\r\n0.0.0.0 a.example\r\n" b"20\r\n0.0.0.0 b.ex")  # cut mid-chunk
         resp = http.client.HTTPResponse(Sock(raw))
         resp.begin()
         self.assertIsNone(core.read_complete(resp, 10**6))
