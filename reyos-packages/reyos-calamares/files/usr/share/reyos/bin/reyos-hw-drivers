@@ -1,10 +1,23 @@
 #!/bin/sh
-# Installs the extra GPU packages reyos-gpu-detect asks for. Never fails the install.
-PK=$(python3 /usr/share/reyos/bin/reyos-gpu-detect --packages)
-if [ -n "$PK" ]; then
-  echo "Installing GPU drivers: $PK"
-  pacman -Sy --noconfirm && pacman -S --needed --noconfirm $PK || echo "GPU driver install failed; use Control Center > Drivers later"
-else
-  echo "No extra GPU drivers needed"
-fi
+# Invoke the stable executable path, not python3: the optional Rust system
+# services package installs a native-dispatch shell wrapper at this path.
+PK=$(/usr/share/reyos/bin/reyos-gpu-detect --packages) || {
+    echo "GPU detection failed; check Control Center > Drivers after installation"
+    exit 0
+}
+case "$PK" in
+    "")
+        echo "No extra GPU drivers needed under the current installer policy"
+        ;;
+    "nvidia-open-dkms nvidia-utils")
+        # Do not sync then install only these packages: that is a partial
+        # upgrade. A full system update during the install is also undesirable
+        # for an offline image. Offer the existing explicit Drivers action
+        # after first boot instead. The image includes Mesa/nouveau.
+        echo "NVIDIA open driver is supported; install via Control Center > Drivers after first boot"
+        ;;
+    *)
+        echo "Unrecognized GPU package recommendation; install skipped"
+        ;;
+esac
 exit 0
