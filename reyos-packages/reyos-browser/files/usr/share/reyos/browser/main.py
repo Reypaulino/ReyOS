@@ -2372,8 +2372,10 @@ class BrowserBackend(QObject):
         return False
 
 
-def _parse_domain_lines(text: str) -> set[str]:
-    return reyva_core.parse_domain_lines(text)
+def _parse_domain_lines(text: str, allow_native: bool = False) -> set[str]:
+    # Native parsing only off the UI thread (the update worker): a stalled
+    # helper must never hold up browser startup or a window.
+    return reyva_core.parse_domain_lines(text, allow_native=allow_native)
 
 
 def load_blocked_domains() -> set[str]:
@@ -2692,9 +2694,9 @@ class ShieldsUpdateWorker(QThread):
             try:
                 request = urllib.request.Request(url, headers={"User-Agent": "ReyOS-Browser-Shields"})
                 with urllib.request.urlopen(request, timeout=20) as response:
-                    payload = response.read(reyva_core.SHIELDS_MAX_BYTES + 1)
-                    if len(payload) > reyva_core.SHIELDS_MAX_BYTES:
-                        # Never replace a working list with a truncated download.
+                    payload = reyva_core.read_complete(response, reyva_core.SHIELDS_MAX_BYTES)
+                    if payload is None:
+                        # Too big or cut short: never replace a working list with it.
                         continue
                     raw = payload.decode("utf-8", errors="replace")
                     del payload
@@ -2703,7 +2705,7 @@ class ShieldsUpdateWorker(QThread):
                 # update -- merge whatever else succeeds, report only if
                 # every source fails.
                 continue
-            parsed = _parse_domain_lines(raw)
+            parsed = _parse_domain_lines(raw, allow_native=True)
             if len(parsed) < 500:
                 # A genuine fetch of any of these lists is thousands of
                 # domains -- a short/empty result means something upstream

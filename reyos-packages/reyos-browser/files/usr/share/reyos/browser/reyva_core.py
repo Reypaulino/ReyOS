@@ -42,19 +42,77 @@ def _parse_domain_lines_python(text: str) -> set[str]:
     return domains
 
 
-def parse_domain_lines(text: str) -> set[str]:
-    """Rust preview for ASCII lists, with the exact legacy parser as fallback."""
-    if (os.environ.get("REYVA_RUST_SHIELDS") == "1" and len(text) <= SHIELDS_MAX_BYTES
+def read_complete(response, limit: int):
+    """The whole body, or None if it is larger than limit or shorter than the
+    Content-Length the server declared. read(n) alone does not notice a cut
+    connection, so a truncated list could otherwise pass as complete."""
+    chunks, size = [], 0
+    while True:
+        chunk = response.read(min(1024 * 1024, limit + 1 - size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+        if size > limit:
+            return None
+    declared = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
+    if declared is not None:
+        try:
+            if int(declared) != size:
+                return None
+        except ValueError:
+            return None
+    return b"".join(chunks)
+
+
+def _run_bounded(cmd, data: bytes, limit: int, timeout: float) -> bytes:
+    """Runs cmd with data on stdin; its stdout, killed and rejected if it goes
+    past limit bytes or timeout seconds (never buffered beyond limit)."""
+    import selectors
+    import tempfile
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write(data)
+        stdin.seek(0)
+        proc = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        out, size = [], 0
+        deadline = time.monotonic() + timeout
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    if not sel.select(left):
+                        continue
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > limit:
+                        raise ValueError("oversized response")
+                    out.append(chunk)
+            if proc.wait(max(0.1, deadline - time.monotonic())) != 0:
+                raise subprocess.CalledProcessError(proc.returncode, cmd)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+    return b"".join(out)
+
+
+def parse_domain_lines(text: str, allow_native: bool = False) -> set[str]:
+    """Rust preview for ASCII lists, with the exact legacy parser as fallback.
+    allow_native only from a worker thread: the helper may take up to 10 s."""
+    if (allow_native and os.environ.get("REYVA_RUST_SHIELDS") == "1" and len(text) <= SHIELDS_MAX_BYTES
             and text.isascii() and _SHIELDS_ENGINE.is_file()):
         try:
-            result = subprocess.run([str(_SHIELDS_ENGINE), "parse-v1"],
-                                    input=text.encode("ascii"), capture_output=True,
-                                    check=True, timeout=10)
             # Native output cannot exceed the original ASCII input by more
             # than a header and one final newline.
-            if len(result.stdout) > len(text) + 32:
-                raise ValueError("oversized response")
-            lines = result.stdout.decode("ascii").splitlines()
+            stdout = _run_bounded([str(_SHIELDS_ENGINE), "parse-v1"], text.encode("ascii"),
+                                  len(text) + 32, 10)
+            lines = stdout.decode("ascii").splitlines()
             if not lines or lines[0] != "REYVA-SHIELDS-1":
                 raise ValueError("invalid engine version")
             domains = set(lines[1:])
@@ -65,7 +123,7 @@ def parse_domain_lines(text: str) -> set[str]:
             ):
                 raise ValueError("invalid native domain")
             return domains
-        except (OSError, subprocess.SubprocessError, ValueError):
+        except (OSError, subprocess.SubprocessError, ValueError, UnicodeDecodeError):
             pass
     return _parse_domain_lines_python(text)
 

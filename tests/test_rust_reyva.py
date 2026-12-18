@@ -13,6 +13,31 @@ sys.path.insert(0, str(ROOT / "reyos-packages/reyos-browser/files/usr/share/reyo
 import reyva_core as core
 
 
+class FakeResponse:
+    def __init__(self, body, declared=None):
+        self._body, self._pos = body, 0
+        self.headers = {} if declared is None else {"Content-Length": str(declared)}
+
+    def read(self, n=-1):
+        chunk = self._body[self._pos:self._pos + n] if n >= 0 else self._body[self._pos:]
+        self._pos += len(chunk)
+        return chunk
+
+
+class ShieldsDownload(unittest.TestCase):
+    def test_truncated_body_rejected(self):
+        # Codex's reproduction: 20,000 bytes declared, 5,401 delivered.
+        body = b"\n".join(b"0.0.0.0 d%d.example" % i for i in range(501))[:5401]
+        self.assertIsNone(core.read_complete(FakeResponse(body, declared=20000), 10**6))
+
+    def test_exact_and_limits(self):
+        self.assertEqual(core.read_complete(FakeResponse(b"abc", declared=3), 3), b"abc")
+        self.assertIsNone(core.read_complete(FakeResponse(b"abcd", declared=4), 3))
+        self.assertIsNone(core.read_complete(FakeResponse(b"abcd"), 3))
+        self.assertEqual(core.read_complete(FakeResponse(b"abc"), 3), b"abc")
+        self.assertIsNone(core.read_complete(FakeResponse(b"abc", declared="x"), 3))
+
+
 class RustShields(unittest.TestCase):
     def setUp(self):
         self.addCleanup(mock.patch.stopall)
@@ -24,25 +49,52 @@ class RustShields(unittest.TestCase):
             "tracker.test.\rLOCALHOST\n127.0.0.1 local\n0.0.0.0 two.test three.test\n"
         ), {"ads.example", "tracker.test"})
 
+    def _engine(self, body):
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d)
+        f = Path(d) / "engine"
+        f.write_text("#!/bin/sh\n" + body + "\n")
+        f.chmod(0o755)
+        return f
+
     def test_fallback_missing_corrupt_or_timeout(self):
         text = "0.0.0.0 Ads.Example"
         expected = {"ads.example"}
         with mock.patch.object(core, "_SHIELDS_ENGINE", Path("/not-installed")), \
-             mock.patch("reyva_core.subprocess.run") as run:
-            self.assertEqual(core.parse_domain_lines(text), expected)
+             mock.patch("reyva_core._run_bounded") as run:
+            self.assertEqual(core.parse_domain_lines(text, allow_native=True), expected)
             run.assert_not_called()
-        with mock.patch.object(core, "_SHIELDS_ENGINE", Path(__file__)):
-            for response in (b"unsupported", b"REYVA-SHIELDS-1\nLOCALHOST\n",
-                             b"REYVA-SHIELDS-1\na\na\n"):
-                with mock.patch("reyva_core.subprocess.run", return_value=subprocess.CompletedProcess([], 0, response)):
-                    self.assertEqual(core.parse_domain_lines(text), expected)
-            with mock.patch("reyva_core.subprocess.run", side_effect=subprocess.TimeoutExpired("parse-v1", 10)):
-                self.assertEqual(core.parse_domain_lines(text), expected)
+        for body in ("printf unsupported", "printf 'REYVA-SHIELDS-1\\nLOCALHOST\\n'",
+                     "printf 'REYVA-SHIELDS-1\\na\\na\\n'", "exit 3",
+                     # partial output then failure
+                     "printf 'REYVA-SHIELDS-1\\nads.example\\n'; exit 1",
+                     # far more output than the input allows: killed, not buffered
+                     "yes REYVA-SHIELDS-1"):
+            with mock.patch.object(core, "_SHIELDS_ENGINE", self._engine(body)):
+                self.assertEqual(core.parse_domain_lines(text, allow_native=True), expected, body)
+
+    def test_stalled_helper_times_out(self):
+        with mock.patch.object(core, "_SHIELDS_ENGINE", self._engine("sleep 30")):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                core._run_bounded([str(core._SHIELDS_ENGINE)], b"x", 100, 0.5)
+
+    def test_native_only_when_allowed(self):
+        # Startup / UI-thread callers never start the helper.
+        with mock.patch.object(core, "_SHIELDS_ENGINE", Path(__file__)), \
+             mock.patch("reyva_core._run_bounded") as run:
+            self.assertEqual(core.parse_domain_lines("0.0.0.0 a.example"), {"a.example"})
+            run.assert_not_called()
+
+    def test_working_helper_is_used(self):
+        engine = self._engine("cat >/dev/null; printf 'REYVA-SHIELDS-1\\nnative.example\\n'")
+        with mock.patch.object(core, "_SHIELDS_ENGINE", engine):
+            self.assertEqual(core.parse_domain_lines("0.0.0.0 a.example", allow_native=True), {"native.example"})
 
     def test_unicode_uses_legacy_without_native_call(self):
         with mock.patch.object(core, "_SHIELDS_ENGINE", Path(__file__)), \
-             mock.patch("reyva_core.subprocess.run") as run:
-            self.assertEqual(core.parse_domain_lines("éxample.test"), {"éxample.test"})
+             mock.patch("reyva_core._run_bounded") as run:
+            self.assertEqual(core.parse_domain_lines("éxample.test", allow_native=True), {"éxample.test"})
             run.assert_not_called()
 
     @unittest.skipUnless(os.environ.get("REYVA_TEST_ENGINE"), "Rust executable required")
@@ -65,7 +117,7 @@ class RustShields(unittest.TestCase):
         self.assertEqual(set(output[1:]), expected)
         with mock.patch.object(core, "_SHIELDS_ENGINE", binary), \
              mock.patch("reyva_core._parse_domain_lines_python", side_effect=AssertionError("unexpected fallback")):
-            native = core.parse_domain_lines(source)
+            native = core.parse_domain_lines(source, allow_native=True)
             self.assertEqual(native, expected)
             self.assertTrue(core.host_blocked("cdn.ad12.example", native))
             self.assertFalse(core.host_blocked("ad12.example.other", native))
