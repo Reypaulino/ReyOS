@@ -4,10 +4,12 @@ on:
     branches: [feature/rust-control-center]
     paths:
       - 'tools/rust-control-center/**'
+      - 'tools/rust-recovery/**'
       - 'reyos-packages/reyos-control-center-gui/**'
       - 'tests/test_rust_control_center.py'
       - 'tests/test_cleanup_safety.py'
       - 'tests/test_boot_recovery.py'
+      - 'tests/test_internal_recovery.py'
       - '.github/workflows/rust-control-center-preview.yml'
   workflow_dispatch:
 
@@ -26,6 +28,12 @@ jobs:
           cargo test --locked --offline
           cargo build --release --locked --offline
           cargo clippy --locked --offline --all-targets -- -D warnings
+      - name: Compile and test independent Rust recovery console
+        run: |
+          cd tools/rust-recovery
+          cargo test --locked --offline
+          cargo build --release --locked --offline
+          cargo clippy --locked --offline --all-targets -- -D warnings
       - name: Native parity, adapter and preserved cleanup tests
         env:
           REYOS_TEST_ENGINE: ${{ github.workspace }}/tools/rust-control-center/target/release/reyos-control-center-engine
@@ -33,6 +41,9 @@ jobs:
           python3 tests/test_rust_control_center.py
           python3 tests/test_cleanup_safety.py
           python3 tests/test_boot_recovery.py
+          python3 tests/test_internal_recovery.py
+          python3 -m py_compile tools/rust-recovery/files/prepare-recovery
+          bash -n tools/rust-recovery/PKGBUILD tools/rust-recovery/files/install-hook tools/rust-recovery/files/runtime-hook
           python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/{main,flatpak_updates,rust_engine,boot_recovery}.py
           bash -n tools/rust-control-center/PKGBUILD
           bash -n reyos-packages/reyos-control-center-gui/PKGBUILD
