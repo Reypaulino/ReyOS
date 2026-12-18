@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -210,11 +211,77 @@ fn used_bytes(roots: &[PathBuf]) -> io::Result<u64> {
     Ok(total)
 }
 
+// Read-only native collection; use the same iproute2/pciutils interfaces as
+// the legacy backend. Any command error falls back rather than hiding data.
+fn command(program: &str, args: &[&str]) -> io::Result<String> {
+    let output = Command::new(program).args(args).output()?;
+    if !output.status.success() {
+        return Err(invalid("diagnostic command failed"));
+    }
+    String::from_utf8(output.stdout).map_err(|_| invalid("invalid diagnostic output"))
+}
+
+fn network_json(addr: &str, routes: &str, sockets: &str) -> String {
+    let mut iface = "";
+    let mut addresses = Vec::new();
+    for line in addr.lines().map(str::trim) {
+        if matches!(line.as_bytes().first(), Some(b'0'..=b'9')) && line.contains(':') {
+            iface = line.split(':').nth(1).unwrap_or("").trim();
+        } else if line.starts_with("inet ") {
+            if let Some(address) = line.split_whitespace().nth(1) {
+                addresses.push(format!("{{\"iface\":{},\"address\":{}}}",
+                    json_string(iface), json_string(address)));
+            }
+        }
+    }
+    let gateway = routes.lines().find(|line| line.starts_with("default")).unwrap_or("");
+    let mut ports = Vec::new();
+    for line in sockets.lines().skip(1) {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        if parts.len() >= 5 && line.contains("LISTEN") {
+            ports.push(format!("{{\"proto\":{},\"address\":{}}}",
+                json_string(parts[0]), json_string(parts[4])));
+        }
+    }
+    format!("{{\"schema\":1,\"addresses\":[{}],\"gateway\":{},\"ports\":[{}]}}",
+        addresses.join(","), json_string(gateway), ports.join(","))
+}
+
+fn network() -> io::Result<String> {
+    Ok(network_json(&command("ip", &["-4", "addr"])?,
+        &command("ip", &["route"])?,
+        &command("ss", &["-tuln"])?))
+}
+
+fn about_json(os: &str, kernel: &str, arch: &str, hostname: &str, cpu: &str, pci: &str) -> String {
+    let os_name = os.lines().find_map(|line| line.strip_prefix("PRETTY_NAME="))
+        .map(|s| s.trim().trim_matches('"')).unwrap_or("Unknown");
+    let cpu_model = cpu.lines().find(|line| line.starts_with("model name"))
+        .and_then(|line| line.split_once(':')).map(|(_, name)| name.trim()).unwrap_or("Unknown");
+    let gpu = pci.lines().find(|line| line.contains("VGA compatible controller") || line.contains("3D controller"))
+        .map(|line| line.split_once(": ").map_or(line, |(_, name)| name).trim())
+        .unwrap_or("Unknown");
+    format!("{{\"schema\":1,\"osName\":{},\"kernel\":{},\"arch\":{},\"hostname\":{},\"cpuModel\":{},\"gpuModel\":{}}}",
+        json_string(os_name), json_string(kernel.trim()), json_string(arch.trim()),
+        json_string(hostname.trim()), json_string(cpu_model), json_string(gpu))
+}
+
+fn about() -> io::Result<String> {
+    Ok(about_json(&fs::read_to_string("/etc/os-release")?,
+        &command("uname", &["-r"])?,
+        &command("uname", &["-m"])?,
+        &fs::read_to_string("/etc/hostname")?,
+        &fs::read_to_string("/proc/cpuinfo")?,
+        &command("lspci", &[])?))
+}
+
 fn run() -> io::Result<String> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
     match command.as_deref().and_then(|s| s.to_str()) {
         Some("stats") if args.next().is_none() => stats(),
+        Some("network") if args.next().is_none() => network(),
+        Some("about") if args.next().is_none() => about(),
         Some("disk-usage") => {
             let roots: Vec<_> = args.take(3).map(PathBuf::from).collect();
             if roots.len() != 2 || roots.iter().any(|p| !p.is_absolute()) {
@@ -225,7 +292,7 @@ fn run() -> io::Result<String> {
         Some("--version") if args.next().is_none() => {
             Ok(format!("reyos-control-center-engine {}", env!("CARGO_PKG_VERSION")))
         }
-        _ => Err(invalid("usage: reyos-control-center-engine stats | disk-usage USER SYSTEM | --version")),
+        _ => Err(invalid("usage: reyos-control-center-engine stats | network | about | disk-usage USER SYSTEM | --version")),
     }
 }
 
@@ -247,6 +314,23 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn network_preserves_legacy_rows_and_escaping() {
+        assert_eq!(network_json(
+            "2: eth0@if3: <UP>\n    inet 192.0.2.10/24 scope global eth0\n",
+            "default via 192.0.2.1 dev eth0\n",
+            "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port\ntcp LISTEN 0 4096 127.0.0.1:123 0.0.0.0:*\nudp UNCONN 0 0 0.0.0.0:68 0.0.0.0:*"),
+            r#"{"schema":1,"addresses":[{"iface":"eth0@if3","address":"192.0.2.10/24"}],"gateway":"default via 192.0.2.1 dev eth0","ports":[{"proto":"tcp","address":"127.0.0.1:123"}]}"#);
+    }
+
+    #[test]
+    fn about_preserves_names_and_unknown_hardware() {
+        assert_eq!(about_json("PRETTY_NAME=\"ReyOS Test\"\n", "6.12\n", "x86_64", "host\n",
+            "model name : Intel Test", "01:00.0 3D controller: NVIDIA 940MX"),
+            r#"{"schema":1,"osName":"ReyOS Test","kernel":"6.12","arch":"x86_64","hostname":"host","cpuModel":"Intel Test","gpuModel":"NVIDIA 940MX"}"#);
+        assert!(about_json("", "", "", "", "", "").contains(r#""gpuModel":"Unknown""#));
+    }
 
     #[test]
     fn cpu_matches_legacy_and_handles_reset() {
