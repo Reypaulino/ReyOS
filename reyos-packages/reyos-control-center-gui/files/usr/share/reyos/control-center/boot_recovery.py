@@ -1,0 +1,193 @@
+"""Boot/partition diagnostics; never mount, format, resize, or repair a filesystem."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+
+ESP_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+LIMINE_TOOL = "/usr/share/reyos/bin/reyos-limine-entries"
+REPAIR_TOOL = "/usr/share/reyos/bin/reyos-boot-menu-repair"
+ENV = {"PATH": "/usr/bin:/usr/sbin", "LC_ALL": "C"}
+
+
+def _run(args, timeout=5):
+    try:
+        return subprocess.run(args, capture_output=True, text=True,
+                              errors="replace", timeout=timeout, env=ENV)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _json(args):
+    result = _run(args)
+    try:
+        data = json.loads(result.stdout) if result and result.returncode == 0 else None
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _read(path):
+    try:
+        return Path(path).read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def _is_reyos():
+    return bool(re.search(r'^ID=(?:"reyos"|reyos)$', _read("/etc/os-release"), re.M))
+
+
+def _live():
+    cmdline = _read("/proc/cmdline")
+    return not cmdline or "archisobasedir=" in cmdline or "archisolabel=" in cmdline
+
+
+def _findmnt(*args):
+    result = _json(["/usr/bin/findmnt", "--json", *args,
+                    "--output", "SOURCE,TARGET,FSTYPE,OPTIONS"])
+    rows = result.get("filesystems", [])
+    return rows[0] if isinstance(rows, list) and len(rows) == 1 else {}
+
+
+def _disk_rows(nodes, parent=""):
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        name = str(node.get("name") or "")
+        points = node.get("mountpoints") or []
+        if not isinstance(points, list):
+            points = [points]
+        mounts = [str(p) for p in points if p]
+        fstype = str(node.get("fstype") or "")
+        esp = str(node.get("parttype") or "").lower() == ESP_GUID
+        kind = str(node.get("type") or "")
+        readonly = node.get("ro") in (True, 1, "1")
+        if mounts or fstype == "swap":
+            state = "In use — do not resize or repair"
+        elif readonly:
+            state = "Read-only"
+        elif node.get("children"):
+            state = "Contains other devices — inspect children"
+        else:
+            state = "Not mounted in this session; verify before repair"
+        if name and kind not in ("loop", "rom"):
+            yield {"device": name, "parent": parent, "kind": kind,
+                   "size": str(node.get("size") or "Unknown"),
+                   "filesystem": fstype or "Unknown", "mounted": ", ".join(mounts) or "None reported",
+                   "esp": esp, "state": state}
+        yield from _disk_rows(node.get("children") or [], name)
+
+
+def _block_id(path):
+    try:
+        info = os.stat(path)
+        if stat.S_ISBLK(info.st_mode):
+            return info.st_rdev
+    except (OSError, TypeError):
+        pass
+    return None
+
+
+def repair_preflight():
+    """Strict allowlist: installed ReyOS, its expected mounted /boot ESP,
+    an existing recognized Limine config and bootable normal kernel.
+    Re-run as root before executing the installed ReyOS generator.
+    """
+    if not _is_reyos() or _live():
+        return False, "Boot-menu refresh is only supported in an installed ReyOS session."
+    if not Path("/sys/firmware/efi").is_dir():
+        return False, "The current session is not confirmed as UEFI."
+    if Path("/var/lib/pacman/db.lck").exists():
+        return False, "A package operation may be in progress. Wait and refresh."
+    root = _findmnt("--mountpoint", "/")
+    root_source = str(root.get("source") or "")
+    if (root.get("fstype") not in ("ext4", "btrfs")
+            or _block_id(root_source.split("[", 1)[0]) is None
+            or "snapshot" in root_source.lower()
+            or "snapshot" in _read("/proc/cmdline").lower()):
+        return False, "Use a normal installed ReyOS session, not a recovery snapshot."
+    defaults = _read("/etc/default/limine")
+    for line in defaults.splitlines():
+        if line.startswith("ESP_PATH=") and line not in ('ESP_PATH=/boot', 'ESP_PATH="/boot"'):
+            return False, "Custom Limine EFI paths need manual review."
+    current = _findmnt("--mountpoint", "/boot")
+    expected = _findmnt("--fstab", "--evaluate", "--mountpoint", "/boot")
+    source = current.get("source")
+    current_id = _block_id(source)
+    if (current.get("target") != "/boot" or current.get("fstype") != "vfat"
+            or "rw" not in str(current.get("options", "")).split(",")
+            or current_id is None or current_id != _block_id(expected.get("source"))):
+        return False, "The mounted, writable /boot must match ReyOS's fstab EFI device."
+    part = _run(["/usr/bin/lsblk", "--nodeps", "--noheadings",
+                 "--output", "PARTTYPE", source])
+    if not part or part.returncode or part.stdout.strip().lower() != ESP_GUID:
+        return False, "Could not verify that /boot is a GPT EFI System Partition."
+    conf = _read("/boot/limine.conf")
+    if not re.search(r"^/\+?ReyOS(?:\s*$| \()", conf, re.M) or "root=" not in conf:
+        return False, "No readable existing ReyOS Limine entry; use offline recovery."
+    try:
+        images_present = all(Path("/boot", f).is_file() and Path("/boot", f).stat().st_size > 0
+                             for f in ("vmlinuz-linux", "initramfs-linux.img"))
+    except OSError:
+        images_present = False
+    if not images_present:
+        return False, "Normal kernel or initramfs missing; use interrupted-update/offline recovery."
+    if not all(os.access(p, os.X_OK) for p in (LIMINE_TOOL, REPAIR_TOOL, "/usr/bin/pkexec")):
+        return False, "Install the reviewed recovery package and existing ReyOS boot tools first."
+    return True, "Refreshes existing ReyOS Limine menu entries only. Other EFI loaders are not reinstalled."
+
+
+def diagnostics():
+    live = _live()
+    uefi = Path("/sys/firmware/efi").is_dir()
+    installed = _is_reyos() and not live
+    devices = _json(["/usr/bin/lsblk", "--json", "--paths", "--output",
+                     "NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS,PARTTYPE,RO"])
+    rows = list(_disk_rows(devices.get("blockdevices", [])))
+    root = _findmnt("--mountpoint", "/")
+    efis = []
+    for mount in ("/boot", "/boot/efi", "/efi"):
+        data = _findmnt("--mountpoint", mount)
+        if data:
+            efis.append(f"{mount}: {data.get('source', 'Unknown')} ({data.get('fstype', 'Unknown')})")
+    efi = _run(["/usr/bin/efibootmgr", "-v"]) if uefi else None
+    entries = (efi.stdout[:16000] if efi and efi.returncode == 0
+               else "Firmware entries unavailable; this is not proof the bootloader is broken.")
+    verify = _run(["/usr/bin/findmnt", "--verify"])
+    fstab = ("No issues reported" if verify and verify.returncode == 0
+             else "Verification reported issues or could not run; review fstab from the correct installed system.")
+    eligible, why = repair_preflight()
+    notes = []
+    if live:
+        notes.append("Live/recovery session: the running root is not necessarily the installed ReyOS or Ubuntu partition.")
+    if not rows:
+        notes.append("Block-device information is unavailable. Do not guess a partition from its name.")
+    elif uefi and not any(row["esp"] for row in rows):
+        notes.append("No GPT EFI partition reported. Legacy/MBR or unavailable partition metadata is possible.")
+    if any(row["mounted"] != "None reported" for row in rows):
+        notes.append("Mounted or active partitions can report target busy. Never force unmount, resize, or run repair on a running system.")
+    if installed:
+        notes.append("ReyOS uses Limine; Ubuntu commonly uses GRUB. Their boot files and entries must be treated separately.")
+    return {"mode": "UEFI" if uefi else "Legacy BIOS or EFI unavailable",
+            "session": "Live / recovery" if live else ("Installed ReyOS" if installed else "Other or unknown Linux"),
+            "root": str(root.get("source") or "Unknown"),
+            "mounts": "\n".join(efis) or "No separate boot mount detected",
+            "fstab": fstab, "entries": entries, "devices": rows, "notes": notes,
+            "repairEligible": eligible, "repairReason": why,
+            "partitionManager": bool(shutil.which("partitionmanager", path=ENV["PATH"]))}
+
+
+def open_partition_manager():
+    # Let the existing KDE tool handle explicit user decisions and authorization.
+    executable = shutil.which("partitionmanager", path=ENV["PATH"])
+    if not executable:
+        return False, "KDE Partition Manager is not installed. Use it from a trusted live USB."
+    try:
+        subprocess.Popen([executable], start_new_session=True)
+        return True, "Partition Manager opened. Verify the target and back up before applying changes."
+    except OSError as exc:
+        return False, f"Could not open Partition Manager: {exc}"
