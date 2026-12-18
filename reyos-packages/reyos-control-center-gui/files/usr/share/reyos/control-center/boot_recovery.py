@@ -92,7 +92,9 @@ def _block_id(path):
     return None
 
 
-REYOS_TOP = re.compile(r"^/\+?ReyOS(?:\s*$| \()")
+# Same entry recognition as reyos-limine-entries (snapshots included), so the
+# entry checked here is the one the generator copies its command line from.
+REYOS_TOP = re.compile(r"^/\+?ReyOS(\s*$| \(| snapshot \()")
 ROOT_LINKS = (("UUID=", "/dev/disk/by-uuid/"), ("PARTUUID=", "/dev/disk/by-partuuid/"),
               ("LABEL=", "/dev/disk/by-label/"))
 
@@ -102,8 +104,8 @@ def _reyos_cmdline(conf):
     which reyos-limine-entries copies into every ReyOS entry it writes."""
     lines = conf.splitlines()
     start = next((i for i, line in enumerate(lines) if REYOS_TOP.match(line)), None)
-    if start is None:
-        return None
+    if start is None or " snapshot (" in lines[start]:
+        return None     # no entry, or a snapshot first: ambiguous, refuse
     for line in lines[start + 1:]:
         if re.match(r"^/(?!/)", line):      # next top-level entry
             break

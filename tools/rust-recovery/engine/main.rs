@@ -205,6 +205,12 @@ fn requested_size(mib: u64, max: u64) -> Result<u64> {
     if mib < 512 || n > max { return err("Size outside supported range (minimum 512 MiB; no moving partition starts)."); }
     Ok(n)
 }
+fn fs_used_bytes(t: &Target) -> Result<u64> {
+    let h = output("dumpe2fs", &["-h",path_str(&t.dev)?])?;
+    let num = |key: &str| { number(h.lines().find_map(|x| x.strip_prefix(key)).ok_or("Missing ext4 geometry")?) };
+    let used = num("Block count:")?.checked_sub(num("Free blocks:")?).ok_or("Inconsistent ext4 geometry")?;
+    used.checked_mul(num("Block size:")?).ok_or_else(|| "Filesystem size overflow".into())
+}
 #[cfg_attr(not(feature = "experimental-writes"), allow(dead_code))]
 fn fs_bytes(t: &Target) -> Result<u64> {
     let h = output("dumpe2fs", &["-h",path_str(&t.dev)?])?;
@@ -255,8 +261,14 @@ fn resize(t: &Target) -> Result<()> {
     let new_sectors = requested_size(mib,max)?;
     if new_sectors == t.sectors { return err("Size is unchanged."); }
     check(t,false)?;
+    // Data already in the filesystem can't fit in less space: refuse an
+    // obviously impossible shrink before calling the preview feasible.
+    let used = fs_used_bytes(t)?;
+    if new_sectors.checked_mul(512).ok_or("Size overflow")? < used.saturating_add(used / 10).saturating_add(64*MIB) {
+        return err("Too small: the filesystem holds more data than fits (keep at least 10% + 64 MiB spare).");
+    }
     edit_table(t,&dump,new_sectors,true)?;
-    println!("PREVIEW: {} UUID={} {} -> {} MiB. GPT dry run succeeded.",t.dev.display(),t.partuuid,t.sectors/2048,mib);
+    println!("PREVIEW: {} UUID={} {} -> {} MiB. Partition geometry dry run succeeded; the filesystem's exact minimum is only checked by the shrink itself.",t.dev.display(),t.partuuid,t.sectors/2048,mib);
     #[cfg(not(feature = "experimental-writes"))]
     { err("Resize preview only. This recovery image cannot write to disks.") }
     #[cfg(feature = "experimental-writes")]

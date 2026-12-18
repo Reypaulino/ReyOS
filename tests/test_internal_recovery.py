@@ -79,11 +79,21 @@ class RecoveryConfiguration(unittest.TestCase):
             (boot/"EFI").mkdir()
             for i, g in enumerate((A, B, "reyos-recovery-1111111111111111")):
                 f = boot/f"limine.conf.{g}.bak"
-                f.write_text("x")
+                f.write_text(f"path: boot():/{g}/vmlinuz\n")   # each backup references its generation
                 os.utime(f,(i,i))
+            # Live config: the new entry (B) plus a renamed user copy of A.
+            (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{B}/vmlinuz\n"
+                                            f"/My old recovery\n\tpath: boot():/{A}/vmlinuz\n")
+            prepare.prune_old(boot, B)
+            # 1111... is referenced only by a backup that is still kept.
+            self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
+                             sorted(["EFI", A, B, "reyos-recovery-1111111111111111", "reyos-recovery-notmanaged"]))
+            (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{B}/vmlinuz\n")
+            for f in boot.glob("*.bak"):
+                f.write_text("no references")
             prepare.prune_old(boot, B)
             self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
-                             ["EFI", B, "reyos-recovery-notmanaged"])
+                             sorted(["EFI", B, "reyos-recovery-notmanaged"]))
             self.assertEqual(sorted(p.name for p in boot.glob("*.bak")),
                              sorted([f"limine.conf.{B}.bak", "limine.conf.reyos-recovery-1111111111111111.bak"]))
 

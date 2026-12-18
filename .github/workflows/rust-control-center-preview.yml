@@ -1,7 +1,18 @@
 name: Rust Control Center preview
 on:
   push:
-    branches: [feature/rust-control-center]
+    branches: [feature/rust-control-center, feature/rust-control-center-phase2]
+    paths:
+      - 'tools/rust-control-center/**'
+      - 'tools/rust-recovery/**'
+      - 'reyos-packages/reyos-control-center-gui/**'
+      - 'tests/test_rust_control_center.py'
+      - 'tests/test_cleanup_safety.py'
+      - 'tests/test_boot_recovery.py'
+      - 'tests/test_internal_recovery.py'
+      - 'tests/test_gpu_diagnostics.py'
+      - '.github/workflows/rust-control-center-preview.yml'
+  pull_request:
     paths:
       - 'tools/rust-control-center/**'
       - 'tools/rust-recovery/**'
@@ -36,7 +47,9 @@ jobs:
           cargo build --release --locked --offline
           cargo clippy --locked --offline --all-targets -- -D warnings
           # The packaged image must not contain the disk writer at all.
-          ! grep -aq -e resize2fs -e recovery_writes target/release/reyos-recovery-console
+          # grep: 1 = not found (good); 0 = found or 2 = error both fail the job.
+          rc=0; grep -aq -e resize2fs -e recovery_writes target/release/reyos-recovery-console || rc=$?
+          if [ "$rc" -ne 1 ]; then echo "Packaged recovery binary contains writer code (or grep failed)"; exit 1; fi
           # The VM-only test variant still compiles and passes its tests.
           cargo clippy --locked --offline --all-targets --features experimental-writes -- -D warnings
           cargo test --locked --offline --features experimental-writes

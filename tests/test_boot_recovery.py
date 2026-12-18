@@ -56,6 +56,8 @@ class RecoveryTests(unittest.TestCase):
         conf = ("timeout: 5\n/Other\n\tcmdline: root=UUID=other\n/+ReyOS\n//linux\n\tprotocol: linux\n"
                 "\tcmdline: root=UUID=abc rw rootflags=noatime,subvol=@ quiet\n/ReyOS snapshot (x)\n\tcmdline: root=UUID=abc rootflags=subvol=@snap\n")
         self.assertEqual(recovery._reyos_cmdline(conf), "root=UUID=abc rw rootflags=noatime,subvol=@ quiet")
+        snapshot_first = "/ReyOS snapshot (x)\n\tcmdline: root=UUID=abc rootflags=subvol=@snap\n/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+        self.assertIsNone(recovery._reyos_cmdline(snapshot_first))
         ids = {"/dev/disk/by-uuid/abc": 7, "/dev/disk/by-uuid/other": 9, "/dev/sda2": 7}
         with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
             ok = recovery._root_matches
