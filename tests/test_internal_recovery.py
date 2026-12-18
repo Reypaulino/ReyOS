@@ -227,6 +227,19 @@ class RecoveryConfiguration(unittest.TestCase):
             with patch.object(prepare,"LIMINE_LOCK",fresh), prepare.limine_lock():
                 self.assertEqual(os.stat(fresh).st_mode & 0o777, 0o600)
 
+    def test_preparation_lock_is_root_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, mode in (("old", 0o644), ("fresh", None)):
+                path = str(Path(tmp)/name)
+                if mode is not None:
+                    Path(path).touch(); os.chmod(path, mode)   # left by an older version
+                seen = []
+                with patch.object(prepare,"PREPARE_LOCK",path), patch.object(prepare.os,"geteuid",return_value=0), \
+                     patch.object(prepare.sys,"argv",["prepare"]), \
+                     patch.object(prepare,"prepare",lambda: seen.append(os.stat(path).st_mode & 0o777)):
+                    prepare.main()
+                self.assertEqual(seen, [0o600])
+
     def test_runtime_hook_forgets_last_entry_before_menu(self):
         hook = (ROOT/"tools/rust-recovery/files/runtime-hook").read_text()
         self.assertLess(hook.index("forget_last_entry >"), hook.index("reyos-recovery-console <"))
