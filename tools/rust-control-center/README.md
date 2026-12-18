@@ -150,7 +150,7 @@ mounts filesystems. Do not auto-run it or treat it as a generic boot or
 partition repair. Review it manually on a disposable snapshot/VM.
 
 Test gate:
-- `python3 tests/test_boot_recovery.py` (six mock tests passed locally).
+- `python3 tests/test_boot_recovery.py` (seven mock tests passed locally).
 - Test the read-only recovery page against UEFI/BIOS, live USB and installed
   ext4/btrfs, Ubuntu dual boot, mounted/busy storage, missing EFI, wrong fstab,
   encrypted storage, and tool absence. Confirm accurate unknown/failure
@@ -165,6 +165,16 @@ Test gate:
 - The offline live-USB rescue workflow must be packaged/tested separately
   before offering automated repair of a non-booting system.
 
-Actual local validation: six recovery unit tests passed; read-only probe in
+Actual local validation: seven recovery unit tests passed; read-only probe in
 this sandbox returned unavailable storage and refused repair. No privileged
 operation, real EFI repair or QML desktop launch was performed.
+
+CI run [50218468229](https://github.com/Reypaulino/ReyOS/actions/runs/50218468229)
+passed native compilation, unit tests, Clippy, real binary/Python parity,
+cleanup and recovery tests at commit 0d259f3a58bc46e4e36188ee1f75979a28db23bb.
+The subsequent safeguard makes the boot menu mutation separately opt-in:
+start the installed preview with REYOS_ENABLE_BOOT_REPAIR=1 only in a
+backed-up test VM (and optionally REYOS_RUST_CONTROL_CENTER=1 for Rust).
+Control Center also blocks its own package actions while boot repair runs.
+External package actions must not run concurrently. Root preflight is still
+required after pkexec authentication. The final commit must pass CI again.
