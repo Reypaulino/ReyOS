@@ -1065,6 +1065,10 @@ class Backend(QObject):
 
     @Slot(str)
     def runPkgAction(self, action):
+        repair = getattr(self, "_boot_repair_worker", None)
+        if repair is not None and repair.isRunning():
+            self.pkgFinished.emit(False, "Wait until the boot menu refresh finishes.")
+            return
         # The Updates page forgets its own busy state when it is reopened, so
         # refuse here rather than start a second pacman next to the first.
         if self.pkgActionRunning():
@@ -2387,11 +2391,15 @@ class Backend(QObject):
 
     @Slot()
     def refreshLimineMenu(self):
+        worker = getattr(self, "_action_worker", None)
+        if worker is not None and worker.isRunning():
+            self.actionFinished.emit(False, "Wait until the previous action finishes.")
+            return
         if self.pkgActionRunning():
             self.actionFinished.emit(False, "Wait until the package operation finishes.")
             return
         def task(emit):
-            ok, reason = boot_recovery.repair_preflight()
+            ok, reason = boot_recovery.repair_preview_allowed()
             if not ok:
                 return False, reason
             try:
@@ -2410,6 +2418,7 @@ class Backend(QObject):
             return True, (result.stdout.strip() or
                           "Existing Limine menu checked; no change needed. This does not certify bootability.")
         self._run_action(task)
+        self._boot_repair_worker = self._action_worker
 
     @Slot(str, str)
     def fixFolderPermissions(self, path, mode):
