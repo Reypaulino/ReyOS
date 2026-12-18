@@ -54,14 +54,38 @@ def kernel_image_ok(path):
     return syssize > 0 and size >= (setup_sects + 1) * 512 + syssize * 16
 
 
-def initramfs_ok(path):
-    """mkinitcpio writes in place when the ESP is tight, so an interrupted
-    update can leave a truncated archive: list the whole of it."""
+def kernel_release(path):
+    """The release string a bzImage declares (boot protocol kernel_version
+    pointer), e.g. '7.3.8-arch1-1'; '' when unreadable."""
     try:
-        return subprocess.run(["lsinitcpio", "-l", str(path)], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, env=ENV, timeout=120).returncode == 0
+        with open(path, "rb") as f:
+            head = f.read(0x210)
+            if len(head) < 0x210 or head[0x202:0x206] != b"HdrS":
+                return ""
+            f.seek(int.from_bytes(head[0x20E:0x210], "little") + 0x200)
+            text = f.read(256).split(b"\0", 1)[0].decode("ascii", "replace")
+    except OSError:
+        return ""
+    release = text.split(" ", 1)[0]
+    return release if re.fullmatch(r"[A-Za-z0-9._+-]+", release) else ""
+
+
+def initramfs_ok(path, release=None):
+    """mkinitcpio writes in place when the ESP is tight, so an interrupted
+    update can leave a truncated archive: list the whole of it. With a
+    release, it must also hold that kernel's modules (an interrupted upgrade
+    can leave a new kernel beside an old initramfs)."""
+    try:
+        r = subprocess.run(["lsinitcpio", "-l", str(path)], capture_output=True, text=True,
+                           errors="replace", env=ENV, timeout=120)
     except (OSError, subprocess.SubprocessError):
         return False
+    if r.returncode != 0:
+        return False
+    if release is None:
+        return True
+    prefix = f"usr/lib/modules/{release}/"
+    return any(line.strip().lstrip("/").removeprefix("./").startswith(prefix) for line in r.stdout.splitlines())
 
 
 def _is_reyos():
@@ -338,9 +362,13 @@ def repair_preflight():
     # Contents too, where readable (an admin-only ESP is checked again when the
     # privileged helper re-runs this preflight as root).
     kernel, initramfs = Path("/boot/vmlinuz-linux"), Path("/boot/initramfs-linux.img")
-    if (os.access(kernel, os.R_OK) and not kernel_image_ok(kernel)) or \
-            (os.access(initramfs, os.R_OK) and not initramfs_ok(initramfs)):
-        return False, "Normal kernel or initramfs is damaged; use interrupted-update/offline recovery."
+    if os.access(kernel, os.R_OK) and os.access(initramfs, os.R_OK):
+        release = kernel_release(kernel)
+        if not kernel_image_ok(kernel) or not release or not initramfs_ok(initramfs, release):
+            return False, ("Normal kernel or initramfs is damaged or from different kernel versions; "
+                           "use interrupted-update/offline recovery.")
+    elif os.geteuid() == 0:
+        return False, "Can't read the normal kernel or initramfs; use offline recovery."
     if not all(os.access(p, os.X_OK) for p in (LIMINE_TOOL, REPAIR_TOOL, "/usr/bin/pkexec")):
         return False, "Install the reviewed recovery package and existing ReyOS boot tools first."
     return True, "Refreshes existing ReyOS Limine menu entries only. Other EFI loaders are not reinstalled."

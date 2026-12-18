@@ -106,7 +106,13 @@ def initramfs_ok(path):
     return boot_recovery.initramfs_ok(path)
 
 
-def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR, valid=initramfs_ok):
+def kernel_ok(path):
+    import boot_recovery
+    return boot_recovery.kernel_image_ok(path)
+
+
+def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR, valid=initramfs_ok,
+                        kernel_ok=kernel_ok):
     """Kernel and initramfs files mkinitcpio's presets expect on the ESP but
     that are absent (an interrupted update): update_reserve() only counts
     existing images, so their regeneration would have no room. A preset
@@ -157,7 +163,8 @@ def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR, val
             raise bad
         for w in wanted:
             name = w[6:].lower()
-            if name not in present or (fnmatch.fnmatchcase(name, "initramfs-*.img") and not valid(present[name])):
+            if name not in present or (fnmatch.fnmatchcase(name, "initramfs-*.img") and not valid(present[name])) \
+                    or (name.startswith("vmlinuz-") and not kernel_ok(present[name])):
                 missing.append(w[6:])
         # /etc is case-sensitive: the kernel package's hook regenerates exactly <pkgbase>.preset.
         if preset.name == wanted[0][6:].replace("vmlinuz-", "", 1) + ".preset":
