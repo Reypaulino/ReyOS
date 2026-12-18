@@ -27,12 +27,13 @@ dependency of the preview reyos-calamares pkgrel 57. No ISO or release published
   is appended. Do not assume a verified entry until real firmware test.
 - Fix driver script's hardcoded Python invocation (incompatible with
   optional Rust GPU dispatcher), and remove the unattended partial
-  pacman upgrade in the install chroot. **Behavior change:** NVIDIA open
-  drivers on supported NVIDIA-only systems are now deferred to Drivers
-  after first boot, not auto-installed. Hybrid/legacy policy stays unchanged.
-  The ISO ships Mesa/nouveau. Verify the first boot on modern NVIDIA and
-  hybrid 940MX; if owner wants auto install, design/test an explicit full
-  update opt-in rather than silently updating the entire offline image.
+  pacman upgrade in the install chroot. NVIDIA-only Turing+ systems still get
+  the open driver during install (owner, 2026-12-18), now as one full
+  `pacman -Syu --needed nvidia-open-dkms nvidia-utils` transaction (step
+  timeout 1800 s). If it fails the install continues and Control Center >
+  Drivers installs it later. Hybrid/legacy policy unchanged (e.g. the 940MX
+  laptop uses the 580xx driver from the Drivers page). Verify first boot on a
+  modern NVIDIA machine.
 - EAC v2 read-only prerequisite report. No kernel or keys installed.
   See docs/reyos-eac-v2-evaluation.md.
 

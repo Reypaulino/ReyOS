@@ -33,14 +33,36 @@ class InstallerTests(unittest.TestCase):
     def test_driver_wrapper_no_partial_upgrade_and_dispatch_compatible(self):
         script = source("files/usr/share/reyos/bin/reyos-hw-drivers")
         self.assertNotIn("python3 /usr/share/reyos/bin/reyos-gpu-detect", script)
-        self.assertNotIn("pacman -Sy", script)
+        # Only a full update with the driver, never "-Sy" then "-S <pkgs>".
+        self.assertNotIn("pacman -Sy ", script)
+        self.assertNotIn("pacman -S --needed", script)
+        self.assertIn("pacman -Syu --needed --noconfirm $PK", script)
+        for pacman_rc, expected in ((0, "NVIDIA driver installed"), (1, "after first boot")):
+            with tempfile.TemporaryDirectory() as tmp:
+                fake = Path(tmp) / "gpu"
+                fake.write_text('#!/bin/sh\necho "nvidia-open-dkms nvidia-utils"\n')
+                fake.chmod(0o755)
+                log = Path(tmp) / "pacman.log"
+                pacman = Path(tmp) / "pacman"
+                pacman.write_text(f'#!/bin/sh\necho "$@" > {log}\nexit {pacman_rc}\n')
+                pacman.chmod(0o755)
+                env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+                result = subprocess.run(["sh", "-c", script.replace("/usr/share/reyos/bin/reyos-gpu-detect", str(fake))],
+                                        capture_output=True, text=True, check=True, env=env)
+                self.assertIn(expected, result.stdout)
+                self.assertEqual(log.read_text().split(), ["-Syu", "--needed", "--noconfirm", "nvidia-open-dkms", "nvidia-utils"])
+        # No recommendation: pacman is never called.
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "gpu"
-            fake.write_text('#!/bin/sh\necho "nvidia-open-dkms nvidia-utils"\n')
+            fake.write_text("#!/bin/sh\necho\n")
             fake.chmod(0o755)
+            pacman = Path(tmp) / "pacman"
+            pacman.write_text("#!/bin/sh\nexit 99\n")
+            pacman.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
             result = subprocess.run(["sh", "-c", script.replace("/usr/share/reyos/bin/reyos-gpu-detect", str(fake))],
-                                    capture_output=True, text=True, check=True)
-            self.assertIn("after first boot", result.stdout)
+                                    capture_output=True, text=True, check=True, env=env)
+            self.assertIn("No extra GPU drivers needed", result.stdout)
 
     def test_audit_before_partition(self):
         config = source("files/etc/calamares/settings.conf")

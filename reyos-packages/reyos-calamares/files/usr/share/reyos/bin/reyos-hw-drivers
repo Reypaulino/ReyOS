@@ -10,11 +10,18 @@ case "$PK" in
         echo "No extra GPU drivers needed under the current installer policy"
         ;;
     "nvidia-open-dkms nvidia-utils")
-        # Do not sync then install only these packages: that is a partial
-        # upgrade. A full system update during the install is also undesirable
-        # for an offline image. Offer the existing explicit Drivers action
-        # after first boot instead. The image includes Mesa/nouveau.
-        echo "NVIDIA open driver is supported; install via Control Center > Drivers after first boot"
+        # Owner's choice (2026-12-18): NVIDIA-only Turing+ machines get the
+        # driver during install. Never a partial upgrade (-Sy + -S): update the
+        # whole new system together with the driver, in one transaction. If it
+        # fails (offline, mirror error), no package is changed (only the package
+        # lists were refreshed; the next Update does a full -Syu anyway) and the
+        # Drivers page in Control Center can install it after first boot.
+        echo "Installing NVIDIA driver with a full system update: $PK"
+        if pacman -Syu --needed --noconfirm $PK; then
+            echo "NVIDIA driver installed"
+        else
+            echo "NVIDIA driver install failed; use Control Center > Drivers after first boot"
+        fi
         ;;
     *)
         echo "Unrecognized GPU package recommendation; install skipped"
