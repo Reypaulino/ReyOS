@@ -74,8 +74,11 @@ def repo_versions():
             lines = desc.decode("utf-8").splitlines()
             fields = {lines[i]: lines[i + 1] for i in range(len(lines) - 1) if lines[i].startswith("%")}
             name, version = fields.get("%NAME%"), fields.get("%VERSION%")
-            if package_engine.valid_name(name) and package_engine.valid_version(version):
-                versions[name] = version
+            # Every record must be complete: silently skipping one would hide
+            # that package's update and report it as current.
+            if not (package_engine.valid_name(name) and package_engine.valid_version(version)):
+                return {}
+            versions[name] = version
     except (OSError, EOFError, ValueError, gzip.BadGzipFile, zlib.error):
         return {}
     return versions

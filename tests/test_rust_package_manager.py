@@ -119,9 +119,19 @@ class Native(unittest.TestCase):
                 meta = tarfile.TarInfo(f"package-{idx}/desc")
                 meta.size = len(data)
                 archive.addfile(meta, io.BytesIO(data))
-        with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(raw.getvalue())), \
+        good = io.BytesIO()
+        with tarfile.open(fileobj=good, mode="w:gz") as archive:
+            data = b"%NAME%\nreyos-reader\n\n%VERSION%\n2.0-1\n"
+            meta = tarfile.TarInfo("package-0/desc")
+            meta.size = len(data)
+            archive.addfile(meta, io.BytesIO(data))
+        with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(good.getvalue())), \
              mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"):
             self.assertEqual(app_updates.repo_versions(), {"reyos-reader": "2.0-1"})
+        # An invalid name in any record rejects the whole database.
+        with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(raw.getvalue())), \
+             mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"):
+            self.assertEqual(app_updates.repo_versions(), {})
         with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(b"x" * 25)), \
              mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"), \
              mock.patch.object(app_updates, "MAX_REPO_BYTES", 20):
@@ -186,6 +196,18 @@ class Native(unittest.TestCase):
             self.assertEqual(app_updates.repo_versions(), {})
         with url, mock.patch("app_updates.urllib.request.urlopen",
                              side_effect=http.client.IncompleteRead(b"x", 10)):
+            self.assertEqual(app_updates.repo_versions(), {})
+
+    def test_incomplete_record_rejects_database(self):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.USTAR_FORMAT) as archive:
+            for idx, data in enumerate((b"%NAME%\nreyos-reader\n\n%VERSION%\n2.0-1\n",
+                                        b"%NAME%\nreyos-term\n")):
+                meta = tarfile.TarInfo(f"p{idx}/desc")
+                meta.size = len(data)
+                archive.addfile(meta, io.BytesIO(data))
+        with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(raw.getvalue())), \
+             mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"):
             self.assertEqual(app_updates.repo_versions(), {})
 
     def test_negative_size_rejected(self):
