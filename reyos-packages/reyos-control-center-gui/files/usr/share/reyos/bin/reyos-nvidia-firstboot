@@ -1,0 +1,38 @@
+#!/bin/sh
+# Installs NVIDIA's driver once, after the first boot of a new install
+# (reyos-nvidia-firstboot.timer, enabled by the installer only on NVIDIA-only
+# Turing+ machines). Same path as Control Center > Drivers: reyos-admin
+# install-apps -> reyos-channel install, i.e. one full update with the driver,
+# in its own service with shutdown and sleep blocked. Nothing happens during
+# the install itself, so a failure here can't leave a half-installed system:
+# if it fails (offline, mirror error) it tries again on the next boot.
+set -u
+DONE=/var/lib/reyos/nvidia-firstboot.done
+finish() {
+    mkdir -p /var/lib/reyos && touch "$DONE"
+    systemctl disable reyos-nvidia-firstboot.timer >/dev/null 2>&1 || true
+}
+PK=$(/usr/share/reyos/bin/reyos-gpu-detect --packages) || { echo "GPU detection failed; will retry next boot"; exit 1; }
+if [ "$PK" != "nvidia-open-dkms nvidia-utils" ]; then
+    echo "No automatic NVIDIA driver for this machine (recommendation: '${PK:-none}')"
+    finish
+    exit 0
+fi
+if pacman -Q nvidia-open-dkms >/dev/null 2>&1 || pacman -Q nvidia-580xx-dkms >/dev/null 2>&1; then
+    echo "An NVIDIA driver is already installed"
+    finish
+    exit 0
+fi
+set -- nvidia-open-dkms nvidia-utils
+# Steam's 32-bit games need the 32-bit driver; the LTS backup kernel needs
+# its headers for DKMS (same choices as Control Center > Drivers).
+grep -q '^\[multilib\]' /etc/pacman.conf && set -- "$@" lib32-nvidia-utils
+ls /usr/lib/modules/*-lts/vmlinuz >/dev/null 2>&1 && set -- "$@" linux-lts-headers
+echo "Installing NVIDIA driver with a full update: $*"
+if /usr/share/reyos/bin/reyos-admin install-apps "$@"; then
+    echo "NVIDIA driver installed; it is used after the next restart"
+    finish
+    exit 0
+fi
+echo "NVIDIA driver install failed; will retry next boot (or use Control Center > Drivers)"
+exit 1

@@ -30,39 +30,62 @@ class InstallerTests(unittest.TestCase):
             self.assertIn("efi-register\n/tmp/target root\n--apply", result.stdout)
             self.assertIn("not verified", result.stdout)
 
-    def test_driver_wrapper_no_partial_upgrade_and_dispatch_compatible(self):
+    def _run(self, script, tmp, env_extra=None):
+        env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+        return subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=env)
+
+    def _fake(self, tmp, name, body):
+        f = Path(tmp) / name
+        f.write_text("#!/bin/sh\n" + body + "\n")
+        f.chmod(0o755)
+        return f
+
+    def test_driver_wrapper_never_runs_pacman_and_schedules_first_boot(self):
         script = source("files/usr/share/reyos/bin/reyos-hw-drivers")
         self.assertNotIn("python3 /usr/share/reyos/bin/reyos-gpu-detect", script)
-        # Only a full update with the driver, never "-Sy" then "-S <pkgs>".
-        self.assertNotIn("pacman -Sy ", script)
-        self.assertNotIn("pacman -S --needed", script)
-        self.assertIn("pacman -Syu --needed --noconfirm $PK", script)
-        for pacman_rc, expected in ((0, "NVIDIA driver installed"), (1, "after first boot")):
+        for rec, expected, enabled in (("nvidia-open-dkms nvidia-utils", "after the first boot", True),
+                                       ("", "No extra GPU drivers needed", False)):
             with tempfile.TemporaryDirectory() as tmp:
-                fake = Path(tmp) / "gpu"
-                fake.write_text('#!/bin/sh\necho "nvidia-open-dkms nvidia-utils"\n')
-                fake.chmod(0o755)
-                log = Path(tmp) / "pacman.log"
-                pacman = Path(tmp) / "pacman"
-                pacman.write_text(f'#!/bin/sh\necho "$@" > {log}\nexit {pacman_rc}\n')
-                pacman.chmod(0o755)
-                env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
-                result = subprocess.run(["sh", "-c", script.replace("/usr/share/reyos/bin/reyos-gpu-detect", str(fake))],
-                                        capture_output=True, text=True, check=True, env=env)
+                log = Path(tmp) / "log"
+                gpu = self._fake(tmp, "gpu", f'echo "{rec}"')
+                self._fake(tmp, "systemctl", f'echo "systemctl $@" >> {log}')
+                self._fake(tmp, "pacman", f'echo "pacman $@" >> {log}; exit 1')
+                result = self._run(script.replace("/usr/share/reyos/bin/reyos-gpu-detect", str(gpu)), tmp)
+                self.assertEqual(result.returncode, 0)
                 self.assertIn(expected, result.stdout)
-                self.assertEqual(log.read_text().split(), ["-Syu", "--needed", "--noconfirm", "nvidia-open-dkms", "nvidia-utils"])
-        # No recommendation: pacman is never called.
-        with tempfile.TemporaryDirectory() as tmp:
-            fake = Path(tmp) / "gpu"
-            fake.write_text("#!/bin/sh\necho\n")
-            fake.chmod(0o755)
-            pacman = Path(tmp) / "pacman"
-            pacman.write_text("#!/bin/sh\nexit 99\n")
-            pacman.chmod(0o755)
-            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
-            result = subprocess.run(["sh", "-c", script.replace("/usr/share/reyos/bin/reyos-gpu-detect", str(fake))],
-                                    capture_output=True, text=True, check=True, env=env)
-            self.assertIn("No extra GPU drivers needed", result.stdout)
+                calls = log.read_text() if log.exists() else ""
+                self.assertNotIn("pacman", calls)
+                self.assertEqual("systemctl enable reyos-nvidia-firstboot.timer" in calls, enabled)
+
+    def test_first_boot_installs_through_control_center_path(self):
+        script = (ROOT / "reyos-packages/reyos-control-center-gui/files/usr/share/reyos/bin/reyos-nvidia-firstboot").read_text()
+        cases = (
+            # recommendation, admin exit, expected admin args, done
+            ("nvidia-open-dkms nvidia-utils", 0, "install-apps nvidia-open-dkms nvidia-utils", True),
+            ("nvidia-open-dkms nvidia-utils", 1, "install-apps nvidia-open-dkms nvidia-utils", False),
+            ("", 0, None, True),
+        )
+        for rec, admin_rc, args, done in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "log"
+                marker = Path(tmp) / "state" / "nvidia-firstboot.done"
+                gpu = self._fake(tmp, "gpu", f'echo "{rec}"')
+                admin = self._fake(tmp, "admin", f'echo "$@" >> {log}; exit {admin_rc}')
+                self._fake(tmp, "pacman", "exit 1")
+                self._fake(tmp, "systemctl", f'echo "systemctl $@" >> {log}')
+                s = (script.replace("/usr/share/reyos/bin/reyos-gpu-detect", str(gpu))
+                     .replace("/usr/share/reyos/bin/reyos-admin", str(admin))
+                     .replace("/var/lib/reyos", str(marker.parent))
+                     .replace("/etc/pacman.conf", "/nonexistent"))
+                result = self._run(s, tmp)
+                calls = log.read_text() if log.exists() else ""
+                if args:
+                    self.assertIn(args, calls)
+                else:
+                    self.assertNotIn("install-apps", calls)
+                self.assertEqual(marker.exists(), done, result.stdout)
+                self.assertEqual(result.returncode == 0, done)
+                self.assertEqual("disable reyos-nvidia-firstboot.timer" in calls, done)
 
     def test_audit_before_partition(self):
         config = source("files/etc/calamares/settings.conf")
