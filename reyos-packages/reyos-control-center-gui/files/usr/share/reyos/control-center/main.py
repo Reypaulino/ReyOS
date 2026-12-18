@@ -38,6 +38,7 @@ import pc_games  # Qt-free: Windows games through Lutris (ReyOS Games' PC tab)
 from remote_play_backend import RemotePlayBackend  # Gaming page's Remote Play (Sunshine)
 import security_scan  # Qt-free: ReyOS Scan (ClamAV), reports and quarantine
 import flatpak_updates  # Qt-free: pending Flatpak updates, readable update errors
+import rust_engine  # Optional read-only Rust monitoring backend
 import app_updates  # Qt-free: ReyOS + Flatpak updates for the "Updates are ready" dialog
 import kernel_status  # Qt-free: restart needed after a kernel update
 import update_errors  # Qt-free: plain-words reason for a failed system update
@@ -472,61 +473,74 @@ class StatsWorker(QThread):
             parts = f.readline().split()
         return list(map(int, parts[1:8]))
 
+    def _sample_python(self):
+        t1 = self._cpu_times()
+        time.sleep(0.2)
+        if self._stop:
+            return None
+        t2 = self._cpu_times()
+        total1, total2 = sum(t1), sum(t2)
+        idle1, idle2 = t1[3], t2[3]
+        denom = (total2 - total1) or 1
+        cpu_pct = round((1 - (idle2 - idle1) / denom) * 100, 1)
+
+        # Read straight from procfs: the same numbers `free -m` prints
+        # (procps-ng 4: used = total - available), without starting three
+        # helper processes every two seconds.
+        mem_total = mem_used = swap_total = swap_used = 0
+        try:
+            mem = _meminfo()
+            mem_total = mem["MemTotal"] // 1024
+            mem_used = (mem["MemTotal"] - mem.get("MemAvailable", mem["MemFree"])) // 1024
+            swap_total = mem.get("SwapTotal", 0) // 1024
+            swap_used = (mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) // 1024
+        except (OSError, KeyError, ValueError):
+            pass
+        mem_pct = round((mem_used / mem_total) * 100) if mem_total else 0
+
+        gov_path = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+        governor = "N/A"
+        if Path(gov_path).exists():
+            governor = Path(gov_path).read_text().strip()
+
+        try:
+            swappiness = int(Path("/proc/sys/vm/swappiness").read_text().strip())
+        except Exception:
+            swappiness = 0
+
+        try:
+            swap_status = "ON" if len(Path("/proc/swaps").read_text().splitlines()) > 1 else "OFF"
+        except OSError:
+            swap_status = "OFF"
+
+        try:
+            uptime = _pretty_uptime(float(Path("/proc/uptime").read_text().split()[0]))
+        except (OSError, ValueError, IndexError):
+            uptime = "N/A"
+
+        return {
+            "cpu": cpu_pct,
+            "memUsed": mem_used, "memTotal": mem_total, "memPct": mem_pct,
+            "swapUsed": swap_used, "swapTotal": swap_total, "swapStatus": swap_status,
+            "governor": governor, "swappiness": swappiness, "uptime": uptime,
+        }
+
     def run(self):
         while not self._stop:
             self._wanted.wait()
             if self._stop:
                 break
-            t1 = self._cpu_times()
-            time.sleep(0.2)
+            sample = rust_engine.sample_stats()
             if self._stop:
                 break
-            t2 = self._cpu_times()
-            total1, total2 = sum(t1), sum(t2)
-            idle1, idle2 = t1[3], t2[3]
-            denom = (total2 - total1) or 1
-            cpu_pct = round((1 - (idle2 - idle1) / denom) * 100, 1)
-
-            # Read straight from procfs: the same numbers `free -m` prints
-            # (procps-ng 4: used = total - available), without starting three
-            # helper processes every two seconds.
-            mem_total = mem_used = swap_total = swap_used = 0
-            try:
-                mem = _meminfo()
-                mem_total = mem["MemTotal"] // 1024
-                mem_used = (mem["MemTotal"] - mem.get("MemAvailable", mem["MemFree"])) // 1024
-                swap_total = mem.get("SwapTotal", 0) // 1024
-                swap_used = (mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) // 1024
-            except (OSError, KeyError, ValueError):
-                pass
-            mem_pct = round((mem_used / mem_total) * 100) if mem_total else 0
-
-            gov_path = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
-            governor = "N/A"
-            if Path(gov_path).exists():
-                governor = Path(gov_path).read_text().strip()
-
-            try:
-                swappiness = int(Path("/proc/sys/vm/swappiness").read_text().strip())
-            except Exception:
-                swappiness = 0
-
-            try:
-                swap_status = "ON" if len(Path("/proc/swaps").read_text().splitlines()) > 1 else "OFF"
-            except OSError:
-                swap_status = "OFF"
-
-            try:
-                uptime = _pretty_uptime(float(Path("/proc/uptime").read_text().split()[0]))
-            except (OSError, ValueError, IndexError):
-                uptime = "N/A"
-
-            self.statsReady.emit({
-                "cpu": cpu_pct,
-                "memUsed": mem_used, "memTotal": mem_total, "memPct": mem_pct,
-                "swapUsed": swap_used, "swapTotal": swap_total, "swapStatus": swap_status,
-                "governor": governor, "swappiness": swappiness, "uptime": uptime,
-            })
+            if sample is None:
+                try:
+                    sample = self._sample_python()
+                except (OSError, ValueError, IndexError):
+                    # Transient procfs/sysfs errors must not kill the sampler.
+                    sample = None
+            if sample is not None and not self._stop and self._wanted.is_set():
+                self.statsReady.emit(sample)
 
             for _ in range(9):
                 if self._stop or not self._wanted.is_set():
