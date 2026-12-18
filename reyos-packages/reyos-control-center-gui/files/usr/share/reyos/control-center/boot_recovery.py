@@ -148,6 +148,32 @@ def repair_preview_allowed():
     return repair_preflight()
 
 
+PREPARE_RECOVERY = "/usr/share/reyos/bin/reyos-prepare-recovery"
+
+
+def internal_recovery_status():
+    present = os.access(PREPARE_RECOVERY, os.X_OK) and not _live() and _is_reyos()
+    text = _read("/boot/limine.conf")
+    pattern = (r"^/ReyOS Recovery\n[ \t]+protocol: linux\n"
+               r"[ \t]+(?:path|kernel_path): boot\(\):/(reyos-recovery-[0-9a-f]{16})/vmlinuz\n"
+               r"[ \t]+module_path: boot\(\):/\1/initramfs.img\n"
+               r"[ \t]+cmdline: reyos.recovery=1( reyos.recovery_writes=1)?$")
+    matches = list(re.finditer(pattern, text, re.M))
+    ready = False
+    if present and len(matches) == 1:
+        try:
+            directory = Path("/boot") / matches[0].group(1)
+            ready = all((directory / f).is_file() and (directory / f).stat().st_size > 0
+                        for f in ("vmlinuz", "initramfs.img"))
+        except OSError:
+            pass
+    return {"available": present, "ready": ready,
+            "writes": bool(ready and matches[0].group(2)),
+            "message": ("Recovery entry and files detected; bootability still needs testing." if ready
+                        else "Install the optional ReyOS Recovery package and prepare its RAM image."
+                        if not present else "Prepare or rebuild internal recovery. No partition is modified.")}
+
+
 def diagnostics():
     live = _live()
     uefi = Path("/sys/firmware/efi").is_dir()
@@ -185,7 +211,8 @@ def diagnostics():
             "mounts": "\n".join(efis) or "No separate boot mount detected",
             "fstab": fstab, "entries": entries, "devices": rows, "notes": notes,
             "repairEligible": eligible, "repairReason": why,
-            "partitionManager": bool(shutil.which("partitionmanager", path=ENV["PATH"]))}
+            "partitionManager": bool(shutil.which("partitionmanager", path=ENV["PATH"])),
+            "internalRecovery": internal_recovery_status()}
 
 
 def open_partition_manager():
