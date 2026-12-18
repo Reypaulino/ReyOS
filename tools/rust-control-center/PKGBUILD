@@ -1,0 +1,26 @@
+# Maintainer: Rey Paulino
+pkgname=reyos-control-center-engine
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Optional read-only Rust backend for ReyOS Control Center"
+arch=('x86_64')
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+makedepends=('rust')
+source=()
+sha256sums=()
+
+build() {
+    cd "$startdir"
+    CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked --offline
+}
+
+check() {
+    cd "$startdir"
+    CARGO_TARGET_DIR="$srcdir/target" cargo test --release --locked --offline
+}
+
+package() {
+    install -Dm755 "$srcdir/target/release/reyos-control-center-engine" \
+        "$pkgdir/usr/bin/reyos-control-center-engine"
+}

@@ -85,6 +85,7 @@ Kirigami.ApplicationWindow {
                 { text: "Drivers", icon: "video-display", page: "DriversPage.qml" },
                 { text: "Firewall", icon: "security-medium", page: "FirewallPage.qml" },
                 { text: "Disk", icon: "drive-harddisk", page: "DiskPage.qml" },
+                { text: "Boot & Recovery", icon: "system-reboot", page: "RecoveryPage.qml", keywords: "partition EFI UEFI Limine GRUB Ubuntu disk busy filesystem repair" },
                 { text: "Date · Time", icon: "chronometer", page: "DateTimePage.qml" },
                 { text: "Services", icon: "system-run", page: "ServicesPage.qml" },
                 { text: "Startup Apps", icon: "system-run-symbolic", page: "StartupPage.qml" },

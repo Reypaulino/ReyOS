@@ -39,6 +39,9 @@ from remote_play_backend import RemotePlayBackend  # Gaming page's Remote Play (
 import security_scan  # Qt-free: ReyOS Scan (ClamAV), reports and quarantine
 import flatpak_updates  # Qt-free: pending Flatpak updates, readable update errors
 import package_engine  # Optional Rust read-only package backend
+import rust_engine  # Optional read-only Rust monitoring backend
+import boot_recovery  # Read-only boot/partition diagnostics and guarded menu refresh
+import gpu_diagnostics  # Distinguish missing, unloaded and mismatched NVIDIA packages
 import app_updates  # Qt-free: ReyOS + Flatpak updates for the "Updates are ready" dialog
 import kernel_status  # Qt-free: restart needed after a kernel update
 import update_errors  # Qt-free: plain-words reason for a failed system update
@@ -473,61 +476,74 @@ class StatsWorker(QThread):
             parts = f.readline().split()
         return list(map(int, parts[1:8]))
 
+    def _sample_python(self):
+        t1 = self._cpu_times()
+        time.sleep(0.2)
+        if self._stop:
+            return None
+        t2 = self._cpu_times()
+        total1, total2 = sum(t1), sum(t2)
+        idle1, idle2 = t1[3], t2[3]
+        denom = (total2 - total1) or 1
+        cpu_pct = round((1 - (idle2 - idle1) / denom) * 100, 1)
+
+        # Read straight from procfs: the same numbers `free -m` prints
+        # (procps-ng 4: used = total - available), without starting three
+        # helper processes every two seconds.
+        mem_total = mem_used = swap_total = swap_used = 0
+        try:
+            mem = _meminfo()
+            mem_total = mem["MemTotal"] // 1024
+            mem_used = (mem["MemTotal"] - mem.get("MemAvailable", mem["MemFree"])) // 1024
+            swap_total = mem.get("SwapTotal", 0) // 1024
+            swap_used = (mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) // 1024
+        except (OSError, KeyError, ValueError):
+            pass
+        mem_pct = round((mem_used / mem_total) * 100) if mem_total else 0
+
+        gov_path = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+        governor = "N/A"
+        if Path(gov_path).exists():
+            governor = Path(gov_path).read_text().strip()
+
+        try:
+            swappiness = int(Path("/proc/sys/vm/swappiness").read_text().strip())
+        except Exception:
+            swappiness = 0
+
+        try:
+            swap_status = "ON" if len(Path("/proc/swaps").read_text().splitlines()) > 1 else "OFF"
+        except OSError:
+            swap_status = "OFF"
+
+        try:
+            uptime = _pretty_uptime(float(Path("/proc/uptime").read_text().split()[0]))
+        except (OSError, ValueError, IndexError):
+            uptime = "N/A"
+
+        return {
+            "cpu": cpu_pct,
+            "memUsed": mem_used, "memTotal": mem_total, "memPct": mem_pct,
+            "swapUsed": swap_used, "swapTotal": swap_total, "swapStatus": swap_status,
+            "governor": governor, "swappiness": swappiness, "uptime": uptime,
+        }
+
     def run(self):
         while not self._stop:
             self._wanted.wait()
             if self._stop:
                 break
-            t1 = self._cpu_times()
-            time.sleep(0.2)
+            sample = rust_engine.sample_stats()
             if self._stop:
                 break
-            t2 = self._cpu_times()
-            total1, total2 = sum(t1), sum(t2)
-            idle1, idle2 = t1[3], t2[3]
-            denom = (total2 - total1) or 1
-            cpu_pct = round((1 - (idle2 - idle1) / denom) * 100, 1)
-
-            # Read straight from procfs: the same numbers `free -m` prints
-            # (procps-ng 4: used = total - available), without starting three
-            # helper processes every two seconds.
-            mem_total = mem_used = swap_total = swap_used = 0
-            try:
-                mem = _meminfo()
-                mem_total = mem["MemTotal"] // 1024
-                mem_used = (mem["MemTotal"] - mem.get("MemAvailable", mem["MemFree"])) // 1024
-                swap_total = mem.get("SwapTotal", 0) // 1024
-                swap_used = (mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) // 1024
-            except (OSError, KeyError, ValueError):
-                pass
-            mem_pct = round((mem_used / mem_total) * 100) if mem_total else 0
-
-            gov_path = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
-            governor = "N/A"
-            if Path(gov_path).exists():
-                governor = Path(gov_path).read_text().strip()
-
-            try:
-                swappiness = int(Path("/proc/sys/vm/swappiness").read_text().strip())
-            except Exception:
-                swappiness = 0
-
-            try:
-                swap_status = "ON" if len(Path("/proc/swaps").read_text().splitlines()) > 1 else "OFF"
-            except OSError:
-                swap_status = "OFF"
-
-            try:
-                uptime = _pretty_uptime(float(Path("/proc/uptime").read_text().split()[0]))
-            except (OSError, ValueError, IndexError):
-                uptime = "N/A"
-
-            self.statsReady.emit({
-                "cpu": cpu_pct,
-                "memUsed": mem_used, "memTotal": mem_total, "memPct": mem_pct,
-                "swapUsed": swap_used, "swapTotal": swap_total, "swapStatus": swap_status,
-                "governor": governor, "swappiness": swappiness, "uptime": uptime,
-            })
+            if sample is None:
+                try:
+                    sample = self._sample_python()
+                except (OSError, ValueError, IndexError):
+                    # Transient procfs/sysfs errors must not kill the sampler.
+                    sample = None
+            if sample is not None and not self._stop and self._wanted.is_set():
+                self.statsReady.emit(sample)
 
             for _ in range(9):
                 if self._stop or not self._wanted.is_set():
@@ -922,6 +938,7 @@ class Backend(QObject):
     pathBrowsed = Signal(str, str)
     networkInfoReady = Signal("QVariantMap")
     diskInfoReady = Signal("QVariantMap")
+    recoveryInfoReady = Signal("QVariantMap")
     aboutInfoReady = Signal("QVariantMap")
     driverStatusReady = Signal("QVariantMap")
     screenSleepReady = Signal("QVariantMap")
@@ -1060,6 +1077,10 @@ class Backend(QObject):
 
     @Slot(str)
     def runPkgAction(self, action):
+        repair = getattr(self, "_boot_repair_worker", None)
+        if repair is not None and repair.isRunning():
+            self.pkgFinished.emit(False, "Wait until the boot menu refresh finishes.")
+            return
         # The Updates page forgets its own busy state when it is reopened, so
         # refuse here rather than start a second pacman next to the first.
         if self.pkgActionRunning():
@@ -2087,6 +2108,9 @@ class Backend(QObject):
 
     @staticmethod
     def _compute_network_info():
+        native = rust_engine.network_info()
+        if native is not None:
+            return native
         addresses = []
         try:
             out = subprocess.check_output(["ip", "-4", "addr"], text=True)
@@ -2136,6 +2160,9 @@ class Backend(QObject):
 
     @staticmethod
     def _compute_about_info():
+        native = rust_engine.about_info()
+        if native is not None:
+            return native
         os_name = "Unknown"
         try:
             for line in Path("/etc/os-release").read_text().splitlines():
@@ -2240,21 +2267,7 @@ class Backend(QObject):
         if current:
             gpus.append(current)
 
-        # Offer NVIDIA's driver only to a card that can run it and that is
-        # still on nouveau (or nothing). Maxwell/Pascal/Volta get the 580
-        # legacy driver from ReyOS's repository (nouveau can't clock them
-        # up); Kepler and older get no button at all.
-        nv = [g for g in gpus if g["vendor"] == "nvidia" and g["driver"] in ("nouveau", "")]
-        needs_nvidia = any(g["nvidiaOpenSupported"] or g["nvidiaLegacySupported"] for g in nv)
-        # Installed but not loaded yet: says "restart", not "not installed".
-        installed = nv and any(subprocess.run(["pacman", "-Q", p], capture_output=True).returncode == 0
-                               for p in ("nvidia-580xx-dkms", "nvidia-open-dkms", "nvidia-dkms"))
-        if installed:
-            needs_nvidia = False
-        legacy = needs_nvidia and not any(g["nvidiaOpenSupported"] for g in nv)
-        hybrid = any(g["vendor"] in ("intel", "amd") for g in gpus)
-        return {"gpus": gpus, "needsNvidiaDriver": needs_nvidia, "nvidiaLegacy": legacy, "hybrid": hybrid,
-                "nvidiaRestartNeeded": bool(installed)}
+        return gpu_diagnostics.classify(gpus)
 
     @Slot()
     def refreshDriverStatus(self):
@@ -2272,7 +2285,7 @@ class Backend(QObject):
             # ReyOS runs the standard `linux` kernel this ships against.
             status = self._compute_driver_status()
             if not status["needsNvidiaDriver"]:
-                return False, "This NVIDIA card is not supported by NVIDIA's driver. Keep the open-source nouveau driver."
+                return False, status["nvidiaDriverDetail"] or "No supported missing NVIDIA driver detected."
             # With any waiting system updates, in one transaction: the DKMS
             # module must build against the kernel that will actually boot.
             if status["nvidiaLegacy"]:
@@ -2384,6 +2397,86 @@ class Backend(QObject):
         self._disk_worker = InfoWorker(self._compute_disk_info)
         self._disk_worker.ready.connect(self.diskInfoReady.emit)
         self._disk_worker.start()
+
+    @Slot()
+    def refreshRecoveryInfo(self):
+        worker = getattr(self, "_recovery_worker", None)
+        if worker is not None and worker.isRunning():
+            return
+        self._recovery_worker = InfoWorker(boot_recovery.diagnostics)
+        self._recovery_worker.ready.connect(self.recoveryInfoReady.emit)
+        self._recovery_worker.start()
+
+    @Slot()
+    def openRecoveryPartitionManager(self):
+        self._run_action(lambda emit: boot_recovery.open_partition_manager())
+
+    @Slot()
+    def prepareInternalRecovery(self):
+        worker = getattr(self, "_action_worker", None)
+        if self.pkgActionRunning() or (worker is not None and worker.isRunning()):
+            self.actionFinished.emit(False, "Wait until the previous operation finishes.")
+            return
+        if not boot_recovery.internal_recovery_status()["available"]:
+            self.actionFinished.emit(False, "Install the optional ReyOS Recovery package on installed ReyOS first.")
+            return
+        def task(emit):
+            try:
+                result = subprocess.run(["/usr/bin/pkexec", boot_recovery.PREPARE_RECOVERY],
+                                        capture_output=True, text=True)
+            except OSError as exc:
+                return False, str(exc)
+            if result.returncode in PKEXEC_DISMISSED:
+                return False, "Authentication cancelled or not authorized."
+            return (result.returncode == 0, (result.stdout if result.returncode == 0 else result.stderr).strip()
+                    or "Recovery preparation finished; scan again to verify its status.")
+        self._run_action(task)
+        self._boot_repair_worker = self._action_worker
+
+    @Slot()
+    def restartIntoInternalRecovery(self):
+        worker = getattr(self, "_action_worker", None)
+        if self.pkgActionRunning() or (worker is not None and worker.isRunning()):
+            self.actionFinished.emit(False, "Wait until the previous operation finishes.")
+            return
+        status = boot_recovery.internal_recovery_status()
+        if not (status["ready"] or status.get("unverified")):
+            self.actionFinished.emit(False, "The recovery entry or its image is unavailable; prepare recovery first.")
+            return
+        # Never change the default or firmware BootNext. User chooses the
+        # clearly identified entry from the existing Limine menu.
+        self.restartNow()
+
+    @Slot()
+    def refreshLimineMenu(self):
+        worker = getattr(self, "_action_worker", None)
+        if worker is not None and worker.isRunning():
+            self.actionFinished.emit(False, "Wait until the previous action finishes.")
+            return
+        if self.pkgActionRunning():
+            self.actionFinished.emit(False, "Wait until the package operation finishes.")
+            return
+        def task(emit):
+            ok, reason = boot_recovery.repair_preview_allowed()
+            if not ok:
+                return False, reason
+            try:
+                # This is the installed root-owned helper, never a checkout
+                # path. It repeats the checks after authentication.
+                result = subprocess.run(
+                    ["/usr/bin/pkexec", boot_recovery.REPAIR_TOOL],
+                    capture_output=True, text=True,
+                )
+            except OSError as exc:
+                return False, str(exc)
+            if result.returncode in PKEXEC_DISMISSED:
+                return False, "Authentication cancelled or not authorized."
+            if result.returncode != 0:
+                return False, result.stderr.strip() or "Boot menu refresh refused or failed."
+            return True, (result.stdout.strip() or
+                          "Existing Limine menu checked; no change needed. This does not certify bootability.")
+        self._run_action(task)
+        self._boot_repair_worker = self._action_worker
 
     @Slot(str, str)
     def fixFolderPermissions(self, path, mode):
