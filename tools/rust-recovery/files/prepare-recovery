@@ -111,6 +111,31 @@ def prune_old(boot, keep):
             shutil.rmtree(d)
 
 
+LIMINE_LOCK = "/run/reyos-limine.lock"
+
+
+class Degraded(RuntimeError):
+    """Recovery was published, but the ESP is left below the update reserve."""
+
+
+class limine_lock:
+    """Exclusive lock shared with reyos-limine-entries (waits up to 2 min)."""
+    def __enter__(self):
+        import time
+        self.f = open(LIMINE_LOCK, "a")
+        for _ in range(240):
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                time.sleep(0.5)
+        self.f.close()
+        raise RuntimeError("The boot menu is being updated; try again in a minute.")
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+
 def run(args):
     subprocess.run(args, check=True, env=ENV)
 
@@ -172,38 +197,51 @@ def prepare():
         if free < needed + 16*MIB or free - needed + reclaimable < update_reserve():
             raise RuntimeError("Not enough free EFI space to add recovery and still leave room for kernel "
                                "updates. Nothing was changed; use an external recovery USB.")
-        allowed, why = boot_recovery.repair_preflight()
-        if not allowed or conf.read_bytes() != original:
-            raise RuntimeError(f"Boot state changed; no menu edit: {why}")
-        target = BOOT/generation
-        target.mkdir()
-        temporary = BOOT/f".{generation}.conf"
-        backup = BOOT/f"limine.conf.{generation}.bak"
-        published = False
-        try:
-            copy_synced(kernel_file,target/"vmlinuz")
-            copy_synced(image,target/"initramfs.img")
-            directory_sync(target)
-            write_synced(backup,original)
-            write_synced(temporary,new_content)
-            directory_sync(BOOT)
-            if conf.read_bytes() != original or Path("/var/lib/pacman/db.lck").exists():
-                raise RuntimeError("Boot configuration or package operation changed; stopped.")
-            # Atomic publication: the old entry stays active until all files exist.
-            os.replace(temporary,conf)
-            published = True
-            directory_sync(BOOT)
-            # Only one recovery generation is ever kept on the ESP. The new
-            # entry is already live, so a failure here is only reported.
+        # Same lock as reyos-limine-entries: no menu regeneration can read the
+        # old config and publish it over ours (restoring references to images
+        # removed below) while we check, publish and clean up.
+        with limine_lock():
+            allowed, why = boot_recovery.repair_preflight()
+            if not allowed or conf.read_bytes() != original:
+                raise RuntimeError(f"Boot state changed; no menu edit: {why}")
+            target = BOOT/generation
+            target.mkdir()
+            temporary = BOOT/f".{generation}.conf"
+            backup = BOOT/f"limine.conf.{generation}.bak"
+            published = False
             try:
-                prune_old(BOOT, generation)
+                copy_synced(kernel_file,target/"vmlinuz")
+                copy_synced(image,target/"initramfs.img")
+                directory_sync(target)
+                write_synced(backup,original)
+                write_synced(temporary,new_content)
                 directory_sync(BOOT)
-            except OSError as exc:
-                print(f"Couldn't remove older recovery images: {exc}", file=sys.stderr)
-        finally:
-            if not published:
-                temporary.unlink(missing_ok=True)
-                shutil.rmtree(target,ignore_errors=True)
+                if conf.read_bytes() != original or Path("/var/lib/pacman/db.lck").exists():
+                    raise RuntimeError("Boot configuration or package operation changed; stopped.")
+                # Atomic publication: the old entry stays active until all files exist.
+                os.replace(temporary,conf)
+                published = True
+                directory_sync(BOOT)
+                # Only one recovery generation is ever kept on the ESP. The new
+                # entry is already live, so a failure here is only reported.
+                try:
+                    prune_old(BOOT, generation)
+                    directory_sync(BOOT)
+                    pruned = None
+                except OSError as exc:
+                    pruned = exc
+            finally:
+                if not published:
+                    temporary.unlink(missing_ok=True)
+                    shutil.rmtree(target,ignore_errors=True)
+        # The space check counted on that cleanup: verify it really happened.
+        reserve = update_reserve()
+        free = shutil.disk_usage(BOOT).free
+        if pruned is not None or free < reserve:
+            raise Degraded(f"Recovery is ready, but the EFI partition now has only {free // MIB} MiB free and "
+                           f"kernel updates need {reserve // MIB} MiB"
+                           + (f" (couldn't remove older recovery images: {pruned})" if pruned else "")
+                           + ". Prepare recovery again, or remove the recovery entry before the next kernel update.")
         print("Prepared internal ReyOS Recovery. Restart, select ReyOS Recovery in Limine.")
         print("This recovery image cannot write to disks: check and resize preview only.")
         print(f"Prior configuration backup: {backup.name}. Older recovery images were removed.")
@@ -222,6 +260,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except Degraded as exc:
+        print(str(exc),file=sys.stderr)
+        sys.exit(2)
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
         print(f"Recovery preparation stopped: {exc}",file=sys.stderr)
         sys.exit(1)

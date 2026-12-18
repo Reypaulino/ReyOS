@@ -186,5 +186,18 @@ def main(argv):
     return 0
 
 
+def locked_main(argv):
+    """Serialize with every other limine.conf writer (reyos-prepare-recovery):
+    one read-modify-write at a time."""
+    import fcntl
+    try:
+        lock = open("/run/reyos-limine.lock", "a")
+    except OSError:
+        return main(argv)       # no writable /run (unusual chroot): as before
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return main(argv)
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(locked_main(sys.argv[1:]))

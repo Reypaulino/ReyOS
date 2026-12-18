@@ -114,6 +114,22 @@ class RecoveryConfiguration(unittest.TestCase):
                 prepare.prune_old(boot, gen)
                 self.assertEqual([p.name for p in boot.iterdir() if p.is_dir()], [gen])
 
+    def test_shares_lock_with_limine_generator(self):
+        generator = (ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries").read_text()
+        self.assertIn(f'open("{prepare.LIMINE_LOCK}"', generator)
+        self.assertIn("sys.exit(locked_main(", generator)
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp)/"lock")
+            with patch.object(prepare,"LIMINE_LOCK",path), open(path,"a") as other:
+                fcntl.flock(other, fcntl.LOCK_EX)
+                with patch("time.sleep"), self.assertRaisesRegex(RuntimeError,"being updated"):
+                    with prepare.limine_lock():
+                        pass
+                fcntl.flock(other, fcntl.LOCK_UN)
+                with prepare.limine_lock():
+                    pass
+
     def test_runtime_hook_forgets_last_entry_before_menu(self):
         hook = (ROOT/"tools/rust-recovery/files/runtime-hook").read_text()
         self.assertLess(hook.index("forget_last_entry >"), hook.index("reyos-recovery-console <"))
