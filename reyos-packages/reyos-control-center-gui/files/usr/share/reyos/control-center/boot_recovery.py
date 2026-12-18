@@ -96,7 +96,7 @@ def _block_id(path):
 # entry checked here is the one the generator copies its command line from.
 REYOS_TOP = re.compile(r"^/\+?ReyOS(\s*$| \(| snapshot \()")
 SNAPSHOT_TITLE = re.compile(r"^/ReyOS snapshot \(")
-SNAPSHOT_SUBVOL = re.compile(r"(?:^|\s)rootflags=(?:\S*,)?subvol=/?timeshift-btrfs/snapshots/[\w.-]+/@(?:[,\s]|$)")
+SNAPSHOT_SUBVOL = re.compile(r"/?timeshift-btrfs/snapshots/[\w.-]+/@")
 ROOT_LINKS = (("UUID=", "/dev/disk/by-uuid/"), ("PARTUUID=", "/dev/disk/by-partuuid/"),
               ("LABEL=", "/dev/disk/by-label/"))
 
@@ -134,10 +134,23 @@ def _root_device_matches(cmdline, root_id):
     return _block_id(path) == root_id
 
 
+def _subvol_selectors(cmdline):
+    """Every btrfs subvolume selector in cmdline's rootflags= options;
+    None when there is a subvolid= (which can't be checked by name)."""
+    flags = ",".join(a[len("rootflags="):] for a in cmdline.split() if a.startswith("rootflags="))
+    options = [o for o in flags.split(",") if o]
+    if any(o.startswith("subvolid=") for o in options):
+        return None
+    return [o[len("subvol="):] for o in options if o.startswith("subvol=")]
+
+
 def _root_matches(cmdline, root_source, root_id):
     """Whether cmdline's root= (and btrfs subvol=) is the running root."""
     if not _root_device_matches(cmdline, root_id):
         return False
+    subvols = _subvol_selectors(cmdline)
+    if subvols is None or len(subvols) > 1:
+        return False                    # conflicting or unnamed selectors
     args = cmdline.split()
     mounted = root_source.split("[", 1)[1].rstrip("]") if "[" in root_source else ""
     flags = ",".join(a[len("rootflags="):] for a in args if a.startswith("rootflags="))
@@ -193,8 +206,9 @@ def _section_is_ours(conf, root_source, root_id):
         # snapshot (...)" booting a Timeshift snapshot subvolume) may differ
         # from the running subvolume; anything else must match exactly.
         if SNAPSHOT_TITLE.match(title):
-            ok = (_root_device_matches(cmdlines[0], root_id)
-                  and bool(SNAPSHOT_SUBVOL.search(cmdlines[0])))
+            subvols = _subvol_selectors(cmdlines[0])
+            ok = (_root_device_matches(cmdlines[0], root_id) and subvols is not None
+                  and len(subvols) == 1 and bool(SNAPSHOT_SUBVOL.fullmatch(subvols[0])))
         else:
             ok = _root_matches(cmdlines[0], root_source, root_id)
         if not ok:
@@ -279,6 +293,35 @@ def _boot_unreadable(path="/boot/limine.conf"):
         return False
 
 
+RECOVERY_TITLE = "/ReyOS Recovery"
+RECOVERY_ENTRY = re.compile(
+    r"/ReyOS Recovery\r?\n[ \t]+protocol: linux\r?\n"
+    r"[ \t]+(?:path|kernel_path): boot\(\):/(reyos-recovery-[0-9a-f]{16})/vmlinuz\r?\n"
+    r"[ \t]+module_path: boot\(\):/\1/initramfs.img\r?\n"
+    r"[ \t]+cmdline: reyos.recovery=1( reyos.recovery_writes=1)?(?:\r?\n)?")
+
+
+def recovery_entry(text):
+    """The one managed recovery entry, validated whole (up to the next menu
+    line): (generation, start, end, writes) with line indices, or None when
+    there is none. ValueError for duplicates or anything not exactly the
+    entry reyos-prepare-recovery writes. Shared by preparation and status."""
+    lines = text.splitlines(keepends=True)
+    found = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == RECOVERY_TITLE]
+    if not found:
+        return None
+    if len(found) > 1:
+        raise ValueError("Multiple recovery entries; refusing")
+    i = found[0]
+    j = next((k for k in range(i + 1, len(lines)) if lines[k].startswith("/")), len(lines))
+    while j > i + 1 and not lines[j - 1].strip():
+        j -= 1
+    match = RECOVERY_ENTRY.fullmatch("".join(lines[i:j]))
+    if j != i + 5 or not match:
+        raise ValueError("Existing recovery entry not managed by this tool")
+    return match.group(1), i, j, bool(match.group(2))
+
+
 def internal_recovery_status():
     present = os.access(PREPARE_RECOVERY, os.X_OK) and not _live() and _is_reyos()
     if present and _boot_unreadable():
@@ -286,22 +329,20 @@ def internal_recovery_status():
                 "message": ("The EFI partition is readable only by administrators, so this scan "
                             "can't confirm recovery. If you prepared it, restart and choose "
                             "\"ReyOS Recovery\" in the boot menu; preparing again verifies it.")}
-    text = _read("/boot/limine.conf")
-    pattern = (r"^/ReyOS Recovery\n[ \t]+protocol: linux\n"
-               r"[ \t]+(?:path|kernel_path): boot\(\):/(reyos-recovery-[0-9a-f]{16})/vmlinuz\n"
-               r"[ \t]+module_path: boot\(\):/\1/initramfs.img\n"
-               r"[ \t]+cmdline: reyos.recovery=1( reyos.recovery_writes=1)?$")
-    matches = list(re.finditer(pattern, text, re.M))
+    try:
+        entry = recovery_entry(_read("/boot/limine.conf"))
+    except ValueError:
+        entry = None
     ready = False
-    if present and len(matches) == 1:
+    if present and entry:
         try:
-            directory = Path("/boot") / matches[0].group(1)
+            directory = Path("/boot") / entry[0]
             ready = all((directory / f).is_file() and (directory / f).stat().st_size > 0
                         for f in ("vmlinuz", "initramfs.img"))
         except OSError:
             pass
     return {"available": present, "ready": ready, "unverified": False,
-            "writes": bool(ready and matches[0].group(2)),
+            "writes": bool(ready and entry[3]),
             "message": ("Recovery entry and files detected; bootability still needs testing." if ready
                         else "Install the optional ReyOS Recovery package and prepare its RAM image."
                         if not present else "Prepare or rebuild internal recovery. No partition is modified.")}

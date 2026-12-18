@@ -118,6 +118,31 @@ class RecoveryTests(unittest.TestCase):
             self.assertTrue(mine(good + "/ReyOS snapshot (Dec 1 10:00)\n\tcmdline: root=UUID=abc rw "
                                  "rootflags=subvol=/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@ quiet\n"))
 
+    def test_conflicting_subvolume_selectors_refuse(self):
+        ids = {"/dev/disk/by-uuid/abc": 7}
+        good = "/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+        snap = "/ReyOS snapshot (x)\n\tcmdline: root=UUID=abc rootflags=subvol=/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@,subvol=@other\n"
+        with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
+            mine = lambda conf: recovery._section_is_ours(conf, "/dev/sda2[/@]", 7)
+            self.assertFalse(mine(good + snap))
+            self.assertFalse(mine("/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@ rootflags=subvol=@other\n"))
+            self.assertFalse(mine("/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@,subvolid=5\n"))
+
+    def test_readiness_uses_whole_entry(self):
+        entry = ("/ReyOS Recovery\n\tprotocol: linux\n\tpath: boot():/reyos-recovery-0123456789abcdef/vmlinuz\n"
+                 "\tmodule_path: boot():/reyos-recovery-0123456789abcdef/initramfs.img\n\tcmdline: reyos.recovery=1\n")
+        self.assertEqual(recovery.recovery_entry(entry)[0], "reyos-recovery-0123456789abcdef")
+        extra = entry + "\tmodule_path: boot():/missing.img\n"
+        with self.assertRaises(ValueError):
+            recovery.recovery_entry(extra)
+        with patch.object(recovery.os, "access", return_value=True), \
+             patch.object(recovery, "_live", return_value=False), \
+             patch.object(recovery, "_is_reyos", return_value=True), \
+             patch.object(recovery, "_boot_unreadable", return_value=False), \
+             patch.object(recovery, "_read", return_value=extra), \
+             patch.object(recovery.Path, "is_file", return_value=True):
+            self.assertFalse(recovery.internal_recovery_status()["ready"])
+
     def test_admin_only_boot_is_unverified_not_missing(self):
         with patch.object(recovery.os, "access", return_value=True), \
              patch.object(recovery, "_live", return_value=False), \
