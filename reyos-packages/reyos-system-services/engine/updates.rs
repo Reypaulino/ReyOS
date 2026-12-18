@@ -106,8 +106,13 @@ mod tests {
 
     #[test]
     fn three_day_boundary_and_stale_stamps() {
-        let stamp = std::env::temp_dir().join(format!("reyos-stamp-{}", std::process::id()));
-        fs::write(&stamp, b"").unwrap();
+        let dir = private_dir("stamp");
+        let stamp = dir.join("stamp");
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stamp)
+            .unwrap();
         let modified = fs::metadata(&stamp).unwrap().modified().unwrap();
         let day = std::time::Duration::from_secs(86_400);
         let at = |d: std::time::Duration| age_days(&stamp, modified + d);
@@ -115,21 +120,42 @@ mod tests {
         assert!(due(at(day * 3)));
         assert!(due(at(day * 400)));
         assert!(due(None));
-        fs::remove_file(&stamp).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn script(name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("reyos-upd-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+    /// A fresh 0700 directory; creation fails rather than reuse an existing
+    /// (possibly someone else's) path.
+    fn private_dir(tag: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("reyos-{tag}-{}-{nanos}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    }
+
+    fn script(dir: &Path, name: &str, body: &str) -> String {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
         let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&path)
+            .unwrap();
+        file.write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
+            .unwrap();
+        drop(file);
         path.to_string_lossy().into_owned()
     }
 
     #[test]
     fn command_results_map_to_counts_or_unknown() {
+        let dir = private_dir("upd");
+        let script = |name: &str, body: &str| script(&dir, name, body);
         let lines = script("lines", "printf 'a 1 -> 2\\n\\nb 1 -> 2\\n'");
         assert_eq!(count_packages(&lines, &[], true), Some(2));
         let empty_one = script("empty1", "exit 1");
@@ -144,6 +170,7 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
         let binary = script("binary", "printf '\\377\\n'");
         assert_eq!(count_packages(&binary, &[], false), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
