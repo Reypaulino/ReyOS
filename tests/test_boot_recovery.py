@@ -89,6 +89,22 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(mine(head + snap + ours))
             self.assertFalse(mine(head + "/ReyOS\n\tprotocol: linux\n" + lts))
             self.assertFalse(mine(head + after))
+            windows_child = "/+ReyOS\n//linux\n\tprotocol: linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n" \
+                            "//Windows\n\tprotocol: efi\n\tpath: boot():/EFI/Microsoft/Boot/bootmgfw.efi\n"
+            self.assertFalse(mine(head + windows_child))
+            self.assertFalse(mine(head + "/+ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+                                  "//other\n\tcmdline: root=UUID=other\n"))
+
+    def test_admin_only_boot_is_unverified_not_missing(self):
+        with patch.object(recovery.os, "access", return_value=True), \
+             patch.object(recovery, "_live", return_value=False), \
+             patch.object(recovery, "_is_reyos", return_value=True), \
+             patch.object(recovery, "_boot_unreadable", return_value=True):
+            info = recovery.internal_recovery_status()
+        self.assertTrue(info["available"])
+        self.assertFalse(info["ready"])
+        self.assertTrue(info["unverified"])
+        self.assertIn("administrators", info["message"])
 
     def test_partition_manager_uses_argv_not_shell(self):
         with patch.object(recovery.shutil, "which", return_value="/usr/bin/partitionmanager"), \

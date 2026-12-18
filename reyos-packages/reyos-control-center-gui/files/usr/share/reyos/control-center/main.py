@@ -2422,7 +2422,8 @@ class Backend(QObject):
         if self.pkgActionRunning() or (worker is not None and worker.isRunning()):
             self.actionFinished.emit(False, "Wait until the previous operation finishes.")
             return
-        if not boot_recovery.internal_recovery_status()["ready"]:
+        status = boot_recovery.internal_recovery_status()
+        if not (status["ready"] or status.get("unverified")):
             self.actionFinished.emit(False, "The recovery entry or its image is unavailable; prepare recovery first.")
             return
         # Never change the default or firmware BootNext. User chooses the

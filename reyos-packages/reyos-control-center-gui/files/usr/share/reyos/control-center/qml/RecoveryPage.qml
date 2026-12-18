@@ -99,7 +99,10 @@ Kirigami.ScrollablePage {
                 Controls.Button {
                     text: "Restart into Recovery"
                     icon.name: "system-reboot"
-                    enabled: !page.loading && !!(page.report.internalRecovery || {}).ready
+                    // Also when /boot is admin-only and recovery can't be confirmed:
+                    // restarting only shows the boot menu; nothing is changed.
+                    enabled: !page.loading && (!!(page.report.internalRecovery || {}).ready
+                                               || !!(page.report.internalRecovery || {}).unverified)
                     onClicked: confirmRestart.open()
                 }
                 Controls.Label {

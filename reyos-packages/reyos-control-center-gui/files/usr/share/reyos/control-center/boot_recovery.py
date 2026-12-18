@@ -158,14 +158,20 @@ def _section_is_ours(conf, root_source, root_id):
         if re.match(r"^/(?!/)", lines[j]) and not REYOS_TOP.match(lines[j]):
             end = j
             break
+    # One block per entry line, top-level or nested ("//"), so a folder's
+    # children are checked one by one: a Windows child without a Linux
+    # command line refuses instead of riding along with a valid sibling.
     blocks = []
     for line in lines[start:end]:
-        if re.match(r"^/(?!/)", line):
+        if line.startswith("/"):
             blocks.append((line, []))
         elif line.strip().startswith("cmdline:"):
             blocks[-1][1].append(line.split(":", 1)[1].strip())
-    for title, cmdlines in blocks:
-        if not cmdlines:
+    for index, (title, cmdlines) in enumerate(blocks):
+        folder = title.startswith("/+") and index + 1 < len(blocks) and blocks[index + 1][0].startswith("//")
+        if folder and not cmdlines:
+            continue                      # a folder header holds no options itself
+        if len(cmdlines) != 1:
             return False
         snapshot = " snapshot (" in title
         for cmdline in cmdlines:
@@ -240,8 +246,25 @@ def repair_preview_allowed():
 PREPARE_RECOVERY = "/usr/share/reyos/bin/reyos-prepare-recovery"
 
 
+def _boot_unreadable(path="/boot/limine.conf"):
+    """True when /boot is administrator-only (e.g. umask=0077): recovery
+    files may well exist; an unprivileged scan just can't see them."""
+    try:
+        with open(path, "rb"):
+            return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def internal_recovery_status():
     present = os.access(PREPARE_RECOVERY, os.X_OK) and not _live() and _is_reyos()
+    if present and _boot_unreadable():
+        return {"available": True, "ready": False, "unverified": True, "writes": False,
+                "message": ("The EFI partition is readable only by administrators, so this scan "
+                            "can't confirm recovery. If you prepared it, restart and choose "
+                            "\"ReyOS Recovery\" in the boot menu; preparing again verifies it.")}
     text = _read("/boot/limine.conf")
     pattern = (r"^/ReyOS Recovery\n[ \t]+protocol: linux\n"
                r"[ \t]+(?:path|kernel_path): boot\(\):/(reyos-recovery-[0-9a-f]{16})/vmlinuz\n"
@@ -256,7 +279,7 @@ def internal_recovery_status():
                         for f in ("vmlinuz", "initramfs.img"))
         except OSError:
             pass
-    return {"available": present, "ready": ready,
+    return {"available": present, "ready": ready, "unverified": False,
             "writes": bool(ready and matches[0].group(2)),
             "message": ("Recovery entry and files detected; bootability still needs testing." if ready
                         else "Install the optional ReyOS Recovery package and prepare its RAM image."

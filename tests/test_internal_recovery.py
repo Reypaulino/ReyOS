@@ -96,6 +96,10 @@ class RecoveryConfiguration(unittest.TestCase):
             # A survives: the Limine generator's own backup still references it.
             self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
                              sorted(["EFI", A, B, "reyos-recovery-notmanaged"]))
+            # FAT is case-insensitive: an upper-case reference still protects A.
+            (boot/"limine.conf.reyos-bak").write_text(f"\tpath: boot():/{A.upper().replace('REYOS-RECOVERY-', 'reyos-recovery-')}/vmlinuz\n")
+            prepare.prune_old(boot, B)
+            self.assertIn(A, [p.name for p in boot.iterdir()])
             (boot/"limine.conf.reyos-bak").unlink()
             prepare.prune_old(boot, B)
             self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
