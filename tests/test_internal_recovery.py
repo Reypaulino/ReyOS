@@ -174,6 +174,31 @@ class RecoveryConfiguration(unittest.TestCase):
             prepare.prune_old(boot, None)
             self.assertEqual([p.name for p in boot.iterdir() if p.is_dir()], [B])
 
+    def test_missing_boot_images_refuse_preparation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boot, presets = Path(tmp)/"boot", Path(tmp)/"presets"
+            boot.mkdir(); presets.mkdir()
+            with self.assertRaisesRegex(RuntimeError, "No kernel presets"):
+                prepare.missing_boot_images(boot, presets)
+            (presets/"linux.preset").write_text(
+                'ALL_kver="/boot/vmlinuz-linux"\nPRESETS=(\'default\' \'fallback\')\n'
+                'default_image="/boot/initramfs-linux.img"\nfallback_image="/boot/initramfs-linux-fallback.img"\n'
+                'fallback_options="-S autodetect"\n')
+            (presets/"linux-lts.preset").write_text(
+                'ALL_kver="/boot/vmlinuz-linux-lts"\nPRESETS=(\'default\')\ndefault_image="/boot/initramfs-linux-lts.img"\n')
+            for f in ("vmlinuz-linux", "INITRAMFS-LINUX.IMG", "vmlinuz-linux-lts"):
+                (boot/f).write_bytes(b"x")
+            self.assertEqual(prepare.missing_boot_images(boot, presets),
+                             ["initramfs-linux-lts.img", "initramfs-linux-fallback.img"])
+            for f in ("initramfs-linux-lts.img", "initramfs-linux-fallback.img"):
+                (boot/f).write_bytes(b"x")
+            self.assertEqual(prepare.missing_boot_images(boot, presets), [])
+            (presets/"odd.preset").write_text('ALL_kver="$(uname -r)"\nPRESETS=(\'default\')\ndefault_image="/boot/x.img"\n')
+            with self.assertRaisesRegex(RuntimeError, "odd.preset"):
+                prepare.missing_boot_images(boot, presets)
+        src = (ROOT/"tools/rust-recovery/files/prepare-recovery").read_text()
+        self.assertLess(src.index("missing = missing_boot_images()"), src.index("if free - needed < update_reserve()"))
+
     def test_reserve_errors_propagate(self):
         with tempfile.TemporaryDirectory() as tmp:
             boot = Path(tmp)
