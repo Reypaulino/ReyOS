@@ -110,19 +110,24 @@ fn matches_target(entry: &Entry, target: &Target) -> bool {
     let body = entry.body.as_str();
     // efibootmgr usually separates label/device path with a tab; older
     // versions use spaces. Only match the exact label and GPT identity.
-    let label = body
-        .split_once('\t')
-        .map(|(label, _)| label.trim())
-        .or_else(|| body.split_once(" HD(").map(|(label, _)| label.trim()));
-    let Some(label) = label else { return false };
-    if label != "ReyOS" {
+    let (label, path) = match body.split_once('\t') {
+        Some(parts) => parts,
+        None => match body.find(" HD(") {
+            Some(i) => (&body[..i], &body[i + 1..]),
+            None => return false,
+        },
+    };
+    // Exact label; only ASCII spaces around it are ignored.
+    if label.trim_matches(|c: char| c.is_ascii_whitespace()) != "ReyOS" {
         return false;
     }
     // The device path must START with the target's HD() node and be followed
     // directly by the loader, so text elsewhere (optional data, other nodes)
     // can never make an entry match. Both efibootmgr styles are accepted:
     // ".../File(\EFI\BOOT\BOOTX64.EFI)" and ".../\EFI\BOOT\BOOTX64.EFI".
-    let path = body[label.len()..].trim_start().to_ascii_lowercase();
+    let path = path
+        .trim_start_matches(|c: char| c.is_ascii_whitespace())
+        .to_ascii_lowercase();
     let Some(args) = path.strip_prefix("hd(") else {
         return false;
     };
@@ -658,6 +663,11 @@ mod tests {
         assert!(!matches_target(&e("ReyOS\tPciRoot(0x0)/HD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
         // Wrong partition number.
         assert!(!matches_target(&e("ReyOS\tHD(3,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
+        // Multi-byte spaces around the label: no match and no panic.
+        assert!(!matches_target(&e("\u{2003}\u{2003}ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
+        assert!(!matches_target(&e("\u{2003}\u{2003}ReyOS HD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
+        // Older space-separated style still matches.
+        assert!(matches_target(&e("ReyOS HD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
         // Label must be exact.
         assert!(!matches_target(&e("ReyOS old\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
         // Both efibootmgr output styles match.
