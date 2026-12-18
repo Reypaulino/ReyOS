@@ -144,40 +144,55 @@ def _root_matches(cmdline, root_source, root_id):
 
 
 def _section_is_ours(conf, root_source, root_id):
-    """Every entry reyos-limine-entries would replace (its find_section: the
-    first ReyOS entry through each following ReyOS entry) must belong to this
-    installation: normal entries exactly (device and subvolume), snapshot
-    entries by device. Anything else -- another ReyOS install sharing the
-    ESP, a snapshot first, an entry without a command line -- refuses."""
+    """Every entry reyos-limine-entries would replace must belong to this
+    installation. Section bounds and the copied command line are computed
+    exactly as its find_section()/main() do: normal entries must match by
+    device and subvolume, snapshot entries by device, and the command line
+    the generator copies (the first in the section) must be a normal entry's.
+    Another install sharing the ESP, a snapshot first (nested or not), an
+    entry without exactly one command line, or option lines the generator
+    would leave behind all refuse."""
     lines = conf.split("\n")
     start = next((i for i, line in enumerate(lines) if REYOS_TOP.match(line)), None)
-    if start is None or " snapshot (" in lines[start]:
+    if start is None:
         return False
-    end = len(lines)
+    raw_end = len(lines)
     for j in range(start + 1, len(lines)):
         if re.match(r"^/(?!/)", lines[j]) and not REYOS_TOP.match(lines[j]):
-            end = j
+            raw_end = j
             break
-    # One block per entry line, top-level or nested ("//"), so a folder's
-    # children are checked one by one: a Windows child without a Linux
-    # command line refuses instead of riding along with a valid sibling.
+    end = raw_end
+    while end > start + 1 and (lines[end - 1].strip() == ""
+                               or not lines[end - 1].startswith(("\t", " ", "/"))):
+        end -= 1
+    # The generator leaves trimmed unindented lines in place after its new
+    # section; only blank lines and comments are unambiguous there.
+    if any(l.strip() and not l.startswith("comment:") for l in lines[end:raw_end]):
+        return False
+    # One block per entry line, top-level or nested ("//").
     blocks = []
     for line in lines[start:end]:
         if line.startswith("/"):
-            blocks.append((line, []))
+            blocks.append([line, []])
         elif line.strip().startswith("cmdline:"):
+            if not blocks:
+                return False
             blocks[-1][1].append(line.split(":", 1)[1].strip())
+    first_with_cmdline = next((b for b in blocks if b[1]), None)
+    if first_with_cmdline is None or " snapshot (" in first_with_cmdline[0] \
+            or "snapshot" in first_with_cmdline[0].lower():
+        return False
     for index, (title, cmdlines) in enumerate(blocks):
         folder = title.startswith("/+") and index + 1 < len(blocks) and blocks[index + 1][0].startswith("//")
         if folder and not cmdlines:
             continue                      # a folder header holds no options itself
         if len(cmdlines) != 1:
             return False
-        snapshot = " snapshot (" in title
-        for cmdline in cmdlines:
-            if not (_root_device_matches(cmdline, root_id) if snapshot
-                    else _root_matches(cmdline, root_source, root_id)):
-                return False
+        snapshot = "snapshot" in title.lower()
+        ok = (_root_device_matches(cmdlines[0], root_id) if snapshot
+              else _root_matches(cmdlines[0], root_source, root_id))
+        if not ok:
+            return False
     return True
 
 

@@ -95,6 +95,19 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(mine(head + "/+ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
                                   "//other\n\tcmdline: root=UUID=other\n"))
 
+    def test_generator_copied_cmdline_and_bounds(self):
+        ids = {"/dev/disk/by-uuid/abc": 7}
+        good = "/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+        with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
+            mine = lambda conf: recovery._section_is_ours(conf, "/dev/sda2[/@]", 7)
+            # Snapshot as the first child of a folder: the generator would copy it.
+            self.assertFalse(mine("/+ReyOS\n//ReyOS snapshot (old)\n\tcmdline: root=UUID=abc rootflags=subvol=@snap\n"
+                                  "//linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"))
+            # Unindented option line after the section: generator would leave it behind.
+            self.assertFalse(mine(good + "cmdline: root=UUID=abc rootflags=subvol=@\n"))
+            # Comments and blank lines before the next system are fine.
+            self.assertTrue(mine(good + "\ncomment: next system\n/Windows\n\tprotocol: efi\n"))
+
     def test_admin_only_boot_is_unverified_not_missing(self):
         with patch.object(recovery.os, "access", return_value=True), \
              patch.object(recovery, "_live", return_value=False), \
