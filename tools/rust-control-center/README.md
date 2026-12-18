@@ -115,3 +115,56 @@ possibly durable user settings via compatible interfaces). Keep the existing
 admin boundary and package manager transaction/audit semantics intact. Do
 not replace the current working UI or privileged commands without a dedicated
 security review. Coordinate gaming/Connect migrations separately.
+
+## Additional request: Boot & Partition Recovery
+
+The new Advanced > Boot & Recovery page (also searchable by Ubuntu, EFI,
+Limine, GRUB and partition) inventories block devices and current mounts,
+flags busy partitions, verifies the running system's fstab, reads available
+UEFI entries, and identifies live sessions. No automatic unmount/format,
+filesystem repair, partition resize, boot-order write, or EFI loader install.
+The page works without the Rust helper; disk/boot orchestration remains Python.
+
+It opens KDE Partition Manager when installed (optional dependency), so the
+user can explicitly choose supported operations there. Boot from trusted live
+media for root-partition work; a partition shown as unmounted in this session
+is not proof resizing/checking is safe. No repair on active swap, encrypted
+containers, LVM, RAID or unknown layouts without specialist review.
+
+The optional **Refresh existing ReyOS Limine menu** action is deliberately
+narrow. It invokes the existing installed reyos-limine-entries generator
+through an authenticated pkexec wrapper, after confirmation and after
+revalidating at root: installed ReyOS, non-snapshot block-device root, UEFI,
+no pacman lock, expected /boot matching fstab, writable GPT ESP, recognized
+existing Limine config, normal kernel/initramfs present. It may make ReyOS
+default in Limine; Ubuntu loader files are not reinstalled. It doesn't repair
+missing EFI binaries/NVRAM, missing kernel files, corrupt or missing config,
+wrong root UUID, BIOS GRUB, or physical disk damage. No new sudoers rules.
+The wrapper must be installed by the reviewed GUI package; do not run it from
+a writable checkout. Never test mutation on a real dual-boot system first.
+
+Existing `tools/repair-interrupted-update.sh` is a separate recovery script
+for kernel files lost after interrupted updates. It mounts the selected
+system and can modify pacman state and boot files; even its check mode
+mounts filesystems. Do not auto-run it or treat it as a generic boot or
+partition repair. Review it manually on a disposable snapshot/VM.
+
+Test gate:
+- `python3 tests/test_boot_recovery.py` (six mock tests passed locally).
+- Test the read-only recovery page against UEFI/BIOS, live USB and installed
+  ext4/btrfs, Ubuntu dual boot, mounted/busy storage, missing EFI, wrong fstab,
+  encrypted storage, and tool absence. Confirm accurate unknown/failure
+  states and that scanning issues no mutation commands.
+- Build and install the reviewed package in a disposable test VM with
+  snapshot/EFI backups. Check that menu repair is unavailable in live,
+  snapshot, wrong-ESP, non-ReyOS and update-in-progress sessions. Authenticate
+  and refresh a known-good installed Limine menu only; compare config backup,
+  other OS entries, firmware entries and both boot paths before/after.
+- Verify KDE Partition Manager launch and native check/repair options in the
+  VM; no arbitrary destructive operations should be triggered by Control Center.
+- The offline live-USB rescue workflow must be packaged/tested separately
+  before offering automated repair of a non-booting system.
+
+Actual local validation: six recovery unit tests passed; read-only probe in
+this sandbox returned unavailable storage and refused repair. No privileged
+operation, real EFI repair or QML desktop launch was performed.
