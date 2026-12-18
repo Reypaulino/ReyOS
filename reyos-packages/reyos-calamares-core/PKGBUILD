@@ -9,7 +9,7 @@
 # repo-timing drift; see docs/bugs.md for the original failure.
 pkgname=reyos-calamares-core
 pkgver=3.4.2
-pkgrel=1
+pkgrel=2
 pkgdesc="Calamares installer engine, built by ReyOS against current deps (CachyOS's cachyos-dev branch)"
 arch=('x86_64')
 license=('GPL-3.0-or-later')
@@ -57,7 +57,8 @@ makedepends=(
   qt6-tools
 )
 sha256sums=('SKIP')
-source=(calamares::"git+https://github.com/CachyOS/cachyos-calamares.git#branch=cachyos-dev")
+# Pinned: a moving branch made rebuilds unrepeatable (pkgrel 2 = cachyos-dev on 2026-12-18).
+source=(calamares::"git+https://github.com/CachyOS/cachyos-calamares.git#commit=66f3c940dab96b599695816d8d761aebe36ae6c1")
 options=('!emptydirs')
 
 prepare() {
