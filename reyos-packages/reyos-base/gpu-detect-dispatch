@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stable public CLI for Calamares, Steam and Control Center. Installing the
+# optional native package enables this backend; uninstalling it restores the
+# original Python detector without changing any callers or driver decisions.
+if [ "${REYOS_SYSTEM_SERVICES_LEGACY:-0}" != 1 ] &&
+   [ -x /usr/bin/reyos-system-services ] &&
+   /usr/bin/reyos-system-services gpu "$@"; then
+    exit 0
+fi
+exec /usr/share/reyos/bin/reyos-gpu-detect-python "$@"
