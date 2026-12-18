@@ -14,7 +14,7 @@ additional elevated permission, or systemd unit is introduced.
   Python detector's PCI ID and class policy, ordered JSON records and exact
   package recommendations. The public path used by Calamares/Steam remains
   `/usr/share/reyos/bin/reyos-gpu-detect`. Base pkgrel 12 installs a small
-  dispatcher and keeps the unchanged Python program as `reyos-gpu-detect-python`.
+  Python dispatcher (still valid for `python3 reyos-gpu-detect` callers) and keeps the unchanged Python program as `reyos-gpu-detect-python`.
   Installing the optional native package selects Rust automatically. Missing
   binary or failed native execution uses Python. The 940MX/hybrid policy
   remains unchanged: the installer does NOT automatically install proprietary

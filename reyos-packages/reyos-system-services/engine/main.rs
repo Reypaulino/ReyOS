@@ -27,7 +27,13 @@ fn quoted(value: &str) -> String {
 }
 
 fn run() -> io::Result<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| invalid("arguments must be valid UTF-8"))
+        })
+        .collect::<io::Result<Vec<String>>>()?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut out = io::BufWriter::new(io::stdout().lock());
     match args.as_slice() {

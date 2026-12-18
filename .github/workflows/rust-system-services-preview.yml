@@ -30,6 +30,8 @@ jobs:
           REYOS_TEST_SYSTEM_SERVICES: ${{ github.workspace }}/reyos-packages/reyos-system-services/target/release/reyos-system-services
         run: |
           python3 tests/test_rust_system_services.py
-          bash -n reyos-packages/reyos-{system-services,base,control-center}/PKGBUILD
-          sh -n reyos-packages/reyos-base/gpu-detect-dispatch
+          for pkgbuild in reyos-packages/reyos-{system-services,base,control-center}/PKGBUILD; do
+            bash -n "$pkgbuild"
+          done
+          python3 -m py_compile reyos-packages/reyos-base/gpu-detect-dispatch
           bash -n reyos-packages/reyos-control-center/files/usr/share/reyos/bin/reyos-update-notify.sh

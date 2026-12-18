@@ -47,10 +47,11 @@ else
       body="No updates pending as of the last check, ${upd_days} day(s) ago."
     fi
   else
-    parts=()
-    [ "$pacman_count" -gt 0 ] && parts+=("${pacman_count} system package(s)")
-    [ "$flatpak_count" -gt 0 ] && parts+=("${flatpak_count} Flatpak app(s)")
-    body="Updates available: $(IFS=', '; echo "${parts[*]}")."
+    # Joined by hand: IFS only uses its first character, which dropped the space.
+    list=""
+    [ "$pacman_count" -gt 0 ] && list="${pacman_count} system package(s)"
+    [ "$flatpak_count" -gt 0 ] && list="${list:+$list, }${flatpak_count} Flatpak app(s)"
+    body="Updates available: ${list}."
   fi
 fi
 

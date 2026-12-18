@@ -33,7 +33,14 @@ impl Gpu {
 fn hexadecimal(path: &Path) -> Option<u32> {
     let value = fs::read_to_string(path).ok()?;
     let value = value.trim();
-    u32::from_str_radix(value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")).unwrap_or(value), 16).ok()
+    u32::from_str_radix(
+        value
+            .strip_prefix("0x")
+            .or_else(|| value.strip_prefix("0X"))
+            .unwrap_or(value),
+        16,
+    )
+    .ok()
 }
 
 pub fn detect(root: &Path) -> io::Result<Vec<Gpu>> {
@@ -54,7 +61,11 @@ pub fn detect(root: &Path) -> io::Result<Vec<Gpu>> {
         ) else {
             continue;
         };
-        gpus.push(Gpu { vendor, device, slot: slot.to_owned() });
+        gpus.push(Gpu {
+            vendor,
+            device,
+            slot: slot.to_owned(),
+        });
     }
     Ok(gpus)
 }
@@ -89,17 +100,25 @@ pub fn vulkan(gpus: &[Gpu]) -> &'static str {
 }
 
 pub fn json(gpus: &[Gpu]) -> String {
-    let rows = gpus.iter().map(|g| {
-        let mut row = format!(
+    let rows =
+        gpus.iter()
+            .map(|g| {
+                let mut row =
+                    format!(
             "{{\"vendor\":{},\"vendorId\":\"{:04x}\",\"deviceId\":\"{:04x}\",\"slot\":{}",
             quoted(g.vendor_name()), g.vendor, g.device, quoted(&g.slot)
         );
-        if g.vendor == 0x10de {
-            row.push_str(&format!(",\"nvidiaOpenSupported\":{},\"nvidiaLegacySupported\":{}", g.open_supported(), g.legacy_supported()));
-        }
-        row.push('}');
-        row
-    }).collect::<Vec<_>>();
+                if g.vendor == 0x10de {
+                    row.push_str(&format!(
+                        ",\"nvidiaOpenSupported\":{},\"nvidiaLegacySupported\":{}",
+                        g.open_supported(),
+                        g.legacy_supported()
+                    ));
+                }
+                row.push('}');
+                row
+            })
+            .collect::<Vec<_>>();
     format!("[{}]", rows.join(","))
 }
 
@@ -108,7 +127,11 @@ mod tests {
     use super::*;
 
     fn card(vendor: u32, device: u32) -> Gpu {
-        Gpu { vendor, device, slot: "0000:01:00.0".into() }
+        Gpu {
+            vendor,
+            device,
+            slot: "0000:01:00.0".into(),
+        }
     }
 
     #[test]
@@ -123,7 +146,10 @@ mod tests {
 
     #[test]
     fn modern_and_other_policy() {
-        assert_eq!(packages(&[card(0x10de, 0x1e00)]), "nvidia-open-dkms nvidia-utils");
+        assert_eq!(
+            packages(&[card(0x10de, 0x1e00)]),
+            "nvidia-open-dkms nvidia-utils"
+        );
         assert_eq!(packages(&[card(0x10de, 0x1e00), card(0x10de, 0x133f)]), "");
         assert_eq!(vulkan(&[card(0x1002, 0x1234)]), "lib32-vulkan-radeon");
         assert_eq!(packages(&[]), "");
