@@ -90,7 +90,7 @@ class RecoveryConfiguration(unittest.TestCase):
             # Live config: the new entry (B) plus a renamed user copy of A.
             (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{B}/vmlinuz\n"
                                             f"/My old recovery\n\tpath: boot():/{A}/vmlinuz\n")
-            prepare.prune_old(boot, B)
+            prepare.prune_old(boot, B, keep_backups=2)
             # 1111... is referenced only by a backup that is still kept.
             self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
                              sorted(["EFI", A, B, "reyos-recovery-1111111111111111", "reyos-recovery-notmanaged"]))
@@ -110,8 +110,25 @@ class RecoveryConfiguration(unittest.TestCase):
             prepare.prune_old(boot, B)
             self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
                              sorted(["EFI", B, "reyos-recovery-notmanaged"]))
-            self.assertEqual(sorted(p.name for p in boot.glob("*.bak")),
-                             sorted([f"limine.conf.{B}.bak", "limine.conf.reyos-recovery-1111111111111111.bak"]))
+            self.assertEqual(len(list(boot.glob("limine.conf.reyos-recovery-*.bak"))), 1)   # newest only
+
+    def test_repeated_rebuilds_stay_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boot = Path(tmp)
+            live = None
+            gens = [f"reyos-recovery-{i:016x}" for i in range(1, 7)]
+            for n, gen in enumerate(gens):
+                prepare.prune_old(boot, None, keep_backups=0)        # before building
+                (boot/gen).mkdir()
+                if live:
+                    bak = boot/f"limine.conf.{gen}.bak"
+                    bak.write_text((boot/"limine.conf").read_text())
+                    os.utime(bak, (n, n))
+                (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{gen}/vmlinuz\n")
+                live = gen
+                prepare.prune_old(boot, gen)                          # after publishing
+                self.assertLessEqual(len([p for p in boot.iterdir() if p.is_dir()]), 2)
+            self.assertIn(gens[-1], [p.name for p in boot.iterdir()])
 
     def test_runtime_hook_forgets_last_entry_before_menu(self):
         hook = (ROOT/"tools/rust-recovery/files/runtime-hook").read_text()

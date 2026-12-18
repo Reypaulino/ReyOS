@@ -51,6 +51,12 @@ class DriverTests(unittest.TestCase):
         info = gpu.classify(cards("nvidia"),query((gpu.LEGACY[1],)))
         self.assertEqual(info["nvidiaDriverState"],"review")
         self.assertFalse(info["needsNvidiaDriver"])
+        # A prebuilt module package plus utils is not "partial": review it.
+        modern = [{"vendor":"nvidia","driver":"nouveau","nvidiaLegacySupported":False,"nvidiaOpenSupported":True}]
+        for prebuilt in ("nvidia-open", "nvidia-open-lts"):
+            info = gpu.classify(modern,query((prebuilt, "nvidia-utils")))
+            self.assertEqual(info["nvidiaDriverState"],"review")
+            self.assertFalse(info["needsNvidiaDriver"])
         # Wrong family stays a conflict even if partial.
         self.assertFalse(gpu.classify(cards(),query((gpu.OPEN[1],)))["needsNvidiaDriver"])
         self.assertEqual(gpu.classify(cards(),lambda args: None)["nvidiaDriverState"],"unknown")

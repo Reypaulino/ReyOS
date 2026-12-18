@@ -79,19 +79,21 @@ def update_reserve(boot=BOOT):
     return max(256 * MIB, total + 64 * MIB)
 
 
-def prune_old(boot, keep):
-    """Keep the two newest config backups, then remove managed recovery
-    generations that nothing references any more: not the live limine.conf
-    (any entry, renamed or not) and not a kept backup."""
+def prune_old(boot, keep, keep_backups=1):
+    """Keep the newest `keep_backups` config backups, then remove managed
+    recovery generations that nothing references any more: not the live
+    limine.conf (any entry, renamed or not), not the Limine generator's
+    backup and not a kept backup. With one backup kept, at most two
+    generations stay on the ESP (current + the one its backup boots)."""
     backups = sorted((f for f in boot.glob("limine.conf.reyos-recovery-*.bak")
                       if GENERATION.fullmatch(f.name[len("limine.conf."):-len(".bak")]) and f.is_file()),
                      key=lambda f: f.stat().st_mtime, reverse=True)
-    for f in backups[2:]:
+    for f in backups[keep_backups:]:
         f.unlink()
     # The ESP is FAT (case-insensitive): compare names in lower case.
-    referenced = {keep.lower()}
+    referenced = {keep.lower()} if keep else set()
     # Include reyos-limine-entries' own backup: restoring it must still boot.
-    for f in [boot/"limine.conf", boot/"limine.conf.reyos-bak", *backups[:2]]:
+    for f in [boot/"limine.conf", boot/"limine.conf.reyos-bak", *backups[:keep_backups]]:
         if not f.is_file():
             continue
         referenced.update(m.lower() for m in re.findall(r"reyos-recovery-[0-9a-f]{16}",
@@ -151,6 +153,11 @@ def prepare():
         for required in ("usr/bin/reyos-recovery-console","hooks/reyos-recovery"):
             if not any(x.strip().lstrip("/").removeprefix("./") == required for x in listing.splitlines()):
                 raise RuntimeError(f"Recovery archive missing {required}")
+        # Reclaim first: older backups and the images only they referenced
+        # (never anything the live menu or the generator's backup uses), so
+        # rebuilds can't accumulate generations until the ESP is full.
+        prune_old(BOOT, None, keep_backups=0)
+        directory_sync(BOOT)
         # Copy the matching kernel from the exact module tree used for mkinitcpio.
         kernel_file = kernel/"vmlinuz"
         needed = image.stat().st_size+kernel_file.stat().st_size+len(new_content)+len(original)

@@ -4,7 +4,10 @@ import subprocess
 
 LEGACY = ("nvidia-580xx-dkms", "nvidia-580xx-utils")
 OPEN = ("nvidia-open-dkms", "nvidia-utils")
-KNOWN = (*LEGACY, *OPEN, "nvidia-dkms")
+# Every NVIDIA kernel-module package (DKMS and prebuilt); any not in the
+# expected family means manual review, never a second driver install.
+KNOWN = (*LEGACY, *OPEN, "nvidia-dkms", "nvidia", "nvidia-lts", "nvidia-open", "nvidia-open-lts",
+         "nvidia-beta-dkms", "nvidia-open-beta-dkms", "nvidia-470xx-dkms", "nvidia-390xx-dkms")
 
 
 def _query(argv):
