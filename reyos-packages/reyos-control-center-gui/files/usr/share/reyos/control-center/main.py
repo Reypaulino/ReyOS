@@ -40,6 +40,7 @@ import security_scan  # Qt-free: ReyOS Scan (ClamAV), reports and quarantine
 import flatpak_updates  # Qt-free: pending Flatpak updates, readable update errors
 import rust_engine  # Optional read-only Rust monitoring backend
 import boot_recovery  # Read-only boot/partition diagnostics and guarded menu refresh
+import gpu_diagnostics  # Distinguish missing, unloaded and mismatched NVIDIA packages
 import app_updates  # Qt-free: ReyOS + Flatpak updates for the "Updates are ready" dialog
 import kernel_status  # Qt-free: restart needed after a kernel update
 import update_errors  # Qt-free: plain-words reason for a failed system update
@@ -2231,21 +2232,7 @@ class Backend(QObject):
         if current:
             gpus.append(current)
 
-        # Offer NVIDIA's driver only to a card that can run it and that is
-        # still on nouveau (or nothing). Maxwell/Pascal/Volta get the 580
-        # legacy driver from ReyOS's repository (nouveau can't clock them
-        # up); Kepler and older get no button at all.
-        nv = [g for g in gpus if g["vendor"] == "nvidia" and g["driver"] in ("nouveau", "")]
-        needs_nvidia = any(g["nvidiaOpenSupported"] or g["nvidiaLegacySupported"] for g in nv)
-        # Installed but not loaded yet: says "restart", not "not installed".
-        installed = nv and any(subprocess.run(["pacman", "-Q", p], capture_output=True).returncode == 0
-                               for p in ("nvidia-580xx-dkms", "nvidia-open-dkms", "nvidia-dkms"))
-        if installed:
-            needs_nvidia = False
-        legacy = needs_nvidia and not any(g["nvidiaOpenSupported"] for g in nv)
-        hybrid = any(g["vendor"] in ("intel", "amd") for g in gpus)
-        return {"gpus": gpus, "needsNvidiaDriver": needs_nvidia, "nvidiaLegacy": legacy, "hybrid": hybrid,
-                "nvidiaRestartNeeded": bool(installed)}
+        return gpu_diagnostics.classify(gpus)
 
     @Slot()
     def refreshDriverStatus(self):
@@ -2263,7 +2250,7 @@ class Backend(QObject):
             # ReyOS runs the standard `linux` kernel this ships against.
             status = self._compute_driver_status()
             if not status["needsNvidiaDriver"]:
-                return False, "This NVIDIA card is not supported by NVIDIA's driver. Keep the open-source nouveau driver."
+                return False, status["nvidiaDriverDetail"] or "No supported missing NVIDIA driver detected."
             # With any waiting system updates, in one transaction: the DKMS
             # module must build against the kernel that will actually boot.
             if status["nvidiaLegacy"]:
