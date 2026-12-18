@@ -2390,6 +2390,41 @@ class Backend(QObject):
         self._run_action(lambda emit: boot_recovery.open_partition_manager())
 
     @Slot()
+    def prepareInternalRecovery(self):
+        worker = getattr(self, "_action_worker", None)
+        if self.pkgActionRunning() or (worker is not None and worker.isRunning()):
+            self.actionFinished.emit(False, "Wait until the previous operation finishes.")
+            return
+        if not boot_recovery.internal_recovery_status()["available"]:
+            self.actionFinished.emit(False, "Install the optional ReyOS Recovery package on installed ReyOS first.")
+            return
+        def task(emit):
+            try:
+                result = subprocess.run(["/usr/bin/pkexec", boot_recovery.PREPARE_RECOVERY],
+                                        capture_output=True, text=True)
+            except OSError as exc:
+                return False, str(exc)
+            if result.returncode in PKEXEC_DISMISSED:
+                return False, "Authentication cancelled or not authorized."
+            return (result.returncode == 0, (result.stdout if result.returncode == 0 else result.stderr).strip()
+                    or "Recovery preparation finished; scan again to verify its status.")
+        self._run_action(task)
+        self._boot_repair_worker = self._action_worker
+
+    @Slot()
+    def restartIntoInternalRecovery(self):
+        worker = getattr(self, "_action_worker", None)
+        if self.pkgActionRunning() or (worker is not None and worker.isRunning()):
+            self.actionFinished.emit(False, "Wait until the previous operation finishes.")
+            return
+        if not boot_recovery.internal_recovery_status()["ready"]:
+            self.actionFinished.emit(False, "The recovery entry or its image is unavailable; prepare recovery first.")
+            return
+        # Never change the default or firmware BootNext. User chooses the
+        # clearly identified entry from the existing Limine menu.
+        self.restartNow()
+
+    @Slot()
     def refreshLimineMenu(self):
         worker = getattr(self, "_action_worker", None)
         if worker is not None and worker.isRunning():
