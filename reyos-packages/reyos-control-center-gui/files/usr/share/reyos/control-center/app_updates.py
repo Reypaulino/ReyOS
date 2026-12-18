@@ -97,10 +97,14 @@ def _ustar_descs(plain):
             return
         if header[257:262] != b"ustar":
             raise ValueError("not ustar")
-        if int(header[148:156].strip(b"\0 "), 8) != sum(header[:148]) + 8 * 32 + sum(header[156:]):
+        checksum = header[148:156].strip(b"\0 ")
+        if not re.fullmatch(rb"[0-7]+", checksum) or int(checksum, 8) != sum(header[:148]) + 8 * 32 + sum(header[156:]):
             raise ValueError("bad header checksum")
         kind = header[156:157]
-        size = int(header[124:136].strip(b"\0 ") or b"0", 8)
+        size_field = header[124:136].strip(b"\0 ") or b"0"
+        if not re.fullmatch(rb"[0-7]+", size_field):   # int() would take "-1"
+            raise ValueError("bad entry size")
+        size = int(size_field, 8)
         if kind not in (b"0", b"\0", b"5") or (kind == b"5" and size):
             raise ValueError("unexpected entry type")
         entries += 1

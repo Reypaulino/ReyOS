@@ -188,6 +188,16 @@ class Native(unittest.TestCase):
                              side_effect=http.client.IncompleteRead(b"x", 10)):
             self.assertEqual(app_updates.repo_versions(), {})
 
+    def test_negative_size_rejected(self):
+        info = tarfile.TarInfo("p/desc")
+        header = bytearray(info.tobuf(format=tarfile.USTAR_FORMAT))
+        header[124:136] = b"-0000000001\0"
+        header[148:156] = b"        "
+        header[148:156] = b"%06o\0 " % sum(header)
+        plain = bytes(header) + b"\0" * 1024
+        with self.assertRaises(ValueError):
+            list(app_updates._ustar_descs(plain))
+
     def test_malformed_utf8_record_rejected(self):
         raw = io.BytesIO()
         with tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.USTAR_FORMAT) as archive:

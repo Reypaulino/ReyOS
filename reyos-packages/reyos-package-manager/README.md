@@ -49,7 +49,7 @@ python3 tests/test_cleanup_safety.py
 ```
 In a disposable ReyOS VM build both packages with makepkg as a normal user;
 install the preview packages together, not from production repo. GUI pkgrel
-154 is based on main 153; when integrating the separate Control Center
+156 is based on main 154 (155 is taken by feature/rust-installer); when integrating the separate Control Center
 Rust branch, resolve the additive Python import/call-site changes and choose
 a pkgrel higher than every integrated branch. Do not overwrite Claude's work.
 
