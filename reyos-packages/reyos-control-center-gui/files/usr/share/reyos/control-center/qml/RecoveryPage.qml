@@ -45,6 +45,35 @@ Kirigami.ScrollablePage {
         }
     }
 
+    Controls.Dialog {
+        id: confirmInternal
+        title: "Prepare internal recovery?"
+        modal: true
+        anchors.centerIn: Controls.Overlay.overlay
+        width: Math.min(page.width - 32, 540)
+        standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
+        onAccepted: backend.prepareInternalRecovery()
+        Controls.Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "This creates a separate recovery kernel and RAM image on the verified EFI partition and appends a Limine entry. Back up your files and have fallback recovery available before testing. The default entry is unchanged; resize and repair writes are disabled in the normal preview."
+        }
+    }
+    Controls.Dialog {
+        id: confirmRestart
+        title: "Restart for internal recovery?"
+        modal: true
+        anchors.centerIn: Controls.Overlay.overlay
+        width: Math.min(page.width - 32, 540)
+        standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
+        onAccepted: backend.restartIntoInternalRecovery()
+        Controls.Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "Save your work. At the existing Limine boot menu, select ReyOS Recovery. No USB is needed if the internal recovery entry boots."
+        }
+    }
+
     ColumnLayout {
         width: parent.width
         spacing: Kirigami.Units.largeSpacing
@@ -52,6 +81,33 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             indeterminate: true
             visible: page.loading
+        }
+        Kirigami.AbstractCard {
+            Layout.fillWidth: true
+            contentItem: ColumnLayout {
+                Kirigami.Heading { text: "Internal recovery (preview)"; level: 3 }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: (page.report.internalRecovery || {}).message || "Checking recovery availability…"
+                }
+                Controls.Button {
+                    text: "Prepare internal recovery"
+                    enabled: !page.loading && !!(page.report.internalRecovery || {}).available
+                    onClicked: confirmInternal.open()
+                }
+                Controls.Button {
+                    text: "Restart into Recovery"
+                    icon.name: "system-reboot"
+                    enabled: !page.loading && !!(page.report.internalRecovery || {}).ready
+                    onClicked: confirmRestart.open()
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "The independent RAM menu can check ext4 and preview supported same-start resizes without a terminal. Experimental disk writes require separate VM testing. Scan again after preparation."
+                }
+            }
         }
         Kirigami.AbstractCard {
             Layout.fillWidth: true
@@ -125,7 +181,7 @@ Kirigami.ScrollablePage {
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: "For Ubuntu or ReyOS root partitions, boot a trusted live USB first. Identify the correct drive by capacity and partition layout; never force an unmount or choose Format to fix a busy partition."
+                    text: "For Ubuntu or ReyOS root partitions, restart into the internal recovery environment when available, or use trusted live media. Identify the correct drive by capacity and partition layout; never force an unmount or choose Format to fix a busy partition."
                 }
             }
         }
