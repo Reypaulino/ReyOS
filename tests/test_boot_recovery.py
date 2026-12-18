@@ -1,0 +1,72 @@
+"""Recovery guards: no disk access beyond mocks, no elevated processes."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+APP = Path(__file__).resolve().parent.parent / "reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center"
+sys.path.insert(0, str(APP))
+import boot_recovery as recovery
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_disk_tree_and_busy_partition(self):
+        rows = list(recovery._disk_rows([
+            {"name": "/dev/nvme0n1", "type": "disk", "children": [
+                {"name": "/dev/nvme0n1p1", "type": "part", "fstype": "vfat",
+                 "parttype": recovery.ESP_GUID.upper(), "mountpoints": ["/boot"]},
+                {"name": "/dev/nvme0n1p2", "type": "part", "fstype": "ext4",
+                 "mountpoints": [None]}]}]))
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(rows[1]["esp"])
+        self.assertIn("In use", rows[1]["state"])
+        self.assertIn("Not mounted", rows[2]["state"])
+
+    def test_live_and_other_os_refuse_repair(self):
+        with patch.object(recovery, "_is_reyos", return_value=True), \
+             patch.object(recovery, "_live", return_value=True):
+            self.assertFalse(recovery.repair_preflight()[0])
+        with patch.object(recovery, "_is_reyos", return_value=False), \
+             patch.object(recovery, "_live", return_value=False):
+            self.assertFalse(recovery.repair_preflight()[0])
+
+    def test_mounted_esp_must_match_fstab_device(self):
+        root = {"source": "/dev/sda2", "fstype": "btrfs"}
+        esp = {"source": "/dev/sda1", "target": "/boot", "fstype": "vfat", "options": "rw"}
+        wrong = {"source": "/dev/sdb1"}
+        with patch.object(recovery, "_is_reyos", return_value=True), \
+             patch.object(recovery, "_live", return_value=False), \
+             patch.object(recovery.Path, "is_dir", return_value=True), \
+             patch.object(recovery.Path, "exists", return_value=False), \
+             patch.object(recovery, "_read", return_value=""), \
+             patch.object(recovery, "_findmnt", side_effect=[root, esp, wrong]), \
+             patch.object(recovery, "_block_id", side_effect=[2, 1, 3]):
+            ok, reason = recovery.repair_preflight()
+        self.assertFalse(ok)
+        self.assertIn("fstab", reason)
+
+    def test_partition_manager_uses_argv_not_shell(self):
+        with patch.object(recovery.shutil, "which", return_value="/usr/bin/partitionmanager"), \
+             patch.object(recovery.subprocess, "Popen") as launch:
+            self.assertTrue(recovery.open_partition_manager()[0])
+            launch.assert_called_once_with(["/usr/bin/partitionmanager"], start_new_session=True)
+
+    def test_incomplete_diagnostics_never_claim_health(self):
+        with patch.object(recovery, "_json", return_value={}), \
+             patch.object(recovery, "_run", return_value=None), \
+             patch.object(recovery, "_is_reyos", return_value=False), \
+             patch.object(recovery, "_live", return_value=True):
+            report = recovery.diagnostics()
+        self.assertEqual(report["devices"], [])
+        self.assertFalse(report["repairEligible"])
+        self.assertIn("unavailable", " ".join(report["notes"]))
+
+    def test_partition_manager_missing_does_not_install(self):
+        with patch.object(recovery.shutil, "which", return_value=None), \
+             patch.object(recovery.subprocess, "Popen") as launch:
+            self.assertFalse(recovery.open_partition_manager()[0])
+            launch.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
