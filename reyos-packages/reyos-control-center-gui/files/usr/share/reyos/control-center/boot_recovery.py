@@ -96,6 +96,7 @@ def _block_id(path):
 # entry checked here is the one the generator copies its command line from.
 REYOS_TOP = re.compile(r"^/\+?ReyOS(\s*$| \(| snapshot \()")
 SNAPSHOT_TITLE = re.compile(r"^/ReyOS snapshot \(")
+GENERATOR_SUBVOL = re.compile(r"(rootflags=\S*?subvol=)[^,\s]+")   # reyos-limine-entries' ROOT_SUBVOL
 SNAPSHOT_FILES = re.compile(r"boot\(\):/reyos-snapshots/([\w.-]+)/vmlinuz-linux\n"
                             r"boot\(\):/reyos-snapshots/\1/initramfs-linux.img")
 # Title -> (kernel, initramfs) exactly as the installer and reyos-limine-entries write them.
@@ -211,6 +212,7 @@ def _section_is_ours(conf, root_source, root_id):
             blocks[-1][1].append(line.strip())
     if not blocks or SNAPSHOT_TITLE.match(blocks[0][0]):
         return False
+    first_cmdline = None
     for title, option_lines in blocks:
         options = {}
         for text in option_lines:
@@ -221,11 +223,20 @@ def _section_is_ours(conf, root_source, root_id):
             options[key] = value.strip()
         if set(options) != {"protocol", "path", "module_path", "cmdline"} or options["protocol"] != "linux":
             return False
+        # The generator copies the first command line into every entry (with
+        # only the subvolume swapped for snapshots): any other difference,
+        # such as an entry-specific nomodeset, would be lost, so refuse.
+        if first_cmdline is None:
+            first_cmdline = options["cmdline"]
         if SNAPSHOT_TITLE.match(title):
             files = SNAPSHOT_FILES.fullmatch(options["path"] + "\n" + options["module_path"])
             subvols = _subvol_selectors(options["cmdline"])
             ok = (bool(files) and _root_device_matches(options["cmdline"], root_id) and subvols is not None
-                  and len(subvols) == 1 and bool(SNAPSHOT_SUBVOL.fullmatch(subvols[0])))
+                  and len(subvols) == 1 and bool(SNAPSHOT_SUBVOL.fullmatch(subvols[0]))
+                  and GENERATOR_SUBVOL.sub(lambda m: m.group(1) + subvols[0], first_cmdline, count=1)
+                  == options["cmdline"])
+        elif options["cmdline"] != first_cmdline:
+            ok = False
         else:
             ok = ((options["path"], options["module_path"]) in MANAGED_ENTRIES.get(title, ())
                   and _root_matches(options["cmdline"], root_source, root_id))

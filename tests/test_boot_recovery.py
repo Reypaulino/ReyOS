@@ -105,6 +105,10 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(mine(head + E("/ReyOS", cmd, "vmlinuz-linux-zen")))
             self.assertFalse(mine(head + ours.replace("\tcmdline", "\tmodule_path: boot():/amd-ucode.img\n\tcmdline")))
             self.assertFalse(mine(head + ours.replace("protocol: linux", "protocol: efi")))
+            # Entry-specific command lines the generator would overwrite.
+            self.assertFalse(mine(head + ours + E("/ReyOS (LTS kernel, backup)", cmd + " nomodeset",
+                                                  "vmlinuz-linux-lts", "initramfs-linux-lts.img")))
+            self.assertFalse(mine(head + ours + snap.replace(" quiet", " quiet nomodeset")))
 
     def test_generator_copied_cmdline_and_bounds(self):
         ids = {"/dev/disk/by-uuid/abc": 7}
@@ -119,7 +123,7 @@ class RecoveryTests(unittest.TestCase):
     def test_only_generator_snapshots_may_differ(self):
         E = self.entry
         ids = {"/dev/disk/by-uuid/abc": 7}
-        good = E("/ReyOS", "root=UUID=abc rootflags=subvol=@")
+        good = E("/ReyOS", "root=UUID=abc rw rootflags=subvol=@ quiet")
         files = ("reyos-snapshots/x/vmlinuz-linux", "reyos-snapshots/x/initramfs-linux.img")
         with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
             mine = lambda conf: recovery._section_is_ours(conf, "/dev/sda2[/@]", 7)
