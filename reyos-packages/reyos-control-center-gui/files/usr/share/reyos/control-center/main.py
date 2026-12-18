@@ -39,6 +39,7 @@ from remote_play_backend import RemotePlayBackend  # Gaming page's Remote Play (
 import security_scan  # Qt-free: ReyOS Scan (ClamAV), reports and quarantine
 import flatpak_updates  # Qt-free: pending Flatpak updates, readable update errors
 import rust_engine  # Optional read-only Rust monitoring backend
+import boot_recovery  # Read-only boot/partition diagnostics and guarded menu refresh
 import app_updates  # Qt-free: ReyOS + Flatpak updates for the "Updates are ready" dialog
 import kernel_status  # Qt-free: restart needed after a kernel update
 import update_errors  # Qt-free: plain-words reason for a failed system update
@@ -925,6 +926,7 @@ class Backend(QObject):
     pathBrowsed = Signal(str, str)
     networkInfoReady = Signal("QVariantMap")
     diskInfoReady = Signal("QVariantMap")
+    recoveryInfoReady = Signal("QVariantMap")
     aboutInfoReady = Signal("QVariantMap")
     driverStatusReady = Signal("QVariantMap")
     screenSleepReady = Signal("QVariantMap")
@@ -2369,6 +2371,45 @@ class Backend(QObject):
         self._disk_worker = InfoWorker(self._compute_disk_info)
         self._disk_worker.ready.connect(self.diskInfoReady.emit)
         self._disk_worker.start()
+
+    @Slot()
+    def refreshRecoveryInfo(self):
+        worker = getattr(self, "_recovery_worker", None)
+        if worker is not None and worker.isRunning():
+            return
+        self._recovery_worker = InfoWorker(boot_recovery.diagnostics)
+        self._recovery_worker.ready.connect(self.recoveryInfoReady.emit)
+        self._recovery_worker.start()
+
+    @Slot()
+    def openRecoveryPartitionManager(self):
+        self._run_action(lambda emit: boot_recovery.open_partition_manager())
+
+    @Slot()
+    def refreshLimineMenu(self):
+        if self.pkgActionRunning():
+            self.actionFinished.emit(False, "Wait until the package operation finishes.")
+            return
+        def task(emit):
+            ok, reason = boot_recovery.repair_preflight()
+            if not ok:
+                return False, reason
+            try:
+                # This is the installed root-owned helper, never a checkout
+                # path. It repeats the checks after authentication.
+                result = subprocess.run(
+                    ["/usr/bin/pkexec", boot_recovery.REPAIR_TOOL],
+                    capture_output=True, text=True,
+                )
+            except OSError as exc:
+                return False, str(exc)
+            if result.returncode in PKEXEC_DISMISSED:
+                return False, "Authentication cancelled or not authorized."
+            if result.returncode != 0:
+                return False, result.stderr.strip() or "Boot menu refresh refused or failed."
+            return True, (result.stdout.strip() or
+                          "Existing Limine menu checked; no change needed. This does not certify bootability.")
+        self._run_action(task)
 
     @Slot(str, str)
     def fixFolderPermissions(self, path, mode):
