@@ -61,13 +61,16 @@ def selected_kernel():
 
 GENERATION = re.compile(r"reyos-recovery-[0-9a-f]{16}")
 MIB = 1024 * 1024
+# What reyos-snapshots copy_kernel() puts on the ESP for each snapshot.
+SNAPSHOT_KERNEL = ("vmlinuz-linux", "initramfs-linux.img")
 
 
 def update_reserve(boot=BOOT):
     """Free space the ESP must keep after recovery is added: enough for
     mkinitcpio/kernel updates to write a new copy of every existing kernel
     and initramfs (they are written before the old ones are replaced),
-    plus margin; never less than 256 MiB. Explicit scandir/stat so any I/O
+    plus the pre-update snapshot's copy of the main kernel and initramfs
+    (reyos-snapshots), plus margin; never less than 256 MiB. Explicit scandir/stat so any I/O
     error propagates: an unknown size must never shrink the reserve."""
     import fnmatch
     import stat as stat_mod
@@ -80,6 +83,10 @@ def update_reserve(boot=BOOT):
             info = os.stat(entry.path, follow_symlinks=False)
             if stat_mod.S_ISREG(info.st_mode):
                 total += info.st_size
+                # reyos-snapshots copies these to the ESP before the update
+                # (keeping only its own 64 MiB margin): count them twice.
+                if entry.name in SNAPSHOT_KERNEL:
+                    total += info.st_size
     return max(256 * MIB, total + 64 * MIB)
 
 

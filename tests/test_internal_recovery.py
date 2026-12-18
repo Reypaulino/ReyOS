@@ -77,7 +77,10 @@ class RecoveryConfiguration(unittest.TestCase):
             with open(boot/"initramfs-linux-fallback.img","wb") as f:
                 f.truncate(300 * prepare.MIB)   # sparse: size without disk use
             (boot/"vmlinuz-linux").write_bytes(b"k" * 1024)
-            self.assertEqual(prepare.update_reserve(boot), 300 * prepare.MIB + 1024 + 64 * prepare.MIB)
+            # vmlinuz-linux counts twice: reyos-snapshots copies it before an update.
+            self.assertEqual(prepare.update_reserve(boot), 300 * prepare.MIB + 2 * 1024 + 64 * prepare.MIB)
+            snapshots = (ROOT/"reyos-packages/reyos-base/files/usr/share/reyos/bin/reyos-snapshots").read_text()
+            self.assertIn("KERNEL = (" + ", ".join(f'"{k}"' for k in prepare.SNAPSHOT_KERNEL) + ")", snapshots)
             C = "reyos-recovery-1111111111111111"
             for g in (A, B, C):
                 (boot/g).mkdir()
