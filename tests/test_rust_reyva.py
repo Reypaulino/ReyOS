@@ -30,6 +30,22 @@ class ShieldsDownload(unittest.TestCase):
         body = b"\n".join(b"0.0.0.0 d%d.example" % i for i in range(501))[:5401]
         self.assertIsNone(core.read_complete(FakeResponse(body, declared=20000), 10**6))
 
+    def test_truncated_chunked_http_response(self):
+        import http.client, io
+
+        class Sock:
+            def __init__(self, data):
+                self.f = io.BytesIO(data)
+
+            def makefile(self, *a, **k):
+                return self.f
+
+        raw = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+               b"10\r\n0.0.0.0 a.example\r\n" b"20\r\n0.0.0.0 b.ex")  # cut mid-chunk
+        resp = http.client.HTTPResponse(Sock(raw))
+        resp.begin()
+        self.assertIsNone(core.read_complete(resp, 10**6))
+
     def test_exact_and_limits(self):
         self.assertEqual(core.read_complete(FakeResponse(b"abc", declared=3), 3), b"abc")
         self.assertIsNone(core.read_complete(FakeResponse(b"abcd", declared=4), 3))

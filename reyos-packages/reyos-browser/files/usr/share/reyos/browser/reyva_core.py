@@ -46,9 +46,14 @@ def read_complete(response, limit: int):
     """The whole body, or None if it is larger than limit or shorter than the
     Content-Length the server declared. read(n) alone does not notice a cut
     connection, so a truncated list could otherwise pass as complete."""
+    import http.client
     chunks, size = [], 0
     while True:
-        chunk = response.read(min(1024 * 1024, limit + 1 - size))
+        try:
+            chunk = response.read(min(1024 * 1024, limit + 1 - size))
+        except http.client.HTTPException:
+            # A chunked body cut short raises IncompleteRead.
+            return None
         if not chunk:
             break
         chunks.append(chunk)

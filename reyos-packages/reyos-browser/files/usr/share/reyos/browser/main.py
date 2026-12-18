@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import csv
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -2700,7 +2701,7 @@ class ShieldsUpdateWorker(QThread):
                         continue
                     raw = payload.decode("utf-8", errors="replace")
                     del payload
-            except (urllib.error.URLError, OSError, TimeoutError):
+            except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException):
                 # One source being unreachable shouldn't sink the whole
                 # update -- merge whatever else succeeds, report only if
                 # every source fails.
