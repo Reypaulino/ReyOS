@@ -1592,9 +1592,21 @@ class Backend(QObject):
                 if sleep > 0:
                     kwrite("powerdevilrc", [group, "SuspendAndShutdown"], "AutoSuspendIdleTimeoutSec", sleep * 60)
                 kwrite("powerdevilrc", [group, "SuspendAndShutdown"], "LidAction", int(v[name + "Lid"]))
+            # The running screen locker does NOT watch kscreenlockerrc: without
+            # this call (the one KDE's own Screen Locking page makes) "never
+            # lock" only took effect at the next login, and the screen kept
+            # locking itself until then (laptop, 2026-12-18).
+            # A method call, as KDE's screenlocker KCM does; best effort, so a
+            # missing dbus-send or a timeout can't skip the power reload below.
+            try:
+                subprocess.run(["dbus-send", "--session", "--type=method_call",
+                                "--dest=org.kde.screensaver", "/ScreenSaver",
+                                "org.kde.screensaver.configure"], capture_output=True, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
             # Ask the running power daemon to re-read powerdevilrc so the change
-            # applies now, not at the next login. Best effort: the screen locker
-            # watches its own file, and an older Plasma just applies it later.
+            # applies now, not at the next login. Best effort: an older Plasma
+            # just applies it later.
             for tool in ("qdbus6", "qdbus"):
                 if shutil.which(tool):
                     subprocess.run([tool, "org.kde.Solid.PowerManagement", "/org/kde/Solid/PowerManagement",
