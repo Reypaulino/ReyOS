@@ -1,0 +1,33 @@
+name: Rust Reyva preview
+on:
+  push:
+    branches: [feature/rust-reyva]
+    paths:
+      - 'tools/rust-reyva/**'
+      - 'reyos-packages/reyos-browser/files/usr/share/reyos/browser/**'
+      - 'flatpak/prepare-rust-preview.py'
+      - 'tests/test_rust_reyva.py'
+      - '.github/workflows/rust-reyva-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test offline native engine
+        run: |
+          cd tools/rust-reyva
+          cargo test --locked --offline
+          cargo build --release --locked --offline
+          cargo clippy --locked --offline --all-targets -- -D warnings
+      - name: Legacy and native parity including 150000 domains
+        env:
+          REYVA_TEST_ENGINE: ${{ github.workspace }}/tools/rust-reyva/target/release/reyva-shields-engine
+        run: |
+          python3 tests/test_reyva_core.py
+          python3 tests/test_rust_reyva.py
+          python3 -m py_compile reyos-packages/reyos-browser/files/usr/share/reyos/browser/{main,reyva_core}.py flatpak/prepare-rust-preview.py
+          python3 flatpak/prepare-rust-preview.py
