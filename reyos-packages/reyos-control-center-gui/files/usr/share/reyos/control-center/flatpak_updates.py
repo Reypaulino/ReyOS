@@ -9,6 +9,8 @@ import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import package_engine
+
 SCOPES = {
     "user": Path.home() / ".local" / "share" / "flatpak",
     "system": Path("/var/lib/flatpak"),
@@ -26,6 +28,9 @@ def _columns(cmd, timeout=90):
 
 def installed_apps():
     """{app_id: {"name", "version", "scope"}} for user and system installs."""
+    native = package_engine.installed_flatpaks()
+    if native is not None:
+        return native
     apps = {}
     for scope in SCOPES:
         for row in _columns(["flatpak", "list", "--" + scope, "--app", "--columns=application,name,version"]):
