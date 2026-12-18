@@ -145,11 +145,13 @@ fn matches_target(entry: &Entry, target: &Target) -> bool {
         });
     // Nothing but whitespace-separated optional data may follow the loader.
     // efibootmgr 18 can print optional data right after the path. After a
-    // closing File(...) anything may follow; after a bare path, only a
-    // character that cannot continue the file name (".bak", "\\x", "/x").
+    // closing File(...) the boundary is unambiguous, so anything may follow.
+    // A bare path cannot be told apart from a longer file name
+    // (BOOTX64.EFI-old), so it only matches when nothing or whitespace
+    // follows: unsure means "not ours".
     match file {
         Some(_) if rest.starts_with("/file(") => true,
-        Some(tail) => !tail.starts_with(['.', '\\', '/']),
+        Some(tail) => tail.is_empty() || tail.starts_with(char::is_whitespace),
         None => false,
     }
 }
@@ -292,21 +294,23 @@ fn target(root: &Path) -> io::Result<Target> {
 // Checks that must pass before any firmware write; also used by the preview,
 // so efi-plan reports what efi-register would actually do.
 fn preflight(state: &State, existing: Option<u16>) -> io::Result<()> {
-    if existing.is_some() {
-        return Ok(());
+    // With no usable order, writing one would make ReyOS the only (default)
+    // entry even though other systems are installed.
+    if state.order.is_empty()
+        && state
+            .entries
+            .iter()
+            .any(|(id, e)| e.active && Some(*id) != existing)
+    {
+        return Err(invalid(
+            "firmware has other boot entries but no BootOrder; inspect manually",
+        ));
     }
     // A BootOrder ID with no entry could be reused by --create-only and put
     // ReyOS ahead of the existing default.
-    if state.order.iter().any(|id| !state.entries.contains_key(id)) {
+    if existing.is_none() && state.order.iter().any(|id| !state.entries.contains_key(id)) {
         return Err(invalid(
             "firmware BootOrder lists missing entries; inspect manually",
-        ));
-    }
-    // With no usable order, writing one would make ReyOS the only (default)
-    // entry even though other systems are installed.
-    if state.order.is_empty() && state.entries.values().any(|e| e.active) {
-        return Err(invalid(
-            "firmware has other boot entries but no BootOrder; inspect manually",
         ));
     }
     Ok(())
@@ -359,12 +363,12 @@ where
             return Ok("ReyOS EFI entry already registered; boot order unchanged.".into());
         }
     }
+    if let Some(e) = blocked {
+        return Err(e);
+    }
     let id = if let Some(id) = existing {
         id
     } else {
-        if let Some(e) = blocked {
-            return Err(e);
-        }
         let part = target.partition.to_string();
         // --create-only leaves existing BootOrder in place even if the
         // subsequent verification or append fails.
@@ -575,6 +579,35 @@ mod tests {
         assert!(plan.contains("\"refused\""), "{plan}");
     }
     #[test]
+    fn preview_and_apply_agree_with_existing_entry_and_no_order() {
+        let text = format!("No BootOrder is set\nBoot0001* Windows Boot Manager\tHD(1,GPT,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,0,0)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)\n{NEW}");
+        let plan = register_entry(
+            &tgt(),
+            false,
+            || Ok(parse_state(&text).unwrap()),
+            |_| panic!("write"),
+        )
+        .unwrap();
+        assert!(plan.contains("\"refused\""), "{plan}");
+        let r = register_entry(
+            &tgt(),
+            true,
+            || Ok(parse_state(&text).unwrap()),
+            |_| panic!("write"),
+        );
+        assert!(r.is_err());
+        // Only ReyOS present and no order: appending it is fine.
+        let only = format!("No BootOrder is set\n{NEW}");
+        let plan = register_entry(
+            &tgt(),
+            false,
+            || Ok(parse_state(&only).unwrap()),
+            |_| panic!("write"),
+        )
+        .unwrap();
+        assert!(plan.contains("append-existing"), "{plan}");
+    }
+    #[test]
     fn optional_data_after_loader_still_matches() {
         let t = tgt();
         let e = |body: &str| Entry {
@@ -582,7 +615,10 @@ mod tests {
             body: body.into(),
         };
         assert!(matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)RC"), &t));
-        assert!(matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFIRC"), &t));
+        // A bare path with anything glued on is ambiguous, so it is not ours.
+        assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFIRC"), &t));
+        assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI-old"), &t));
+        assert!(matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI RC"), &t));
         assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI.bak"), &t));
     }
     #[test]
