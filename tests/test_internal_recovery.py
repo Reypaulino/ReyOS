@@ -220,6 +220,12 @@ class RecoveryConfiguration(unittest.TestCase):
                 fcntl.flock(other, fcntl.LOCK_UN)
                 with prepare.limine_lock():
                     pass
+            os.chmod(path, 0o644)                         # left by an older version
+            with patch.object(prepare,"LIMINE_LOCK",path), prepare.limine_lock():
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            fresh = str(Path(tmp)/"fresh")
+            with patch.object(prepare,"LIMINE_LOCK",fresh), prepare.limine_lock():
+                self.assertEqual(os.stat(fresh).st_mode & 0o777, 0o600)
 
     def test_runtime_hook_forgets_last_entry_before_menu(self):
         hook = (ROOT/"tools/rust-recovery/files/runtime-hook").read_text()

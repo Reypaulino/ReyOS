@@ -14,7 +14,9 @@ if len(sys.argv) != 1 or os.geteuid() != 0:
     sys.exit("Use the authenticated Control Center action, without arguments.")
 # Hold the Limine writer lock from the checks through the rewrite, and hand
 # it to the generator, so the config it rewrites is the one checked here.
-with open("/run/reyos-limine.lock", "a") as lock:
+lock_fd = os.open("/run/reyos-limine.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+os.fchmod(lock_fd, 0o600)           # root-only: nobody else can hold it
+with os.fdopen(lock_fd, "a") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     ok, reason = boot_recovery.repair_preflight()
     if not ok:

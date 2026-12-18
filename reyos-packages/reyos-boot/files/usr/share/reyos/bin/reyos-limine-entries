@@ -199,6 +199,14 @@ def main(argv):
 LOCK_PATH = "/run/reyos-limine.lock"
 
 
+def open_lock():
+    """Root-only lock file: a user able to open it could hold it forever and
+    stall the pacman hook. Also tightens a file left by an older version."""
+    fd = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    os.fchmod(fd, 0o600)
+    return fd
+
+
 def locked_main(argv):
     """Serialize with every other limine.conf writer (reyos-prepare-recovery):
     one read-modify-write at a time. A caller that validated the config under
@@ -221,7 +229,7 @@ def locked_main(argv):
             return 1
         return main(rest)
     try:
-        lock = open(LOCK_PATH, "a")
+        lock = os.fdopen(open_lock(), "a")
     except OSError:
         return main(argv)       # no writable /run (unusual chroot): as before
     with lock:
