@@ -154,15 +154,24 @@ class RecoveryConfiguration(unittest.TestCase):
             info.write_text("null")
             self.assertEqual(gen.snapshots(esp), [])
 
-    def test_orphan_images_reclaimed_but_referenced_kept(self):
+    def test_interrupted_run_reconciled_before_space_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             boot = Path(tmp)
             for g in (A, B, "reyos-recovery-2222222222222222"):
                 (boot/g).mkdir()
-            (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{A}/vmlinuz\n")
-            (boot/f"limine.conf.{A}.bak").write_text(f"path: boot():/{B}/vmlinuz\n")
-            prepare.reclaim_orphans(boot)
-            self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()), sorted([A, B]))
+            # Power lost after publishing B, before pruning A (its backup still names A).
+            (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{B}/vmlinuz\n")
+            (boot/f"limine.conf.{B}.bak").write_text(f"path: boot():/{A}/vmlinuz\n")
+            prepare.prune_old(boot, None)
+            self.assertEqual([p.name for p in boot.iterdir() if p.is_dir()], [B])
+
+    def test_reserve_errors_propagate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boot = Path(tmp)
+            (boot/"vmlinuz-linux").write_bytes(b"k")
+            with patch.object(Path, "stat", side_effect=OSError("io error")):
+                with self.assertRaises(OSError):
+                    prepare.update_reserve(boot)
 
     def test_shares_lock_with_limine_generator(self):
         generator = (ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries").read_text()

@@ -67,15 +67,13 @@ def update_reserve(boot=BOOT):
     """Free space the ESP must keep after recovery is added: enough for
     mkinitcpio/kernel updates to write a new copy of every existing kernel
     and initramfs (they are written before the old ones are replaced),
-    plus margin; never less than 256 MiB."""
+    plus margin; never less than 256 MiB. Errors propagate: an unknown
+    size must not shrink the reserve."""
     total = 0
     for pattern in ("vmlinuz-*", "initramfs-*.img"):
         for f in boot.glob(pattern):
-            try:
-                if f.is_file():
-                    total += f.stat().st_size
-            except OSError:
-                continue
+            if f.is_file():
+                total += f.stat().st_size
     return max(256 * MIB, total + 64 * MIB)
 
 
@@ -86,19 +84,6 @@ def generations(boot, text):
             if d.is_dir() and not d.is_symlink() and GENERATION.fullmatch(d.name.lower())]
     refs = {m.lower() for m in re.findall(r"reyos-recovery-[0-9a-f]{16}", text, re.I)}
     return dirs, refs
-
-
-def reclaim_orphans(boot):
-    """Remove managed generations referenced by no menu or backup file.
-    Caller holds the Limine lock."""
-    texts = [f.read_text(errors="replace") for f in
-             [boot/"limine.conf", boot/"limine.conf.reyos-bak", *boot.glob("limine.conf.*.bak")]
-             if f.is_file()]
-    dirs, refs = generations(boot, "\n".join(texts))
-    for d in dirs:
-        if d.name.lower() not in refs:
-            shutil.rmtree(d)
-    directory_sync(boot)
 
 
 def tree_size(path):
@@ -118,7 +103,8 @@ def prune_old(boot, keep):
     for f in backups[1:]:
         f.unlink()
     dirs, refs = generations(boot, (boot/"limine.conf").read_text(errors="replace"))
-    refs.add(keep.lower())
+    if keep:
+        refs.add(keep.lower())
     for d in dirs:
         if d.name.lower() not in refs:
             shutil.rmtree(d)
@@ -216,11 +202,13 @@ def prepare():
         for required in ("usr/bin/reyos-recovery-console","hooks/reyos-recovery"):
             if not any(x.strip().lstrip("/").removeprefix("./") == required for x in listing.splitlines()):
                 raise RuntimeError(f"Recovery archive missing {required}")
-        # An interrupted earlier run can leave an image nothing references
-        # (not the menu, not any backup). Removing it breaks nothing, and
-        # without it a full ESP could refuse every later attempt.
+        # Bring the ESP to the state a finished run leaves (in case an
+        # earlier run was interrupted before its cleanup): only the image the
+        # live menu uses, and the newest backup. Without this a full ESP
+        # could refuse every later attempt.
         with limine_lock():
-            reclaim_orphans(BOOT)
+            prune_old(BOOT, None)
+            directory_sync(BOOT)
         # Copy the matching kernel from the exact module tree used for mkinitcpio.
         kernel_file = kernel/"vmlinuz"
         needed = image.stat().st_size+kernel_file.stat().st_size+len(new_content)+len(original)

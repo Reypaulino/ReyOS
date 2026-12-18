@@ -107,7 +107,9 @@ configured to compile the Rust menu; check actual workflow status.
 
 ## EFI space
 
-Nothing is deleted before the new entry is live. Afterwards only the recovery
+Each run first brings the ESP to the state a finished run leaves (in case an
+earlier one was interrupted); the new image is built and published before
+anything else is removed. Afterwards only the recovery
 image the live menu uses is kept (one generation) plus the newest recovery
 config backup. A restored older backup may show a recovery entry whose image
 is gone; its ReyOS entries still boot, and preparing again fixes it. It refuses
