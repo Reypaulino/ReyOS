@@ -141,6 +141,13 @@ def repair_preflight():
     return True, "Refreshes existing ReyOS Limine menu entries only. Other EFI loaders are not reinstalled."
 
 
+def repair_preview_allowed():
+    if os.environ.get("REYOS_ENABLE_BOOT_REPAIR") != "1":
+        return False, ("Menu refresh is experimental. Enable REYOS_ENABLE_BOOT_REPAIR=1 only "
+                       "in a backed-up test installation. Diagnostics remain available.")
+    return repair_preflight()
+
+
 def diagnostics():
     live = _live()
     uefi = Path("/sys/firmware/efi").is_dir()
@@ -160,7 +167,7 @@ def diagnostics():
     verify = _run(["/usr/bin/findmnt", "--verify"])
     fstab = ("No issues reported" if verify and verify.returncode == 0
              else "Verification reported issues or could not run; review fstab from the correct installed system.")
-    eligible, why = repair_preflight()
+    eligible, why = repair_preview_allowed()
     notes = []
     if live:
         notes.append("Live/recovery session: the running root is not necessarily the installed ReyOS or Ubuntu partition.")
