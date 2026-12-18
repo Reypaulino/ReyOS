@@ -37,6 +37,33 @@ def _read(path):
         return ""
 
 
+def kernel_image_ok(path):
+    """A complete x86 bzImage: boot-protocol header present and the file at
+    least as long as the header says (setup sectors + protected-mode code).
+    Catches a truncated or empty vmlinuz from an interrupted write."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(0x210)
+            size = os.fstat(f.fileno()).st_size
+    except OSError:
+        return False
+    if len(head) < 0x210 or head[0x202:0x206] != b"HdrS":
+        return False
+    setup_sects = head[0x1F1] or 4
+    syssize = int.from_bytes(head[0x1F4:0x1F8], "little")
+    return syssize > 0 and size >= (setup_sects + 1) * 512 + syssize * 16
+
+
+def initramfs_ok(path):
+    """mkinitcpio writes in place when the ESP is tight, so an interrupted
+    update can leave a truncated archive: list the whole of it."""
+    try:
+        return subprocess.run(["lsinitcpio", "-l", str(path)], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=ENV, timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _is_reyos():
     return bool(re.search(r'^ID=(?:"reyos"|reyos)$', _read("/etc/os-release"), re.M))
 
@@ -308,6 +335,12 @@ def repair_preflight():
         images_present = False
     if not images_present:
         return False, "Normal kernel or initramfs missing; use interrupted-update/offline recovery."
+    # Contents too, where readable (an admin-only ESP is checked again when the
+    # privileged helper re-runs this preflight as root).
+    kernel, initramfs = Path("/boot/vmlinuz-linux"), Path("/boot/initramfs-linux.img")
+    if (os.access(kernel, os.R_OK) and not kernel_image_ok(kernel)) or \
+            (os.access(initramfs, os.R_OK) and not initramfs_ok(initramfs)):
+        return False, "Normal kernel or initramfs is damaged; use interrupted-update/offline recovery."
     if not all(os.access(p, os.X_OK) for p in (LIMINE_TOOL, REPAIR_TOOL, "/usr/bin/pkexec")):
         return False, "Install the reviewed recovery package and existing ReyOS boot tools first."
     return True, "Refreshes existing ReyOS Limine menu entries only. Other EFI loaders are not reinstalled."

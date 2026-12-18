@@ -222,5 +222,29 @@ class RecoveryTests(unittest.TestCase):
             launch.assert_not_called()
 
 
+
+class ImageValidation(unittest.TestCase):
+    def test_kernel_image_header_and_length(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            k = Path(tmp)/"vmlinuz"
+            head = bytearray(0x210)
+            head[0x1F1] = 3                                      # setup sectors
+            head[0x1F4:0x1F8] = (1000).to_bytes(4, "little")      # 16-byte paragraphs
+            head[0x202:0x206] = b"HdrS"
+            full = (3 + 1) * 512 + 1000 * 16
+            k.write_bytes(bytes(head) + b"\0" * (full - len(head)))
+            self.assertTrue(recovery.kernel_image_ok(k))
+            k.write_bytes(bytes(head) + b"\0" * (full - len(head) - 1))   # one byte short
+            self.assertFalse(recovery.kernel_image_ok(k))
+            k.write_bytes(b"")
+            self.assertFalse(recovery.kernel_image_ok(k))
+            self.assertFalse(recovery.kernel_image_ok(Path(tmp)/"absent"))
+
+    def test_initramfs_check_fails_closed(self):
+        from unittest import mock
+        with mock.patch.object(recovery.subprocess, "run", side_effect=OSError(2, "no lsinitcpio")):
+            self.assertFalse(recovery.initramfs_ok("/boot/initramfs-linux.img"))
+
 if __name__ == "__main__":
     unittest.main()

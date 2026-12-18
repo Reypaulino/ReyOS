@@ -100,11 +100,10 @@ MODULES_DIR = Path("/usr/lib/modules")
 
 
 def initramfs_ok(path):
-    """mkinitcpio writes in place when the ESP is tight, so an interrupted
-    update can leave a truncated image whose size would understate the
-    reserve: list the whole archive (decompresses it)."""
-    return subprocess.run(["lsinitcpio", "-l", str(path)], stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, env=ENV, timeout=120).returncode == 0
+    """Shared with menu repair (boot_recovery): a truncated nonempty archive
+    would understate the reserve."""
+    import boot_recovery
+    return boot_recovery.initramfs_ok(path)
 
 
 def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR, valid=initramfs_ok):
@@ -160,7 +159,8 @@ def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR, val
             name = w[6:].lower()
             if name not in present or (fnmatch.fnmatchcase(name, "initramfs-*.img") and not valid(present[name])):
                 missing.append(w[6:])
-        if preset.name.lower() == wanted[0][6:].lower().replace("vmlinuz-", "", 1) + ".preset":
+        # /etc is case-sensitive: the kernel package's hook regenerates exactly <pkgbase>.preset.
+        if preset.name == wanted[0][6:].replace("vmlinuz-", "", 1) + ".preset":
             covered.add(wanted[0][6:].lower())
     # Every installed kernel package needs its preset, or its images go unchecked.
     for base in sorted(modules.glob("*/pkgbase")):
@@ -300,6 +300,9 @@ def prepare():
             if not any(x.strip().lstrip("/").removeprefix("./") == required for x in listing.splitlines()):
                 raise RuntimeError(f"Recovery archive missing {required}")
         kernel_file = kernel/"vmlinuz"
+        if not boot_recovery.kernel_image_ok(kernel_file):
+            raise RuntimeError("The installed LTS kernel file is damaged; reinstall linux-lts first. "
+                               "The menu was not changed.")
         needed = image.stat().st_size+kernel_file.stat().st_size+len(new_content)+len(original)
         # Same lock as reyos-limine-entries: no menu regeneration can read the
         # old config and publish it over ours (restoring references to images

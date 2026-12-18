@@ -225,6 +225,10 @@ class RecoveryConfiguration(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "linux has no mkinitcpio preset"):
                 prepare.missing_boot_images(boot, presets, mods, ok)
             (presets/"custom.preset").rename(presets/"linux.preset")
+            (presets/"linux.preset").rename(presets/"Linux.preset")    # /etc is case-sensitive
+            with self.assertRaisesRegex(RuntimeError, "linux has no mkinitcpio preset"):
+                prepare.missing_boot_images(boot, presets, mods, ok)
+            (presets/"Linux.preset").rename(presets/"linux.preset")
             (mods/"zen").mkdir(); (mods/"zen"/"pkgbase").write_text("linux-zen\n")
             with self.assertRaisesRegex(RuntimeError, "linux-zen has no mkinitcpio preset"):
                 prepare.missing_boot_images(boot, presets, mods, ok)
