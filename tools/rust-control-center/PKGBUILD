@@ -1,6 +1,6 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-control-center-engine
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Optional read-only Rust backend for ReyOS Control Center"
 arch=('x86_64')
