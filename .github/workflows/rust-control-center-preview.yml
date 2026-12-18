@@ -10,6 +10,7 @@ on:
       - 'tests/test_cleanup_safety.py'
       - 'tests/test_boot_recovery.py'
       - 'tests/test_internal_recovery.py'
+      - 'tests/test_gpu_diagnostics.py'
       - '.github/workflows/rust-control-center-preview.yml'
   workflow_dispatch:
 
@@ -42,8 +43,9 @@ jobs:
           python3 tests/test_cleanup_safety.py
           python3 tests/test_boot_recovery.py
           python3 tests/test_internal_recovery.py
+          python3 tests/test_gpu_diagnostics.py
           python3 -m py_compile tools/rust-recovery/files/prepare-recovery
           bash -n tools/rust-recovery/PKGBUILD tools/rust-recovery/files/install-hook tools/rust-recovery/files/runtime-hook
-          python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/{main,flatpak_updates,rust_engine,boot_recovery}.py
+          python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/{main,flatpak_updates,rust_engine,boot_recovery,gpu_diagnostics}.py
           bash -n tools/rust-control-center/PKGBUILD
           bash -n reyos-packages/reyos-control-center-gui/PKGBUILD
