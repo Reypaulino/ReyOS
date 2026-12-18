@@ -81,6 +81,11 @@ class RecoveryConfiguration(unittest.TestCase):
             self.assertEqual(prepare.update_reserve(boot), 300 * prepare.MIB + 3 * 1024 + 64 * prepare.MIB)
             snapshots = (ROOT/"reyos-packages/reyos-base/files/usr/share/reyos/bin/reyos-snapshots").read_text()
             self.assertIn(f"KEEP = {prepare.SNAPSHOT_KEEP}\n", snapshots)
+            # FAT is case-insensitive: a restored upper-case name still counts.
+            (boot/"INITRAMFS-LINUX.IMG").write_bytes(b"i" * 2048)
+            self.assertEqual(prepare.update_reserve(boot),
+                             300 * prepare.MIB + 3 * 1024 + 3 * 2048 + 64 * prepare.MIB)
+            (boot/"INITRAMFS-LINUX.IMG").unlink()
             self.assertIn("KERNEL = (" + ", ".join(f'"{k}"' for k in prepare.SNAPSHOT_KERNEL) + ")", snapshots)
             C = "reyos-recovery-1111111111111111"
             for g in (A, B, C):

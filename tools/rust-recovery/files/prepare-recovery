@@ -78,8 +78,9 @@ def update_reserve(boot=BOOT):
     total = 0
     with os.scandir(boot) as entries:
         for entry in entries:
-            if not (fnmatch.fnmatchcase(entry.name, "vmlinuz-*")
-                    or fnmatch.fnmatchcase(entry.name, "initramfs-*.img")):
+            name = entry.name.lower()       # FAT is case-insensitive
+            if not (fnmatch.fnmatchcase(name, "vmlinuz-*")
+                    or fnmatch.fnmatchcase(name, "initramfs-*.img")):
                 continue
             info = os.stat(entry.path, follow_symlinks=False)
             if stat_mod.S_ISREG(info.st_mode):
@@ -87,7 +88,7 @@ def update_reserve(boot=BOOT):
                 # reyos-snapshots copies these to the ESP before each update
                 # (keeping only its own 64 MiB margin) and retains up to
                 # SNAPSHOT_KEEP copies: reserve room for all of them.
-                if entry.name in SNAPSHOT_KERNEL:
+                if name in SNAPSHOT_KERNEL:
                     total += SNAPSHOT_KEEP * info.st_size
     return max(256 * MIB, total + 64 * MIB)
 
