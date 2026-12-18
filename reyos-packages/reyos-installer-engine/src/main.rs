@@ -4,9 +4,9 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+mod eac;
 mod efi;
 mod partitions;
-mod eac;
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -56,7 +56,13 @@ fn run() -> io::Result<String> {
 
 fn main() -> std::process::ExitCode {
     match run() {
-        Ok(result) => { println!("{result}"); std::process::ExitCode::SUCCESS }
-        Err(err) => { eprintln!("reyos-installer-engine: {err}"); std::process::ExitCode::FAILURE }
+        Ok(result) => {
+            println!("{result}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("reyos-installer-engine: {err}");
+            std::process::ExitCode::FAILURE
+        }
     }
 }

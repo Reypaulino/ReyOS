@@ -31,9 +31,14 @@ struct State {
 }
 
 fn guid(text: &str) -> bool {
-    text.len() == 36 && text.bytes().enumerate().all(|(i, b)| {
-        if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() }
-    })
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
 }
 
 fn parse_id(text: &str) -> io::Result<u16> {
@@ -55,17 +60,31 @@ fn parse_state(text: &str) -> io::Result<State> {
                 return Err(invalid("ambiguous firmware boot order"));
             }
             let raw = raw.trim();
-            let order = if raw.is_empty() { vec![] } else {
-                raw.split(',').map(|s| parse_id(s.trim())).collect::<io::Result<Vec<_>>>()?
+            let order = if raw.is_empty() {
+                vec![]
+            } else {
+                raw.split(',')
+                    .map(|s| parse_id(s.trim()))
+                    .collect::<io::Result<Vec<_>>>()?
             };
             found_order = Some(order);
         } else if let Some(raw) = line.strip_prefix("Boot") {
-            let Some(id) = raw.get(..4).filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit())) else { continue };
+            let Some(id) = raw
+                .get(..4)
+                .filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))
+            else {
+                continue;
+            };
             let rest = &raw[4..];
-            if !rest.starts_with('*') && !rest.starts_with(' ') && !rest.starts_with('\t') { continue; }
+            if !rest.starts_with('*') && !rest.starts_with(' ') && !rest.starts_with('\t') {
+                continue;
+            }
             let active = rest.starts_with('*');
             let body = rest.trim_start_matches('*').trim().to_owned();
-            if entries.insert(parse_id(id)?, Entry { active, body }).is_some() {
+            if entries
+                .insert(parse_id(id)?, Entry { active, body })
+                .is_some()
+            {
                 return Err(invalid("ambiguous firmware entries"));
             }
         }
@@ -81,33 +100,82 @@ fn parse_state(text: &str) -> io::Result<State> {
 }
 
 fn matches_target(entry: &Entry, target: &Target) -> bool {
-    if !entry.active { return false; }
+    if !entry.active {
+        return false;
+    }
     let body = entry.body.as_str();
     // efibootmgr usually separates label/device path with a tab; older
     // versions use spaces. Only match the exact label and GPT identity.
-    let label = body.split_once('\t').map(|(label, _)| label.trim())
+    let label = body
+        .split_once('\t')
+        .map(|(label, _)| label.trim())
         .or_else(|| body.split_once(" HD(").map(|(label, _)| label.trim()));
-    if label != Some("ReyOS") { return false; }
-    let body = body.to_ascii_lowercase();
-    let hd = format!("hd({},gpt,{},", target.partition, target.uuid.to_ascii_lowercase());
-    let file = format!("file({})", LOADER.to_ascii_lowercase());
-    body.contains(&hd) && body.contains(&file)
+    let Some(label) = label else { return false };
+    if label != "ReyOS" {
+        return false;
+    }
+    // The device path must START with the target's HD() node and be followed
+    // directly by the loader, so text elsewhere (optional data, other nodes)
+    // can never make an entry match. Both efibootmgr styles are accepted:
+    // ".../File(\EFI\BOOT\BOOTX64.EFI)" and ".../\EFI\BOOT\BOOTX64.EFI".
+    let path = body[label.len()..].trim_start().to_ascii_lowercase();
+    let Some(args) = path.strip_prefix("hd(") else {
+        return false;
+    };
+    let Some(close) = args.find(')') else {
+        return false;
+    };
+    let fields: Vec<&str> = args[..close].split(',').map(str::trim).collect();
+    if fields.len() < 3
+        || fields[0] != target.partition.to_string()
+        || fields[1] != "gpt"
+        || fields[2] != target.uuid.to_ascii_lowercase()
+    {
+        return false;
+    }
+    let rest = &args[close + 1..];
+    let loader = LOADER.to_ascii_lowercase();
+    let file = rest
+        .strip_prefix("/file(")
+        .and_then(|r| r.strip_prefix(loader.as_str()))
+        .and_then(|r| r.strip_prefix(')'))
+        .or_else(|| {
+            rest.strip_prefix('/')
+                .and_then(|r| r.strip_prefix(loader.as_str()))
+        });
+    // Nothing but whitespace-separated optional data may follow the loader.
+    matches!(file, Some(tail) if tail.is_empty() || tail.starts_with(char::is_whitespace))
 }
 
 fn candidate(state: &State, target: &Target) -> Option<u16> {
     // Prefer an existing active matching entry already in the boot order.
-    state.order.iter().copied().find(|id| matches!(state.entries.get(id), Some(e) if matches_target(e, target)))
-        .or_else(|| state.entries.iter().find_map(|(id, e)| matches_target(e, target).then_some(*id)))
+    state
+        .order
+        .iter()
+        .copied()
+        .find(|id| matches!(state.entries.get(id), Some(e) if matches_target(e, target)))
+        .or_else(|| {
+            state
+                .entries
+                .iter()
+                .find_map(|(id, e)| matches_target(e, target).then_some(*id))
+        })
 }
 
 fn append_order(state: &State, id: u16) -> Vec<u16> {
     let mut order = state.order.clone();
-    if !order.contains(&id) { order.push(id); }
+    if !order.contains(&id) {
+        order.push(id);
+    }
     order
 }
 
 fn order_text(order: &[u16]) -> String {
-    order.iter().map(|id| format!("{id:04X}")).collect::<Vec<_>>().join(",")
+    order
+        .iter()
+        .map(|id| format!("{id:04X}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn one_line(text: String) -> io::Result<String> {
@@ -132,41 +200,91 @@ fn block_device(path: &Path) -> io::Result<PathBuf> {
 
 fn target(root: &Path) -> io::Result<Target> {
     if !root.is_absolute() || root == Path::new("/") {
-        return Err(invalid("installer requires an explicit mounted target root"));
+        return Err(invalid(
+            "installer requires an explicit mounted target root",
+        ));
     }
     let root = fs::canonicalize(root)?;
-    if root == Path::new("/") { return Err(invalid("refusing live root")); }
+    if root == Path::new("/") {
+        return Err(invalid("refusing live root"));
+    }
     let boot = root.join("boot");
-    if fs::canonicalize(&boot)? != boot { return Err(invalid("target boot is not a real directory")); }
-    let boot_text = boot.to_str().ok_or_else(|| invalid("invalid target path"))?;
+    if fs::canonicalize(&boot)? != boot {
+        return Err(invalid("target boot is not a real directory"));
+    }
+    let boot_text = boot
+        .to_str()
+        .ok_or_else(|| invalid("invalid target path"))?;
     // --mountpoint is exact: a parent/root mount is not sufficient.
-    let source = one_line(command("/usr/bin/findmnt", &["-nr", "-o", "SOURCE", "--mountpoint", boot_text])?)?;
-    let fs_type = one_line(command("/usr/bin/findmnt", &["-nr", "-o", "FSTYPE", "--mountpoint", boot_text])?)?;
-    if fs_type != "vfat" { return Err(invalid("target /boot is not a FAT EFI system partition")); }
+    let source = one_line(command(
+        "/usr/bin/findmnt",
+        &["-nr", "-o", "SOURCE", "--mountpoint", boot_text],
+    )?)?;
+    let fs_type = one_line(command(
+        "/usr/bin/findmnt",
+        &["-nr", "-o", "FSTYPE", "--mountpoint", boot_text],
+    )?)?;
+    if fs_type != "vfat" {
+        return Err(invalid("target /boot is not a FAT EFI system partition"));
+    }
     let device = block_device(Path::new(&source))?;
-    let dev = device.to_str().ok_or_else(|| invalid("invalid block device"))?;
+    let dev = device
+        .to_str()
+        .ok_or_else(|| invalid("invalid block device"))?;
     if lsblk(dev, "TYPE")? != "part" || !lsblk(dev, "PARTTYPE")?.eq_ignore_ascii_case(ESP_TYPE) {
         return Err(invalid("target is not a GPT EFI system partition"));
     }
     let uuid = lsblk(dev, "PARTUUID")?;
-    if !guid(&uuid) { return Err(invalid("invalid EFI partition UUID")); }
-    let name = device.file_name().and_then(|name| name.to_str()).ok_or_else(|| invalid("invalid block name"))?;
-    let partition: u32 = fs::read_to_string(Path::new("/sys/class/block").join(name).join("partition"))?
-        .trim().parse().map_err(|_| invalid("invalid partition number"))?;
-    if partition == 0 { return Err(invalid("invalid partition number")); }
+    if !guid(&uuid) {
+        return Err(invalid("invalid EFI partition UUID"));
+    }
+    let name = device
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("invalid block name"))?;
+    let partition: u32 =
+        fs::read_to_string(Path::new("/sys/class/block").join(name).join("partition"))?
+            .trim()
+            .parse()
+            .map_err(|_| invalid("invalid partition number"))?;
+    if partition == 0 {
+        return Err(invalid("invalid partition number"));
+    }
     let parent = lsblk(dev, "PKNAME")?;
-    if parent.contains('/') || parent == "." || parent == ".." { return Err(invalid("invalid parent disk")); }
+    if parent.contains('/') || parent == "." || parent == ".." {
+        return Err(invalid("invalid parent disk"));
+    }
     let disk = block_device(&Path::new("/dev").join(parent))?;
-    let disk = disk.to_str().ok_or_else(|| invalid("invalid disk path"))?.to_owned();
-    if lsblk(&disk, "TYPE")? != "disk" { return Err(invalid("unsupported EFI parent device")); }
+    let disk = disk
+        .to_str()
+        .ok_or_else(|| invalid("invalid disk path"))?
+        .to_owned();
+    if lsblk(&disk, "TYPE")? != "disk" {
+        return Err(invalid("unsupported EFI parent device"));
+    }
     let loader = boot.join("EFI/BOOT/BOOTX64.EFI");
     if !fs::canonicalize(&loader)?.starts_with(&boot) || !fs::metadata(&loader)?.is_file() {
         return Err(invalid("missing target EFI loader"));
     }
     let mut magic = [0; 2];
-    fs::File::open(loader)?.read_exact(&mut magic)?;
-    if &magic != b"MZ" { return Err(invalid("invalid EFI executable header")); }
-    Ok(Target { disk, partition, uuid })
+    fs::File::open(&loader)?.read_exact(&mut magic)?;
+    if &magic != b"MZ" {
+        return Err(invalid("invalid EFI executable header"));
+    }
+    // On a shared ESP the fallback path may hold another OS's loader (Ubuntu's
+    // shim, Windows). Only register it if it is byte-identical to the Limine
+    // loader the target system ships, which is what the installer copied there.
+    let packaged = root.join("usr/share/limine/BOOTX64.EFI");
+    if fs::read(&loader)? != fs::read(&packaged)? {
+        return Err(invalid(
+            "EFI fallback loader is not ReyOS's Limine loader; not registering",
+        ));
+    }
+    Ok(Target {
+        disk,
+        partition,
+        uuid,
+    })
 }
 
 fn read_state() -> io::Result<State> {
@@ -175,8 +293,16 @@ fn read_state() -> io::Result<State> {
 
 // Injectable command/read boundary lets us test every decision with fixture
 // states and capture writes without accessing firmware.
-fn register_entry<R, W>(target: &Target, apply: bool, mut read: R, mut write: W) -> io::Result<String>
-where R: FnMut() -> io::Result<State>, W: FnMut(&[&str]) -> io::Result<()> {
+fn register_entry<R, W>(
+    target: &Target,
+    apply: bool,
+    mut read: R,
+    mut write: W,
+) -> io::Result<String>
+where
+    R: FnMut() -> io::Result<State>,
+    W: FnMut(&[&str]) -> io::Result<()>,
+{
     let before = read()?;
     let existing = candidate(&before, target);
     if !apply {
@@ -189,29 +315,87 @@ where R: FnMut() -> io::Result<State>, W: FnMut(&[&str]) -> io::Result<()> {
             quote(action), quote(&target.disk), target.partition, quote(&target.uuid), quote(&order_text(&before.order))));
     }
     if let Some(id) = existing {
-        if before.order.contains(&id) { return Ok("ReyOS EFI entry already registered; boot order unchanged.".into()); }
+        if before.order.contains(&id) {
+            return Ok("ReyOS EFI entry already registered; boot order unchanged.".into());
+        }
     }
     let id = if let Some(id) = existing {
         id
     } else {
+        // A BootOrder ID with no entry could be reused by --create-only and put
+        // ReyOS ahead of the existing default.
+        if before
+            .order
+            .iter()
+            .any(|id| !before.entries.contains_key(id))
+        {
+            return Err(invalid(
+                "firmware BootOrder lists missing entries; inspect manually",
+            ));
+        }
         let part = target.partition.to_string();
         // --create-only leaves existing BootOrder in place even if the
         // subsequent verification or append fails.
-        write(&["--create-only", "--disk", &target.disk, "--part", &part, "--label", "ReyOS", "--loader", LOADER])?;
+        write(&[
+            "--create-only",
+            "--disk",
+            &target.disk,
+            "--part",
+            &part,
+            "--label",
+            "ReyOS",
+            "--loader",
+            LOADER,
+        ])?;
         let after = read()?;
-        if after.order != before.order { return Err(invalid("firmware boot order changed unexpectedly; inspect manually")); }
-        let added = after.entries.iter().filter(|(id, e)| !before.entries.contains_key(*id) && matches_target(e, target))
-            .map(|(id, _)| *id).collect::<Vec<_>>();
-        if added.len() != 1 { return Err(invalid("could not identify exactly one new EFI entry; inspect manually")); }
+        if after.order != before.order {
+            return Err(invalid(
+                "firmware boot order changed unexpectedly; inspect manually",
+            ));
+        }
+        let added = after
+            .entries
+            .iter()
+            .filter(|(id, e)| !before.entries.contains_key(*id) && matches_target(e, target))
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        if added.len() != 1 {
+            return Err(invalid(
+                "could not identify exactly one new EFI entry; inspect manually",
+            ));
+        }
         added[0]
     };
+    if before.order.contains(&id) && existing.is_none() {
+        return Err(invalid("new entry reused a BootOrder ID; inspect manually"));
+    }
     let fresh = read()?;
-    if fresh.order != before.order || !matches!(fresh.entries.get(&id), Some(e) if matches_target(e, target)) {
-        return Err(invalid("firmware changed during registration; leaving entries untouched"));
+    if fresh.order != before.order
+        || !matches!(fresh.entries.get(&id), Some(e) if matches_target(e, target))
+    {
+        return Err(invalid(
+            "firmware changed during registration; leaving entries untouched",
+        ));
+    }
+    // With no usable order, writing one would make ReyOS the only (default)
+    // entry even though other systems are installed.
+    if fresh.order.is_empty()
+        && fresh
+            .entries
+            .iter()
+            .any(|(other, e)| *other != id && e.active)
+    {
+        return Err(invalid(
+            "firmware has other boot entries but no BootOrder; inspect manually",
+        ));
     }
     let order = append_order(&fresh, id);
     write(&["--bootorder", &order_text(&order)])?;
-    if read()?.order != order { return Err(invalid("firmware did not retain requested boot order; inspect manually")); }
+    if read()?.order != order {
+        return Err(invalid(
+            "firmware did not retain requested boot order; inspect manually",
+        ));
+    }
     Ok("ReyOS added to firmware boot order; previous entries and default preserved.".into())
 }
 
@@ -229,37 +413,149 @@ pub fn register(root: &Path, apply: bool) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn tgt() -> Target { Target { disk: "/dev/nvme0n1".into(), partition: 2, uuid: "12345678-1234-1234-1234-123456789abc".into() } }
+    fn tgt() -> Target {
+        Target {
+            disk: "/dev/nvme0n1".into(),
+            partition: 2,
+            uuid: "12345678-1234-1234-1234-123456789abc".into(),
+        }
+    }
     fn state(order: &str, extra: &str) -> State {
         parse_state(&format!("BootCurrent: 0001\nBootOrder: {order}\nBoot0001* ubuntu\tHD(1,GPT,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,0,0)/File(\\EFI\\ubuntu\\shimx64.efi)\nBoot0002* ReyOS\tHD(2,GPT,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)\n{extra}")).unwrap()
     }
     const NEW: &str = "Boot0003* ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)\n";
     #[test]
     fn exact_partition_and_default_preserved() {
-        let mut states = [state("0001,0002", ""), state("0001,0002", NEW), state("0001,0002", NEW), state("0001,0002,0003", NEW)].into_iter();
+        let mut states = [
+            state("0001,0002", ""),
+            state("0001,0002", NEW),
+            state("0001,0002", NEW),
+            state("0001,0002,0003", NEW),
+        ]
+        .into_iter();
         let mut writes: Vec<Vec<String>> = vec![];
-        register_entry(&tgt(), true, || Ok(states.next().unwrap()), |args| {
-            writes.push(args.iter().map(|s| s.to_string()).collect()); Ok(())
-        }).unwrap();
+        register_entry(
+            &tgt(),
+            true,
+            || Ok(states.next().unwrap()),
+            |args| {
+                writes.push(args.iter().map(|s| s.to_string()).collect());
+                Ok(())
+            },
+        )
+        .unwrap();
         assert_eq!(writes[0][0], "--create-only");
         assert_eq!(writes[1], ["--bootorder", "0001,0002,0003"]);
         assert_eq!(writes.len(), 2);
     }
     #[test]
     fn no_write_for_existing_or_preview() {
-        register_entry(&tgt(), true, || Ok(state("0001,0003", NEW)), |_| panic!("write")).unwrap();
-        let result = register_entry(&tgt(), false, || Ok(state("0001,0002", "")), |_| panic!("write")).unwrap();
+        register_entry(
+            &tgt(),
+            true,
+            || Ok(state("0001,0003", NEW)),
+            |_| panic!("write"),
+        )
+        .unwrap();
+        let result = register_entry(
+            &tgt(),
+            false,
+            || Ok(state("0001,0002", "")),
+            |_| panic!("write"),
+        )
+        .unwrap();
         assert!(result.contains("create-and-append"));
     }
     #[test]
     fn create_failure_or_changed_order_never_appends() {
         let mut states = [state("0001,0002", ""), state("0002,0001", NEW)].into_iter();
         let mut count = 0;
-        assert!(register_entry(&tgt(), true, || Ok(states.next().unwrap()), |_| { count += 1; Ok(()) }).is_err());
+        assert!(register_entry(
+            &tgt(),
+            true,
+            || Ok(states.next().unwrap()),
+            |_| {
+                count += 1;
+                Ok(())
+            }
+        )
+        .is_err());
         assert_eq!(count, 1);
         let mut count = 0;
-        assert!(register_entry(&tgt(), true, || Ok(state("0001,0002", "")), |_| { count += 1; Err(invalid("write failed")) }).is_err());
+        assert!(register_entry(
+            &tgt(),
+            true,
+            || Ok(state("0001,0002", "")),
+            |_| {
+                count += 1;
+                Err(invalid("write failed"))
+            }
+        )
+        .is_err());
         assert_eq!(count, 1);
         assert!(parse_state("Boot0001* Windows").is_err());
+    }
+    #[test]
+    fn stale_boot_order_id_refused() {
+        // 0003 is in BootOrder but has no entry: creating could reuse it.
+        let mut count = 0;
+        let r = register_entry(
+            &tgt(),
+            true,
+            || Ok(state("0003,0001", "")),
+            |_| {
+                count += 1;
+                Ok(())
+            },
+        );
+        assert!(r.is_err());
+        assert_eq!(count, 0);
+    }
+    #[test]
+    fn missing_boot_order_with_other_systems_refused() {
+        let no_order = "No BootOrder is set; firmware will attempt recovery\nBoot0001* Windows Boot Manager\tHD(1,GPT,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,0,0)/File(\\EFI\\Microsoft\\Boot\\bootmgfw.efi)\n";
+        let mut states = [
+            parse_state(no_order).unwrap(),
+            parse_state(&format!("{no_order}{NEW}")).unwrap(),
+            parse_state(&format!("{no_order}{NEW}")).unwrap(),
+        ]
+        .into_iter();
+        let mut writes: Vec<String> = vec![];
+        let r = register_entry(
+            &tgt(),
+            true,
+            || Ok(states.next().unwrap()),
+            |a| {
+                writes.push(a[0].to_string());
+                Ok(())
+            },
+        );
+        assert!(r.is_err());
+        assert!(!writes.iter().any(|w| w == "--bootorder"));
+    }
+    #[test]
+    fn misleading_device_paths_do_not_match() {
+        let t = tgt();
+        let e = |body: &str| Entry {
+            active: true,
+            body: body.into(),
+        };
+        // Right HD node but a different loader, with the real loader only in optional data.
+        assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\ubuntu\\shimx64.efi) File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
+        // Target HD text appears only after another node.
+        assert!(!matches_target(&e("ReyOS\tPciRoot(0x0)/HD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
+        // Wrong partition number.
+        assert!(!matches_target(&e("ReyOS\tHD(3,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
+        // Label must be exact.
+        assert!(!matches_target(&e("ReyOS old\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
+        // Both efibootmgr output styles match.
+        assert!(matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)"), &t));
+        assert!(matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789ABC,0x800,0x100000)/\\EFI\\BOOT\\BOOTX64.EFI"), &t));
+    }
+    #[test]
+    fn malformed_firmware_output_rejected() {
+        assert!(parse_state("").is_err());
+        assert!(parse_state("BootOrder: 0001,zz\n").is_err());
+        assert!(parse_state("BootOrder: 0001\nBootOrder: 0002\n").is_err());
     }
 }

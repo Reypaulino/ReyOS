@@ -59,11 +59,14 @@ class InstallerTests(unittest.TestCase):
         denied = subprocess.run([NATIVE, "efi-register", "/", "--apply"], capture_output=True, timeout=5)
         self.assertNotEqual(denied.returncode, 0)
         result = subprocess.run([NATIVE, "partitions"], capture_output=True, text=True, timeout=5)
-        if result.returncode == 0:
+        has_sysfs = os.path.isdir("/sys/class/block") and bool(os.listdir("/sys/class/block"))
+        if has_sysfs:
+            # A real sysfs is present: the read-only report must succeed.
+            self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["schema"], 1)
         else:
+            # Only a container without sysfs may fail, and only with a clear error.
             self.assertIn("reyos-installer-engine:", result.stderr)
-            # CI containers need not have a complete sysfs mount.
 
 
 if __name__ == "__main__":
