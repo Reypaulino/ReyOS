@@ -6,6 +6,7 @@ notifier) does, so it needs no password and doesn't touch pacman's own sync
 databases. "Update all" then installs everything through the update channel
 in one transaction."""
 import gzip
+import http.client
 import io
 import re
 import subprocess
@@ -56,7 +57,7 @@ def repo_versions():
             data = resp.read(MAX_REPO_BYTES + 1)
             if len(data) > MAX_REPO_BYTES:
                 return {}
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
         return {}
     versions = {}
     try:
@@ -85,6 +86,10 @@ def repo_versions():
                 name, version = fields.get("%NAME%"), fields.get("%VERSION%")
                 if package_engine.valid_name(name) and package_engine.valid_version(version):
                     versions[name] = version
+            # tarfile stops quietly at a bad header after the first member;
+            # a complete archive has only end-of-archive zeros left.
+            if plain[tar.offset:].strip(b"\0"):
+                return {}
     except (tarfile.TarError, OSError, EOFError, ValueError, gzip.BadGzipFile, zlib.error):
         return {}
     return versions

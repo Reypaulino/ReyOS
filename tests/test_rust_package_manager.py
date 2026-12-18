@@ -1,4 +1,6 @@
 """Native adapter and repo metadata regression tests without package writes."""
+import gzip
+import http.client
 import io
 import json
 import os
@@ -148,6 +150,27 @@ class Native(unittest.TestCase):
         bad = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" + b"\xff" * 64
         with mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(bad)), \
              mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db"):
+            self.assertEqual(app_updates.repo_versions(), {})
+
+    def test_partial_or_interrupted_repo_rejected(self):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as archive:
+            for idx, name in enumerate(("reyos-reader", "reyos-term")):
+                data = f"%NAME%\n{name}\n\n%VERSION%\n2.0-1\n".encode()
+                meta = tarfile.TarInfo(f"package-{idx}/desc")
+                meta.size = len(data)
+                archive.addfile(meta, io.BytesIO(data))
+        plain = bytearray(raw.getvalue())
+        good = gzip.compress(bytes(plain))
+        plain[1024:1036] = b"\xff" * 12   # corrupt the second header
+        bad = gzip.compress(bytes(plain))
+        url = mock.patch.object(app_updates, "_repo_db_url", return_value="https://test.invalid/db")
+        with url, mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(good)):
+            self.assertEqual(len(app_updates.repo_versions()), 2)
+        with url, mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(bad)):
+            self.assertEqual(app_updates.repo_versions(), {})
+        with url, mock.patch("app_updates.urllib.request.urlopen",
+                             side_effect=http.client.IncompleteRead(b"x", 10)):
             self.assertEqual(app_updates.repo_versions(), {})
 
     def test_run_bounded_caps_output_and_time(self):
