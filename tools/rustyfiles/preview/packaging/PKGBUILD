@@ -1,7 +1,7 @@
 # Local developer package only. Do not add to ISO or stable repository.
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
 pkgname=reyos-box-rust-preview
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Experimental RustyFiles-based GTK file manager'
 arch=('x86_64')

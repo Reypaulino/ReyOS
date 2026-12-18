@@ -1,3 +1,15 @@
+# Test results, 2026-12-17 (0.3.0, Dolphin-style layout)
+
+Developer preview, local package only. Not merged, signed or published; Dolphin stays the file manager.
+
+**Checks** (ReyOS laptop, Rust stable via rustup, gtk4 0.10): cargo fmt, clippy `--all-targets -D warnings` clean, 5 tests pass (4 operations/lib, 1 theme parser). Release build packaged as `reyos-box-rust-preview-0.3.0-1` and installed with pacman on the owner's laptop.
+
+**Automated UI run** (throwaway folder, scripted GTK window): copy + paste into the other view, Back, cut + paste all succeeded and were checked on disk. Split-view screenshot reviewed: Places, Devices, path bar, toolbar, active-view outline. Live theme: switching the KDE Look to ReyOS Slate recolored the open window without a restart.
+
+**Independent review:** not done yet. Codex is not installed on the ReyOS laptop (Ubuntu partition, where it lived, is damaged). Required before any merge.
+
+**Open:** single-view screenshot in the test harness came back empty (harness issue, the real window renders). Folder copy/move, cross-drive move, drag and drop, context menu, grid view, clipboard sharing with other apps and in-app Trash are not implemented. Not tested: Wayland on other hardware, large folders, full disk, network drives, speed or memory against Dolphin.
+
 # Test results, 2026-12-16 (0.2.0)
 
 Developer preview. Not merged, signed or published; Dolphin stays the file manager.
