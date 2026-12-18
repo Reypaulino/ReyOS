@@ -80,7 +80,11 @@ fn parse_state(text: &str) -> io::Result<State> {
                 continue;
             }
             let active = rest.starts_with('*');
-            let body = rest.trim_start_matches('*').trim().to_owned();
+            // ASCII whitespace only: a non-breaking space can be part of a name.
+            let body = rest
+                .trim_start_matches('*')
+                .trim_matches(|c: char| c.is_ascii_whitespace())
+                .to_owned();
             if entries
                 .insert(parse_id(id)?, Entry { active, body })
                 .is_some()
@@ -143,16 +147,13 @@ fn matches_target(entry: &Entry, target: &Target) -> bool {
             rest.strip_prefix('/')
                 .and_then(|r| r.strip_prefix(loader.as_str()))
         });
-    // Nothing but whitespace-separated optional data may follow the loader.
-    // efibootmgr 18 can print optional data right after the path. After a
-    // closing File(...) the boundary is unambiguous, so anything may follow.
-    // A bare path cannot be told apart from a longer file name
-    // (BOOTX64.EFI-old, "BOOTX64.EFI old"), so it only matches at the end of
-    // the line: unsure means "not ours".
+    // efibootmgr 18 can print optional data right after the path, and it
+    // cannot be told apart from a longer file name (BOOTX64.EFI-old,
+    // "BOOTX64.EFI old", "BOOTX64.EFI)x"): unsure means "not ours".
     match file {
-        // Optional data may follow File(...), another device-path node may not.
-        Some(tail) if rest.starts_with("/file(") => !tail.starts_with('/'),
-        // FAT names may contain spaces, so a bare path must end the line.
+        // FAT names may contain spaces and ')', so nothing may follow the
+        // loader. An entry with optional data is "not ours"; the worst case
+        // is one extra ReyOS entry appended at the end of the order.
         Some(tail) => tail.is_empty(),
         None => false,
     }
@@ -610,13 +611,19 @@ mod tests {
         assert!(plan.contains("append-existing"), "{plan}");
     }
     #[test]
-    fn optional_data_after_loader_still_matches() {
+    fn loader_must_end_the_device_path() {
         let t = tgt();
         let e = |body: &str| Entry {
             active: true,
             body: body.into(),
         };
-        assert!(matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)RC"), &t));
+        assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)RC"), &t));
+        assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)old.efi)"), &t));
+        // Parsed from firmware output: a trailing non-breaking space is kept.
+        let nbsp = parse_state("BootOrder: 0002\nBoot0002* ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI\u{a0}\n").unwrap();
+        assert!(!matches_target(&nbsp.entries[&2], &t));
+        let plain = parse_state("BootOrder: 0002\nBoot0002* ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI  \n").unwrap();
+        assert!(matches_target(&plain.entries[&2], &t));
         // A bare path with anything glued on is ambiguous, so it is not ours.
         assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFIRC"), &t));
         assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI-old"), &t));
