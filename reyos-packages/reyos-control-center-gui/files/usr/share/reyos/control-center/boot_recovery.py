@@ -95,6 +95,8 @@ def _block_id(path):
 # Same entry recognition as reyos-limine-entries (snapshots included), so the
 # entry checked here is the one the generator copies its command line from.
 REYOS_TOP = re.compile(r"^/\+?ReyOS(\s*$| \(| snapshot \()")
+SNAPSHOT_TITLE = re.compile(r"^/ReyOS snapshot \(")
+SNAPSHOT_SUBVOL = re.compile(r"(?:^|\s)rootflags=(?:\S*,)?subvol=/?timeshift-btrfs/snapshots/[\w.-]+/@(?:[,\s]|$)")
 ROOT_LINKS = (("UUID=", "/dev/disk/by-uuid/"), ("PARTUUID=", "/dev/disk/by-partuuid/"),
               ("LABEL=", "/dev/disk/by-label/"))
 
@@ -179,8 +181,7 @@ def _section_is_ours(conf, root_source, root_id):
                 return False
             blocks[-1][1].append(line.split(":", 1)[1].strip())
     first_with_cmdline = next((b for b in blocks if b[1]), None)
-    if first_with_cmdline is None or " snapshot (" in first_with_cmdline[0] \
-            or "snapshot" in first_with_cmdline[0].lower():
+    if first_with_cmdline is None or "snapshot" in first_with_cmdline[0].lower():
         return False
     for index, (title, cmdlines) in enumerate(blocks):
         folder = title.startswith("/+") and index + 1 < len(blocks) and blocks[index + 1][0].startswith("//")
@@ -188,9 +189,14 @@ def _section_is_ours(conf, root_source, root_id):
             continue                      # a folder header holds no options itself
         if len(cmdlines) != 1:
             return False
-        snapshot = "snapshot" in title.lower()
-        ok = (_root_device_matches(cmdlines[0], root_id) if snapshot
-              else _root_matches(cmdlines[0], root_source, root_id))
+        # Only the generator's own snapshot entries (top-level "/ReyOS
+        # snapshot (...)" booting a Timeshift snapshot subvolume) may differ
+        # from the running subvolume; anything else must match exactly.
+        if SNAPSHOT_TITLE.match(title):
+            ok = (_root_device_matches(cmdlines[0], root_id)
+                  and bool(SNAPSHOT_SUBVOL.search(cmdlines[0])))
+        else:
+            ok = _root_matches(cmdlines[0], root_source, root_id)
         if not ok:
             return False
     return True

@@ -77,7 +77,7 @@ class RecoveryTests(unittest.TestCase):
         head = "timeout: 5\n"
         ours = "/ReyOS\n\tprotocol: linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
         lts = "/ReyOS (LTS kernel, backup)\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
-        snap = "/ReyOS snapshot (before update)\n\tcmdline: root=UUID=abc rootflags=subvol=@snapshots/1/snapshot\n"
+        snap = "/ReyOS snapshot (before update)\n\tcmdline: root=UUID=abc rootflags=subvol=/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@\n"
         other = "/ReyOS (second installation)\n\tcmdline: root=UUID=other rootflags=subvol=@\n"
         folder = "/+ReyOS\n//linux\n\tprotocol: linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
         after = "/Windows\n\tprotocol: efi\n\tcmdline: root=UUID=other\n"
@@ -107,6 +107,16 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(mine(good + "cmdline: root=UUID=abc rootflags=subvol=@\n"))
             # Comments and blank lines before the next system are fine.
             self.assertTrue(mine(good + "\ncomment: next system\n/Windows\n\tprotocol: efi\n"))
+
+    def test_only_generator_snapshots_may_differ(self):
+        ids = {"/dev/disk/by-uuid/abc": 7}
+        good = "/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+        with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
+            mine = lambda conf: recovery._section_is_ours(conf, "/dev/sda2[/@]", 7)
+            self.assertFalse(mine(good + "/ReyOS (pre-snapshot test)\n\tcmdline: root=UUID=abc rootflags=subvol=@other\n"))
+            self.assertFalse(mine(good + "/ReyOS snapshot (x)\n\tcmdline: root=UUID=abc rootflags=subvol=@other\n"))
+            self.assertTrue(mine(good + "/ReyOS snapshot (Dec 1 10:00)\n\tcmdline: root=UUID=abc rw "
+                                 "rootflags=subvol=/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@ quiet\n"))
 
     def test_admin_only_boot_is_unverified_not_missing(self):
         with patch.object(recovery.os, "access", return_value=True), \

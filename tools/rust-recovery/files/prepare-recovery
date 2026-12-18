@@ -35,6 +35,13 @@ def managed_entry(text, generation, kernel_key):
         raise ValueError("Multiple recovery entries; refusing")
     if matches:
         i = matches[0]
+        # The whole entry, up to the next menu line: an extra option (say a
+        # second module_path) must refuse, not survive next to the new image.
+        j = next((k for k in range(i + 1, len(lines)) if lines[k].startswith("/")), len(lines))
+        while j > i + 1 and not lines[j - 1].strip():
+            j -= 1
+        if j != i + 5:
+            raise ValueError("Existing recovery entry not managed by this tool")
         existing = "".join(lines[i:i+5])
         pattern = (r"/ReyOS Recovery\r?\n\s+protocol: linux\r?\n"
                    r"\s+(?:path|kernel_path): boot\(\):/(reyos-recovery-[0-9a-f]{16})/vmlinuz\r?\n"

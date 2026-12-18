@@ -48,6 +48,12 @@ class RecoveryConfiguration(unittest.TestCase):
             prepare.managed_entry(BASE+"/ReyOS Recovery\n/ReyOS Recovery\n",A,"path")
         with self.assertRaises(ValueError):
             prepare.managed_entry(BASE,"../evil","path")
+        stale = prepare.managed_entry(BASE,A,"path").replace(
+            "initramfs.img\n", f"initramfs.img\n\tmodule_path: boot():/{A}/extra.img\n")
+        with self.assertRaises(ValueError):
+            prepare.managed_entry(stale,B,"path")
+        # Trailing blank lines after a managed entry are fine.
+        self.assertIn(B, prepare.managed_entry(prepare.managed_entry(BASE,A,"path")+"\n\n/Other\n",B,"path"))
 
     def test_old_write_entry_replaced_by_plain_entry(self):
         old = BASE + f"/ReyOS Recovery\n\tprotocol: linux\n\tpath: boot():/{A}/vmlinuz\n" \
