@@ -2,8 +2,8 @@
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
 pkgname=reyos-terminal-rust-preview
 pkgver=0.2.0
-pkgrel=1
-pkgdesc='Native Rust GTK4/VTE terminal preview'
+pkgrel=2
+pkgdesc="ReyOS Terminal (Rust, GTK4 + VTE)"
 arch=('x86_64')
 license=('MIT')
 depends=('gtk4' 'vte4' 'glibc' 'gcc-libs' 'bash')
@@ -25,5 +25,5 @@ check() {
 }
 package() {
   install -Dm755 "$srcdir/target/release/reyos-terminal-preview" "$pkgdir/usr/bin/reyos-terminal-preview"
-  install -Dm644 "$startdir/../reyos-terminal-preview.desktop" "$pkgdir/usr/share/applications/reyos-terminal-preview.desktop"
+  install -Dm644 "$startdir/../com.reyos.Terminal.desktop" "$pkgdir/usr/share/applications/com.reyos.Terminal.desktop"
 }

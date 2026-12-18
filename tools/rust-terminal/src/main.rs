@@ -186,7 +186,7 @@ fn paste(window: &gtk::ApplicationWindow, term: &vte::Terminal, from: &gtk::gdk:
 }
 fn main() -> glib::ExitCode {
     let app = gtk::Application::builder()
-        .application_id("com.reyos.TerminalPreview")
+        .application_id("com.reyos.Terminal")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_activate(|app| {
@@ -249,7 +249,7 @@ fn main() -> glib::ExitCode {
         root.append(&status);
         let window = gtk::ApplicationWindow::builder()
             .application(app)
-            .title("ReyOS Terminal — Rust preview")
+            .title("ReyOS Terminal")
             .default_width(1100)
             .default_height(650)
             .child(&root)
