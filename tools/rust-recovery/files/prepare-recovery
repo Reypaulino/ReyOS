@@ -239,10 +239,11 @@ def prepare():
                 # Atomic publication: the old entry stays active until all files exist.
                 os.replace(temporary,conf)
                 published = True
-                directory_sync(BOOT)
                 # Only one recovery generation is ever kept on the ESP. The new
-                # entry is already live, so a failure here is only reported.
+                # entry is already live: any failure from here on goes to the
+                # space check below (which undoes the entry), never straight out.
                 try:
+                    directory_sync(BOOT)
                     prune_old(BOOT, generation)
                     directory_sync(BOOT)
                     pruned = None

@@ -90,10 +90,16 @@ def snapshots(esp):
             info = json.loads((d / "info.json").read_text())
         except (OSError, ValueError):
             continue
+        if not isinstance(info, dict):
+            continue
+        # The title becomes a menu line: one plain line, never extra directives.
+        title = info.get("title")
+        if not (isinstance(title, str) and re.fullmatch(r"ReyOS snapshot \([^\x00-\x1f\x7f]{1,60}\)", title)):
+            title = None
         if (d / "vmlinuz-linux").is_file() and (d / "initramfs-linux.img").is_file() \
                 and info.get("subvol") == f"/timeshift-btrfs/snapshots/{d.name}/@" \
                 and re.fullmatch(r"[\w.-]+", d.name):
-            out.append((info.get("title") or f"ReyOS snapshot ({d.name})",
+            out.append((title or f"ReyOS snapshot ({d.name})",
                         f"reyos-snapshots/{d.name}/vmlinuz-linux",
                         f"reyos-snapshots/{d.name}/initramfs-linux.img",
                         info["subvol"]))

@@ -147,6 +147,12 @@ class RecoveryConfiguration(unittest.TestCase):
             snap(".2026-12-03_10-00-00.part", "2026-12-03_10-00-00")    # unfinished copy
             self.assertEqual([s[3] for s in gen.snapshots(esp)],
                              ["/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@"])
+            info = esp/"reyos-snapshots"/"2026-12-01_10-00-00"/"info.json"
+            info.write_text(json.dumps({"subvol": "/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@",
+                                        "title": "ReyOS snapshot (x)\n/Evil\n\tprotocol: efi"}))
+            self.assertEqual(gen.snapshots(esp)[0][0], "ReyOS snapshot (2026-12-01_10-00-00)")
+            info.write_text("null")
+            self.assertEqual(gen.snapshots(esp), [])
 
     def test_shares_lock_with_limine_generator(self):
         generator = (ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries").read_text()
