@@ -1,9 +1,13 @@
-# Local developer package only. Do not add to ISO or stable repository.
+# Not in the ISO or the repository yet (owner decides when).
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
-pkgname=reyos-box-rust-preview
+pkgname=reyos-file-explorer
 pkgver=0.3.0
-pkgrel=3
-pkgdesc="ReyOS File Explorer (Rust, based on RustyFiles)"
+pkgrel=1
+pkgdesc='ReyOS File Explorer, a fast file manager (based on RustyFiles)'
+# Was the Box test package; upgrading replaces it.
+replaces=('reyos-box-rust-preview')
+conflicts=('reyos-box-rust-preview')
+provides=('reyos-box-rust-preview')
 arch=('x86_64')
 license=('MIT')
 depends=('gtk4' 'xdg-utils' 'glib2' 'glibc' 'gcc-libs')
@@ -24,7 +28,7 @@ check() {
   CARGO_TARGET_DIR="$srcdir/target" cargo test --frozen
 }
 package() {
-  install -Dm755 "$srcdir/target/release/reyos-box-preview" "$pkgdir/usr/bin/reyos-box-preview"
+  install -Dm755 "$srcdir/target/release/reyos-file-explorer" "$pkgdir/usr/bin/reyos-file-explorer"
   install -Dm644 "$startdir/../com.reyos.FileExplorer.desktop" "$pkgdir/usr/share/applications/com.reyos.FileExplorer.desktop"
   install -Dm644 "$startdir/../LICENSE.rustyfiles" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.rustyfiles"
 }

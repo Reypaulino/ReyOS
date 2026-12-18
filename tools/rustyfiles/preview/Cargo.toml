@@ -4,6 +4,10 @@ version = "0.3.0"
 edition = "2024"
 publish = false
 
+[[bin]]
+name = "reyos-file-explorer"
+path = "src/main.rs"
+
 [dependencies]
 gtk = { package = "gtk4", version = "0.10" }
 rf-core = { git = "https://github.com/gelenmedya/rustyfiles", rev = "e2eade58ab1afb60ac74961da9f1b4b63e817ae7" }
