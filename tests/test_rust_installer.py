@@ -58,6 +58,10 @@ class InstallerTests(unittest.TestCase):
         # Explicit apply on '/' is rejected before any firmware command.
         denied = subprocess.run([NATIVE, "efi-register", "/", "--apply"], capture_output=True, timeout=5)
         self.assertNotEqual(denied.returncode, 0)
+        # A non-UTF-8 target root is refused cleanly, not with a panic.
+        bad = subprocess.run([NATIVE.encode(), b"efi-plan", b"/mnt/\xff"], capture_output=True, timeout=5)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertNotIn(b"panicked", bad.stderr)
         result = subprocess.run([NATIVE, "partitions"], capture_output=True, text=True, timeout=5)
         has_sysfs = os.path.isdir("/sys/class/block") and bool(os.listdir("/sys/class/block"))
         if has_sysfs:

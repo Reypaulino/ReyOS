@@ -42,7 +42,14 @@ fn command(program: &str, args: &[&str]) -> io::Result<String> {
 }
 
 fn run() -> io::Result<String> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    // args_os: a non-UTF-8 argument is an error, not a panic.
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|a| {
+            a.into_string()
+                .map_err(|_| invalid("arguments must be valid UTF-8"))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
     match args.as_slice() {
         ["partitions"] => partitions::report(),
