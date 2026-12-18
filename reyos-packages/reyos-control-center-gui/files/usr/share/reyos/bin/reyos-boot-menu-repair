@@ -1,0 +1,21 @@
+#!/usr/bin/python3 -I
+"""Authenticated, installed-system-only refresh of existing Limine menu entries."""
+import os
+import subprocess
+import sys
+
+# This is an installed, root-owned package directory. Never import from the
+# invoking checkout, cwd, PYTHONPATH or user-writable locations.
+sys.path.insert(0, "/usr/share/reyos/control-center")
+import boot_recovery
+
+if len(sys.argv) != 1 or os.geteuid() != 0:
+    sys.exit("Use the authenticated Control Center action, without arguments.")
+ok, reason = boot_recovery.repair_preflight()
+if not ok:
+    sys.exit(reason)
+# Existing generator keeps other systems' entries and writes an atomic config
+# plus backup. It does NOT reinstall EFI binaries, change NVRAM or repair disks.
+# It can restore ReyOS as the default Limine menu entry.
+result = subprocess.run([boot_recovery.LIMINE_TOOL], env=boot_recovery.ENV)
+sys.exit(result.returncode)
