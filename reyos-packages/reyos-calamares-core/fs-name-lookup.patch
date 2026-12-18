@@ -1,3 +1,19 @@
+diff --git a/src/libcalamares/partition/FileSystem.cpp b/src/libcalamares/partition/FileSystem.cpp
+index 51c74864e..867d113ae 100644
+--- a/src/libcalamares/partition/FileSystem.cpp
++++ b/src/libcalamares/partition/FileSystem.cpp
+@@ -79,7 +79,10 @@ untranslatedFS( FileSystem::Type t )
+     case FileSystem::Type::ReiserFS:
+         return QStringLiteral( "reiserfs" );
+     default:
+-        return FileSystem::nameForType( t, { QStringLiteral( "C" ) } );
++        // kpmcore 26.12: nameForType() ignores the language list and returns
++        // display names ("Btrfs", "FAT32"); the python modules compare
++        // partition["fs"] against untranslated names ("btrfs", "fat32").
++        return FileSystem::untranslatedNameForType( t );
+     }
+     QT_WARNING_POP
+ }
 diff --git a/src/modules/partition/core/PartUtils.cpp b/src/modules/partition/core/PartUtils.cpp
 index 3652c5c0f..1ba55fb51 100644
 --- a/src/modules/partition/core/PartUtils.cpp
