@@ -127,11 +127,14 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(mine(good + snap))
             self.assertFalse(mine("/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@ rootflags=subvol=@other\n"))
             self.assertFalse(mine("/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@,subvolid=5\n"))
+            self.assertFalse(mine("/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@ rootflags=compress=zstd\n"))
 
     def test_readiness_uses_whole_entry(self):
         entry = ("/ReyOS Recovery\n\tprotocol: linux\n\tpath: boot():/reyos-recovery-0123456789abcdef/vmlinuz\n"
                  "\tmodule_path: boot():/reyos-recovery-0123456789abcdef/initramfs.img\n\tcmdline: reyos.recovery=1\n")
         self.assertEqual(recovery.recovery_entry(entry)[0], "reyos-recovery-0123456789abcdef")
+        with self.assertRaises(ValueError):
+            recovery.recovery_entry(entry + "//Other OS\n\tprotocol: efi\n")
         extra = entry + "\tmodule_path: boot():/missing.img\n"
         with self.assertRaises(ValueError):
             recovery.recovery_entry(extra)
@@ -142,6 +145,19 @@ class RecoveryTests(unittest.TestCase):
              patch.object(recovery, "_read", return_value=extra), \
              patch.object(recovery.Path, "is_file", return_value=True):
             self.assertFalse(recovery.internal_recovery_status()["ready"])
+        esp = {"target": "/boot", "fstype": "vfat"}
+        def status(read, mount):
+            with patch.object(recovery.os, "access", return_value=True), \
+                 patch.object(recovery, "_live", return_value=False), \
+                 patch.object(recovery, "_is_reyos", return_value=True), \
+                 patch.object(recovery, "_boot_unreadable", return_value=False), \
+                 patch.object(recovery, "_read", return_value=read), \
+                 patch.object(recovery, "_findmnt", return_value=mount), \
+                 patch.object(recovery.Path, "is_file", return_value=True), \
+                 patch.object(recovery.Path, "stat", return_value=type("S", (), {"st_size": 1})()):
+                return recovery.internal_recovery_status()["ready"]
+        self.assertTrue(status(entry, esp))
+        self.assertFalse(status(entry, {}))      # /boot not mounted: stale files
 
     def test_admin_only_boot_is_unverified_not_missing(self):
         with patch.object(recovery.os, "access", return_value=True), \

@@ -137,8 +137,10 @@ def _root_device_matches(cmdline, root_id):
 def _subvol_selectors(cmdline):
     """Every btrfs subvolume selector in cmdline's rootflags= options;
     None when there is a subvolid= (which can't be checked by name)."""
-    flags = ",".join(a[len("rootflags="):] for a in cmdline.split() if a.startswith("rootflags="))
-    options = [o for o in flags.split(",") if o]
+    rootflags = [a[len("rootflags="):] for a in cmdline.split() if a.startswith("rootflags=")]
+    if len(rootflags) > 1:
+        return None                     # the initramfs may use only the last one
+    options = [o for o in (rootflags[0].split(",") if rootflags else []) if o]
     if any(o.startswith("subvolid=") for o in options):
         return None
     return [o[len("subvol="):] for o in options if o.startswith("subvol=")]
@@ -317,7 +319,8 @@ def recovery_entry(text):
     while j > i + 1 and not lines[j - 1].strip():
         j -= 1
     match = RECOVERY_ENTRY.fullmatch("".join(lines[i:j]))
-    if j != i + 5 or not match:
+    nested_child = j < len(lines) and lines[j].startswith("//")
+    if j != i + 5 or not match or nested_child:
         raise ValueError("Existing recovery entry not managed by this tool")
     return match.group(1), i, j, bool(match.group(2))
 
@@ -334,7 +337,9 @@ def internal_recovery_status():
     except ValueError:
         entry = None
     ready = False
-    if present and entry:
+    boot = _findmnt("--mountpoint", "/boot")
+    # Files under an unmounted /boot are not what the firmware boots from.
+    if present and entry and boot.get("target") == "/boot" and boot.get("fstype") == "vfat":
         try:
             directory = Path("/boot") / entry[0]
             ready = all((directory / f).is_file() and (directory / f).stat().st_size > 0
