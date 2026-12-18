@@ -106,7 +106,7 @@ MANAGED_ENTRIES = {
     "/ReyOS (LTS kernel, backup)": {("boot():/vmlinuz-linux-lts", "boot():/initramfs-linux-lts.img")},
     "/ReyOS (fallback initramfs)": {("boot():/vmlinuz-linux", "boot():/initramfs-linux-fallback.img")},
 }
-SNAPSHOT_SUBVOL = re.compile(r"/?timeshift-btrfs/snapshots/[\w.-]+/@")
+SNAPSHOT_SUBVOL = re.compile(r"/?timeshift-btrfs/snapshots/([\w.-]+)/@")
 ROOT_LINKS = (("UUID=", "/dev/disk/by-uuid/"), ("PARTUUID=", "/dev/disk/by-partuuid/"),
               ("LABEL=", "/dev/disk/by-label/"))
 
@@ -231,8 +231,12 @@ def _section_is_ours(conf, root_source, root_id):
         if SNAPSHOT_TITLE.match(title):
             files = SNAPSHOT_FILES.fullmatch(options["path"] + "\n" + options["module_path"])
             subvols = _subvol_selectors(options["cmdline"])
-            ok = (bool(files) and _root_device_matches(options["cmdline"], root_id) and subvols is not None
-                  and len(subvols) == 1 and bool(SNAPSHOT_SUBVOL.fullmatch(subvols[0]))
+            snapshot = SNAPSHOT_SUBVOL.fullmatch(subvols[0]) if subvols and len(subvols) == 1 else None
+            # reyos-snapshots stores <ESP>/reyos-snapshots/<name>/ for the
+            # Timeshift snapshot /timeshift-btrfs/snapshots/<name>/@: the
+            # kernel copy and the subvolume must be the same snapshot.
+            ok = (bool(files) and bool(snapshot) and files.group(1) == snapshot.group(1)
+                  and _root_device_matches(options["cmdline"], root_id)
                   and GENERATOR_SUBVOL.sub(lambda m: m.group(1) + subvols[0], first_cmdline, count=1)
                   == options["cmdline"])
         elif options["cmdline"] != first_cmdline:

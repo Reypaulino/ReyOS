@@ -124,7 +124,8 @@ class RecoveryTests(unittest.TestCase):
         E = self.entry
         ids = {"/dev/disk/by-uuid/abc": 7}
         good = E("/ReyOS", "root=UUID=abc rw rootflags=subvol=@ quiet")
-        files = ("reyos-snapshots/x/vmlinuz-linux", "reyos-snapshots/x/initramfs-linux.img")
+        files = ("reyos-snapshots/2026-12-01_10-00-00/vmlinuz-linux", "reyos-snapshots/2026-12-01_10-00-00/initramfs-linux.img")
+        other = ("reyos-snapshots/2026-11-01_10-00-00/vmlinuz-linux", "reyos-snapshots/2026-11-01_10-00-00/initramfs-linux.img")
         with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
             mine = lambda conf: recovery._section_is_ours(conf, "/dev/sda2[/@]", 7)
             self.assertFalse(mine(good + E("/ReyOS (pre-snapshot test)", "root=UUID=abc rootflags=subvol=@other")))
@@ -132,6 +133,7 @@ class RecoveryTests(unittest.TestCase):
             ok_cmd = "root=UUID=abc rw rootflags=subvol=/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@ quiet"
             self.assertTrue(mine(good + E("/ReyOS snapshot (Dec 1 10:00)", ok_cmd, *files)))
             self.assertFalse(mine(good + E("/ReyOS snapshot (Dec 1 10:00)", ok_cmd)))   # not snapshot files
+            self.assertFalse(mine(good + E("/ReyOS snapshot (Dec 1 10:00)", ok_cmd, *other)))  # A's kernel, B's subvolume
 
     def test_conflicting_subvolume_selectors_refuse(self):
         ids = {"/dev/disk/by-uuid/abc": 7}
