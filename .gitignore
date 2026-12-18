@@ -8,3 +8,4 @@ local-repo/
 __pycache__/
 *.pyc
 reyos-agent-handoff-*.md
+target/

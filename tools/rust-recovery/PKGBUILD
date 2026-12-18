@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Optional internal RAM-booted ReyOS recovery preview"
 arch=('x86_64')
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'python' 'mkinitcpio' 'linux-lts' 'util-linux' 'e2fsprogs' 'reyos-boot' 'reyos-control-center-gui')
+depends=('glibc' 'gcc-libs' 'python' 'mkinitcpio' 'linux-lts' 'util-linux' 'e2fsprogs' 'reyos-boot' 'reyos-control-center-gui>=1.0.0-157')
 makedepends=('rust')
 source=()
 sha256sums=()

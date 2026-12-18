@@ -20,18 +20,25 @@ Recovery** at the Limine menu. The default/firmware BootNext is not modified.
 The image boots without the installed root or USB, as a RAM initramfs after
 udev discovery and before root mounting. The Rust menu is keyboard-driven
 (not a shell prompt, not a graphical desktop). It inventories storage, checks
-supported ext4 read-only and previews same-start partition resizing. Reboot
-and choose normal ReyOS when done. If the internal bootloader, EFI disk or
+supported ext4 read-only and previews same-start partition resizing. Starting
+recovery clears Limine's remembered last entry, so the next restart goes
+back to normal ReyOS. If the internal bootloader, EFI disk or
 recovery image is damaged, external recovery media are still needed.
 
 ## Mutation gate
 
-Normal preparation creates a read-only image. The experimental resize and
-preen repair paths are coded, but disabled unless an administrator explicitly
-creates a **disposable VM** write-enabled image using the installed helper's
-`--vm-enable-writes` option. Do not use it on a real dual-boot disk yet.
-The menu requires the full selected PARTUUID and a separate data backup
-before writes. It never auto-runs a queued operation after reboot.
+Packaged builds contain **no disk-writing code**: repair, resize and GPT
+edits live behind the Cargo feature `experimental-writes`, which the PKGBUILD
+never enables (CI checks the packaged binary for writer strings). The
+preparation helper takes no options and never writes a write flag; an older
+entry that had `reyos.recovery_writes=1` is replaced by a plain one.
+For a **disposable VM** only, build a separate test image with
+`cargo build --release --features experimental-writes`, then boot it with
+`reyos.recovery_writes=1`. Do not use it on a real dual-boot disk yet; the
+VM test plan (shrink, grow, power interruption, sibling partitions, ESP
+exhaustion, rollback) must pass first.
+In that test image the menu requires the full selected PARTUUID and a
+separate data backup before writes. It never auto-runs a queued operation after reboot.
 
 Supported write preview only: simple, physical non-removable GPT ext4
 Linux filesystem/root partitions, 512-byte logical sectors for resizing.
@@ -97,3 +104,10 @@ Local validation: Python configuration/status tests, syntax and legacy
 cleanup tests executed; actual EFI preparation, mkinitcpio image generation,
 RAM boot and real filesystem writes not executed in this workspace. CI is
 configured to compile the Rust menu; check actual workflow status.
+
+## EFI space
+
+Preparation keeps one recovery generation only (older ones are removed after
+the new entry is live) and the two newest `limine.conf` backups. It refuses
+unless the ESP keeps room afterwards for a new copy of every existing kernel
+and initramfs plus 64 MiB (at least 256 MiB), so kernel updates still fit.

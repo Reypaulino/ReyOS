@@ -35,6 +35,11 @@ jobs:
           cargo test --locked --offline
           cargo build --release --locked --offline
           cargo clippy --locked --offline --all-targets -- -D warnings
+          # The packaged image must not contain the disk writer at all.
+          ! grep -aq -e resize2fs -e recovery_writes target/release/reyos-recovery-console
+          # The VM-only test variant still compiles and passes its tests.
+          cargo clippy --locked --offline --all-targets --features experimental-writes -- -D warnings
+          cargo test --locked --offline --features experimental-writes
       - name: Native parity, adapter and preserved cleanup tests
         env:
           REYOS_TEST_ENGINE: ${{ github.workspace }}/tools/rust-control-center/target/release/reyos-control-center-engine
@@ -45,7 +50,8 @@ jobs:
           python3 tests/test_internal_recovery.py
           python3 tests/test_gpu_diagnostics.py
           python3 -m py_compile tools/rust-recovery/files/prepare-recovery
-          bash -n tools/rust-recovery/PKGBUILD tools/rust-recovery/files/install-hook tools/rust-recovery/files/runtime-hook
+          for f in tools/rust-recovery/PKGBUILD tools/rust-recovery/files/install-hook; do bash -n "$f"; done
+          busybox sh -n tools/rust-recovery/files/runtime-hook 2>/dev/null || dash -n tools/rust-recovery/files/runtime-hook
           python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/{main,flatpak_updates,rust_engine,boot_recovery,gpu_diagnostics}.py
           bash -n tools/rust-control-center/PKGBUILD
           bash -n reyos-packages/reyos-control-center-gui/PKGBUILD

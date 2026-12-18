@@ -1,7 +1,9 @@
 """Pure configuration and status tests; never touch a host EFI partition."""
 import importlib.machinery
 import importlib.util
+import os
 from pathlib import Path
+import tempfile
 import sys
 import unittest
 from unittest.mock import patch
@@ -47,10 +49,48 @@ class RecoveryConfiguration(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare.managed_entry(BASE,"../evil","path")
 
-    def test_vm_write_mode_requires_explicit_flag(self):
-        result = prepare.managed_entry(BASE,A,"path",writes=True)
-        self.assertIn("reyos.recovery_writes=1",result)
-        self.assertNotIn("root=UUID=example reyos.recovery",result)
+    def test_old_write_entry_replaced_by_plain_entry(self):
+        old = BASE + f"/ReyOS Recovery\n\tprotocol: linux\n\tpath: boot():/{A}/vmlinuz\n" \
+                     f"\tmodule_path: boot():/{A}/initramfs.img\n\tcmdline: reyos.recovery=1 reyos.recovery_writes=1\n"
+        result = prepare.managed_entry(old,B,"path")
+        self.assertNotIn("recovery_writes",result)
+        self.assertEqual(result.count("/ReyOS Recovery\n"),1)
+
+    def test_write_mode_cannot_be_requested(self):
+        with patch.object(prepare.os,"geteuid",return_value=0), \
+             patch.object(prepare.sys,"argv",["prepare","--vm-enable-writes"]), \
+             patch.object(prepare,"prepare") as run:
+            with self.assertRaises(RuntimeError):
+                prepare.main()
+            run.assert_not_called()
+
+    def test_update_reserve_and_single_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boot = Path(tmp)
+            self.assertEqual(prepare.update_reserve(boot), 256 * prepare.MIB)
+            with open(boot/"initramfs-linux-fallback.img","wb") as f:
+                f.truncate(300 * prepare.MIB)   # sparse: size without disk use
+            (boot/"vmlinuz-linux").write_bytes(b"k" * 1024)
+            self.assertEqual(prepare.update_reserve(boot), 300 * prepare.MIB + 1024 + 64 * prepare.MIB)
+            for g in (A, B, "reyos-recovery-1111111111111111"):
+                (boot/g).mkdir()
+                (boot/g/"vmlinuz").write_bytes(b"k")
+            (boot/"reyos-recovery-notmanaged").mkdir()
+            (boot/"EFI").mkdir()
+            for i, g in enumerate((A, B, "reyos-recovery-1111111111111111")):
+                f = boot/f"limine.conf.{g}.bak"
+                f.write_text("x")
+                os.utime(f,(i,i))
+            prepare.prune_old(boot, B)
+            self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
+                             ["EFI", B, "reyos-recovery-notmanaged"])
+            self.assertEqual(sorted(p.name for p in boot.glob("*.bak")),
+                             sorted([f"limine.conf.{B}.bak", "limine.conf.reyos-recovery-1111111111111111.bak"]))
+
+    def test_runtime_hook_forgets_last_entry_before_menu(self):
+        hook = (ROOT/"tools/rust-recovery/files/runtime-hook").read_text()
+        self.assertLess(hook.index("forget_last_entry >"), hook.index("reyos-recovery-console <"))
+        self.assertIn("chattr", (ROOT/"tools/rust-recovery/files/install-hook").read_text())
 
     def test_live_session_cannot_prepare_or_restart(self):
         with patch.object(boot_recovery.os,"access",return_value=True), \

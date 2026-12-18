@@ -52,6 +52,24 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("fstab", reason)
 
+    def test_entry_must_point_at_running_root(self):
+        conf = ("timeout: 5\n/Other\n\tcmdline: root=UUID=other\n/+ReyOS\n//linux\n\tprotocol: linux\n"
+                "\tcmdline: root=UUID=abc rw rootflags=noatime,subvol=@ quiet\n/ReyOS snapshot (x)\n\tcmdline: root=UUID=abc rootflags=subvol=@snap\n")
+        self.assertEqual(recovery._reyos_cmdline(conf), "root=UUID=abc rw rootflags=noatime,subvol=@ quiet")
+        ids = {"/dev/disk/by-uuid/abc": 7, "/dev/disk/by-uuid/other": 9, "/dev/sda2": 7}
+        with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
+            ok = recovery._root_matches
+            self.assertTrue(ok("root=UUID=abc rootflags=subvol=@", "/dev/sda2[/@]", 7))
+            self.assertTrue(ok("root=UUID=abc rootflags=subvol=/@", "/dev/sda2[/@]", 7))
+            self.assertFalse(ok("root=UUID=abc rootflags=subvol=@home", "/dev/sda2[/@]", 7))
+            self.assertFalse(ok("root=UUID=abc", "/dev/sda2[/@]", 7))
+            self.assertFalse(ok("root=UUID=other", "/dev/sda2", 7))
+            self.assertTrue(ok("root=/dev/sda2 rw", "/dev/sda2", 7))
+            self.assertFalse(ok("root=UUID=abc root=UUID=other", "/dev/sda2", 7))
+            self.assertFalse(ok("rw quiet", "/dev/sda2", 7))
+            self.assertFalse(ok("root=UUID=abc", "/dev/sda2", None))
+            self.assertFalse(ok("root=sda2", "/dev/sda2", 7))
+
     def test_partition_manager_uses_argv_not_shell(self):
         with patch.object(recovery.shutil, "which", return_value="/usr/bin/partitionmanager"), \
              patch.object(recovery.subprocess, "Popen") as launch:

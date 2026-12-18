@@ -92,6 +92,50 @@ def _block_id(path):
     return None
 
 
+REYOS_TOP = re.compile(r"^/\+?ReyOS(?:\s*$| \()")
+ROOT_LINKS = (("UUID=", "/dev/disk/by-uuid/"), ("PARTUUID=", "/dev/disk/by-partuuid/"),
+              ("LABEL=", "/dev/disk/by-label/"))
+
+
+def _reyos_cmdline(conf):
+    """Kernel command line of the first ReyOS entry: the normal kernel's,
+    which reyos-limine-entries copies into every ReyOS entry it writes."""
+    lines = conf.splitlines()
+    start = next((i for i, line in enumerate(lines) if REYOS_TOP.match(line)), None)
+    if start is None:
+        return None
+    for line in lines[start + 1:]:
+        if re.match(r"^/(?!/)", line):      # next top-level entry
+            break
+        text = line.strip()
+        if text.startswith("cmdline:"):
+            return text.split(":", 1)[1].strip()
+    return None
+
+
+def _root_matches(cmdline, root_source, root_id):
+    """Whether cmdline's root= (and btrfs subvol=) is the running root."""
+    args = cmdline.split()
+    roots = [a[len("root="):] for a in args if a.startswith("root=")]
+    if len(roots) != 1 or root_id is None:
+        return False
+    spec = roots[0]
+    for prefix, directory in ROOT_LINKS:
+        if spec.startswith(prefix):
+            path = directory + spec[len(prefix):]
+            break
+    else:
+        if not spec.startswith("/dev/"):
+            return False
+        path = spec
+    if _block_id(path) != root_id:
+        return False
+    mounted = root_source.split("[", 1)[1].rstrip("]") if "[" in root_source else ""
+    flags = ",".join(a[len("rootflags="):] for a in args if a.startswith("rootflags="))
+    subvols = re.findall(r"(?:^|,)subvol=([^,]+)", flags)
+    return mounted.strip("/") == (subvols[-1].strip("/") if subvols else "")
+
+
 def repair_preflight():
     """Strict allowlist: installed ReyOS, its expected mounted /boot ESP,
     an existing recognized Limine config and bootable normal kernel.
@@ -105,8 +149,9 @@ def repair_preflight():
         return False, "A package operation may be in progress. Wait and refresh."
     root = _findmnt("--mountpoint", "/")
     root_source = str(root.get("source") or "")
+    root_id = _block_id(root_source.split("[", 1)[0])
     if (root.get("fstype") not in ("ext4", "btrfs")
-            or _block_id(root_source.split("[", 1)[0]) is None
+            or root_id is None
             or "snapshot" in root_source.lower()
             or "snapshot" in _read("/proc/cmdline").lower()):
         return False, "Use a normal installed ReyOS session, not a recovery snapshot."
@@ -129,6 +174,11 @@ def repair_preflight():
     conf = _read("/boot/limine.conf")
     if not re.search(r"^/\+?ReyOS(?:\s*$| \()", conf, re.M) or "root=" not in conf:
         return False, "No readable existing ReyOS Limine entry; use offline recovery."
+    # A shared ESP may hold another ReyOS install's entry: only refresh the
+    # menu when its root device (and btrfs subvolume) is this running system.
+    cmdline = _reyos_cmdline(conf)
+    if not cmdline or not _root_matches(cmdline, root_source, root_id):
+        return False, "The ReyOS boot entry doesn't point at this running installation; use offline recovery."
     try:
         images_present = all(Path("/boot", f).is_file() and Path("/boot", f).stat().st_size > 0
                              for f in ("vmlinuz-linux", "initramfs-linux.img"))

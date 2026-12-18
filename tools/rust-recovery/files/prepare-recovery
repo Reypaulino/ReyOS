@@ -21,7 +21,7 @@ ENV = {"PATH": "/usr/bin:/usr/sbin", "LC_ALL": "C"}
 sys.path.insert(0, "/usr/share/reyos/control-center")
 
 
-def managed_entry(text, generation, kernel_key, writes=False):
+def managed_entry(text, generation, kernel_key):
     """Replace only a strictly recognized previous managed entry.
     New entries go last; existing entry indices and default are unchanged.
     """
@@ -46,10 +46,11 @@ def managed_entry(text, generation, kernel_key, writes=False):
     else:
         before = text if text.endswith("\n") else text+"\n"
         after = ""
-    flag = " reyos.recovery_writes=1" if writes else ""
+    # Never a write flag: packaged recovery images contain no disk-writing
+    # code. An older entry that had one is replaced by this plain entry.
     entry = (f"{TITLE}\n\tprotocol: linux\n\t{kernel_key}: boot():/{generation}/vmlinuz\n"
              f"\tmodule_path: boot():/{generation}/initramfs.img\n"
-             f"\tcmdline: reyos.recovery=1{flag}\n")
+             f"\tcmdline: reyos.recovery=1\n")
     return before+entry+after
 
 
@@ -64,6 +65,39 @@ def selected_kernel():
     if len(candidates) != 1:
         raise RuntimeError("Exactly one installed linux-lts module tree is required.")
     return candidates[0]
+
+
+GENERATION = re.compile(r"reyos-recovery-[0-9a-f]{16}")
+MIB = 1024 * 1024
+
+
+def update_reserve(boot=BOOT):
+    """Free space the ESP must keep after recovery is added: enough for
+    mkinitcpio/kernel updates to write a new copy of every existing kernel
+    and initramfs (they are written before the old ones are replaced),
+    plus margin; never less than 256 MiB."""
+    total = 0
+    for pattern in ("vmlinuz-*", "initramfs-*.img"):
+        for f in boot.glob(pattern):
+            try:
+                if f.is_file():
+                    total += f.stat().st_size
+            except OSError:
+                continue
+    return max(256 * MIB, total + 64 * MIB)
+
+
+def prune_old(boot, keep):
+    """Remove recovery generations other than `keep` (no longer referenced
+    once the new entry is published) and all but the two newest backups."""
+    for d in boot.iterdir():
+        if d.is_dir() and not d.is_symlink() and GENERATION.fullmatch(d.name) and d.name != keep:
+            shutil.rmtree(d)
+    backups = sorted((f for f in boot.glob("limine.conf.reyos-recovery-*.bak")
+                      if GENERATION.fullmatch(f.name[len("limine.conf."):-len(".bak")]) and f.is_file()),
+                     key=lambda f: f.stat().st_mtime, reverse=True)
+    for f in backups[2:]:
+        f.unlink()
 
 
 def run(args):
@@ -92,7 +126,7 @@ def directory_sync(path):
         os.close(fd)
 
 
-def prepare(writes=False):
+def prepare():
     # Same installed-system checks already reviewed for Limine menu repair.
     # The helper re-evaluates root/ESP identity after administrator auth.
     import boot_recovery
@@ -104,7 +138,7 @@ def prepare(writes=False):
     text = original.decode("utf-8")
     kernel_key = "path" if re.search(r"^\s+path:",text,re.M) else "kernel_path"
     generation = PREFIX+uuid.uuid4().hex[:16]
-    new_content = managed_entry(text,generation,kernel_key,writes).encode("utf-8")
+    new_content = managed_entry(text,generation,kernel_key).encode("utf-8")
     kernel = selected_kernel()
     with tempfile.TemporaryDirectory(prefix="reyos-recovery-",dir="/var/tmp") as temp:
         image = Path(temp)/"initramfs.img"
@@ -117,9 +151,10 @@ def prepare(writes=False):
                 raise RuntimeError(f"Recovery archive missing {required}")
         # Copy the matching kernel from the exact module tree used for mkinitcpio.
         kernel_file = kernel/"vmlinuz"
-        needed = image.stat().st_size+kernel_file.stat().st_size+16*1024*1024
-        if shutil.disk_usage(BOOT).free < needed:
-            raise RuntimeError("Not enough free EFI space. Do not remove existing boot files; use external recovery.")
+        needed = image.stat().st_size+kernel_file.stat().st_size+len(new_content)+len(original)
+        if shutil.disk_usage(BOOT).free < needed + update_reserve():
+            raise RuntimeError("Not enough free EFI space to add recovery and still leave room for kernel "
+                               "updates. Nothing was changed; use an external recovery USB.")
         allowed, why = boot_recovery.repair_preflight()
         if not allowed or conf.read_bytes() != original:
             raise RuntimeError(f"Boot state changed; no menu edit: {why}")
@@ -141,23 +176,30 @@ def prepare(writes=False):
             os.replace(temporary,conf)
             published = True
             directory_sync(BOOT)
+            # Only one recovery generation is ever kept on the ESP. The new
+            # entry is already live, so a failure here is only reported.
+            try:
+                prune_old(BOOT, generation)
+                directory_sync(BOOT)
+            except OSError as exc:
+                print(f"Couldn't remove older recovery images: {exc}", file=sys.stderr)
         finally:
             if not published:
                 temporary.unlink(missing_ok=True)
                 shutil.rmtree(target,ignore_errors=True)
         print("Prepared internal ReyOS Recovery. Restart, select ReyOS Recovery in Limine.")
-        print("Disk mutations are " + ("EXPERIMENTAL VM ONLY." if writes else "disabled; check and resize preview only."))
-        print(f"Prior configuration backup: {backup.name}. Old recovery generations are retained.")
+        print("This recovery image cannot write to disks: check and resize preview only.")
+        print(f"Prior configuration backup: {backup.name}. Older recovery images were removed.")
 
 
 def main():
-    if os.geteuid() != 0 or sys.argv[1:] not in ([],["--vm-enable-writes"]):
-        raise RuntimeError("Run the installed helper with authorization; write-enabled mode is for disposable VMs only.")
+    if os.geteuid() != 0 or sys.argv[1:]:
+        raise RuntimeError("Run the installed helper with authorization and no arguments.")
     # Separate lock to prevent two simultaneous preparation jobs. Never alter
     # the package manager lock or the bootloader's firmware variables.
     with open("/run/reyos-prepare-recovery.lock","a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        prepare(writes=sys.argv[1:] == ["--vm-enable-writes"])
+        prepare()
 
 
 if __name__ == "__main__":

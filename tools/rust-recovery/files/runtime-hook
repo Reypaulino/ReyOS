@@ -1,9 +1,29 @@
 #!/usr/bin/ash
+# Limine's remember_last_entry would start recovery again on every restart.
+# Forget it as soon as recovery starts, so the next restart (from the menu or
+# the power button) goes back to the normal ReyOS entry. Same approach as
+# reyos-snapshots' forget_last_boot_entry().
+forget_last_entry() {
+    [ -d /sys/firmware/efi ] || return 0
+    vars=/sys/firmware/efi/efivars
+    mountpoint -q "$vars" 2>/dev/null || mount -t efivarfs efivarfs "$vars" 2>/dev/null || return 0
+    for var in "$vars"/LimineLastBootedEntry-*; do
+        [ -e "$var" ] || continue
+        chattr -i "$var" 2>/dev/null
+        if rm -f "$var"; then
+            echo "The next restart starts normal ReyOS."
+        else
+            echo "Couldn't reset the boot menu's last entry; choose ReyOS in the menu when restarting."
+        fi
+    done
+}
+
 run_hook() {
     case " $(cat /proc/cmdline) " in
         *" reyos.recovery=1 "*) ;;
         *) return ;;
     esac
+    forget_last_entry >/dev/console 2>&1
     # udev is started by its early hook; no root device gets mounted.
     udevadm settle --timeout=20 || echo "Storage discovery incomplete; retry inventory."
     while :; do

@@ -60,10 +60,19 @@ def classify(gpus, query=_query, kernel=None):
             info.update(nvidiaDriverState="review",
                         nvidiaDriverDetail="Expected packages are installed, but no NVIDIA module was found for the running kernel. Check whether a kernel update awaits reboot, and review DKMS and matching kernel headers.")
         return info
+    not_active = all(g["driver"] in ("nouveau", "") for g in nv)
+    if found and not_active:
+        # Part of the right family (e.g. nvidia-utils alone) and no NVIDIA
+        # kernel driver: installing completes the same family, so offer it.
+        info.update(needsNvidiaDriver=True, nvidiaDriverState="partial",
+                    nvidiaDriverDetail="Only part of the supported " + ("580xx legacy" if legacy else "open")
+                    + " NVIDIA driver is installed (missing " + ", ".join(sorted(missing))
+                    + "). Install to complete it.")
+        return info
     if found:
         info.update(nvidiaDriverState="review", nvidiaDriverDetail="Only part of the expected NVIDIA driver family is installed. Review missing packages: " + ", ".join(sorted(missing)) + ".")
         return info
-    if all(g["driver"] in ("nouveau", "") for g in nv):
+    if not_active:
         info.update(needsNvidiaDriver=True, nvidiaDriverState="missing",
                     nvidiaDriverDetail=("The installer intentionally leaves hybrid laptops on the open-source graphics stack. " if hybrid else "")
                     + "Install the supported " + ("580xx legacy" if legacy else "open") + " driver family if desired.")

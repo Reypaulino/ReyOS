@@ -144,7 +144,12 @@ fn idle(t: &Target) -> Result<()> {
 // sfdisk's dump is also the backup. Parse only simple GPT, 512-byte logical
 // sectors; retain the complete dump and compare the post-write table.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Part { dev: String, start: u64, size: u64, uuid: String, kind: String }
+struct Part {
+    dev: String, start: u64, size: u64, uuid: String, kind: String,
+    // Everything after size (type, uuid, name, attrs) verbatim, so a changed
+    // name or attribute fails post-write verification too.
+    meta: String,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Table { first: u64, last: u64, disk_uuid: String, parts: Vec<Part> }
 fn property<'a>(line: &'a str, key: &str) -> Result<&'a str> {
@@ -177,7 +182,9 @@ fn parse_table(dump: &str) -> Result<Table> {
         if size == 0 || start < first || end.saturating_sub(1) > last { return err("Partition outside usable disk area."); }
         let kind = property(p,"type")?.to_ascii_lowercase();
         if !guid(&kind) { return err("Invalid partition type."); }
-        parts.push(Part {dev:dev.trim().into(),start,size,uuid,kind});
+        let meta = p.split_once("size=").and_then(|(_,r)| r.split_once(','))
+            .map(|(_,m)| m.trim().to_owned()).ok_or("Missing partition metadata")?;
+        parts.push(Part {dev:dev.trim().into(),start,size,uuid,kind,meta});
     }
     parts.sort_by_key(|p| p.start);
     if parts.is_empty() || parts.windows(2).any(|w| w[0].start + w[0].size > w[1].start) {
@@ -198,6 +205,7 @@ fn requested_size(mib: u64, max: u64) -> Result<u64> {
     if mib < 512 || n > max { return err("Size outside supported range (minimum 512 MiB; no moving partition starts)."); }
     Ok(n)
 }
+#[cfg_attr(not(feature = "experimental-writes"), allow(dead_code))]
 fn fs_bytes(t: &Target) -> Result<u64> {
     let h = output("dumpe2fs", &["-h",path_str(&t.dev)?])?;
     let num = |key: &str| { number(h.lines().find_map(|x| x.strip_prefix(key)).ok_or("Missing ext4 geometry")?) };
@@ -205,6 +213,9 @@ fn fs_bytes(t: &Target) -> Result<u64> {
 }
 fn check(t: &Target, repair: bool) -> Result<()> {
     idle(t)?;
+    if repair && cfg!(not(feature = "experimental-writes")) {
+        return err("This recovery image cannot write to disks.");
+    }
     let code = status("e2fsck", &[if repair {"-p"} else {"-n"},"-f",path_str(&t.dev)?])?;
     if code == 0 || (repair && code == 1) { Ok(()) } else {
         Err(format!("Filesystem check exit {code}; stopped. Do not assume the disk is repaired."))
@@ -214,9 +225,12 @@ fn check(t: &Target, repair: bool) -> Result<()> {
 fn edit_table(t: &Target, old: &str, new_sectors: u64, dry: bool) -> Result<()> {
     idle(t)?;
     if output("sfdisk", &["--dump",path_str(&t.disk)?])? != old { return err("GPT changed during the operation."); }
+    if !dry && cfg!(not(feature = "experimental-writes")) {
+        return err("This recovery image cannot write to disks.");
+    }
     let mut cmd = command("sfdisk");
     cmd.arg("--lock=yes");
-    if dry { cmd.arg("--no-act"); }
+    if dry || cfg!(not(feature = "experimental-writes")) { cmd.arg("--no-act"); }
     cmd.args(["-N",&t.number.to_string(),path_str(&t.disk)?]).stdin(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     // -N changes one existing partition; explicit old start and new size.
@@ -243,53 +257,88 @@ fn resize(t: &Target) -> Result<()> {
     check(t,false)?;
     edit_table(t,&dump,new_sectors,true)?;
     println!("PREVIEW: {} UUID={} {} -> {} MiB. GPT dry run succeeded.",t.dev.display(),t.partuuid,t.sectors/2048,mib);
-    if !write_enabled()? {
-        return err("Resize preview only. Disk writes require a separately enabled test recovery image.");
+    #[cfg(not(feature = "experimental-writes"))]
+    { err("Resize preview only. This recovery image cannot write to disks.") }
+    #[cfg(feature = "experimental-writes")]
+    { writer::resize(t, &dump, &table, new_sectors) }
+}
+
+// Everything that writes to a disk. Compiled only into a separately built
+// test image (cargo --features experimental-writes) for disposable VMs.
+#[cfg(feature = "experimental-writes")]
+mod writer {
+    use super::*;
+    const WRITE_MARKER: &str = "/run/reyos-recovery-write-in-progress";
+    fn begin_write() -> Result<()> {
+        fs::OpenOptions::new().write(true).create_new(true).open(WRITE_MARKER)
+            .map_err(|e| format!("A previous write did not finish; stop: {e}"))?;
+        Ok(())
     }
-    if !confirm(&t.partuuid)? { return err("Cancelled."); }
-    // Persist partition table backup in RAM; require user-confirmed separate
-    // data backup. RAM copy is diagnostic only and cannot survive power loss.
-    fs::write("/run/reyos-recovery-gpt-before.txt",&dump).map_err(|e| e.to_string())?;
-    begin_write()?;
-    check(t,true)?;
-    let new_bytes = new_sectors.checked_mul(512).ok_or("Size overflow")?;
-    if new_sectors < t.sectors {
-        // Shrink filesystem first and verify actual geometry before GPT write.
-        let fs_target = (new_bytes - 8*MIB)/MIB;
-        if status("resize2fs",&[path_str(&t.dev)?,&format!("{fs_target}M")])? != 0 {
-            return err("Filesystem shrink failed; partition table unchanged. Inspect filesystem.");
-        }
+    fn end_write() -> Result<()> {
+        fs::remove_file(WRITE_MARKER).map_err(|e| e.to_string())
+    }
+    fn write_enabled() -> Result<bool> {
+        if Path::new(WRITE_MARKER).exists() { return Ok(false); }
+        Ok(read("/proc/cmdline")?.split_whitespace().any(|x| x == "reyos.recovery_writes=1"))
+    }
+    fn confirm(uuid: &str) -> Result<bool> {
+        println!("Independent backup required. Power loss can cause data loss. Connect AC power.");
+        println!("Target PARTUUID: {uuid}");
+        Ok(ask("Type the full PARTUUID to confirm your backup and proceed, or Enter to cancel: ")? == uuid)
+    }
+    pub(super) fn repair(t: &Target) -> Result<()> {
+        if !write_enabled()? { return err("Repair writes disabled in this test image."); }
+        if !confirm(&t.partuuid)? { return err("Cancelled."); }
+        begin_write()?;
+        check(t,true)?;
         check(t,false)?;
-        if fs_bytes(t)? > new_bytes { return err("Filesystem still larger than requested partition; GPT unchanged."); }
+        end_write()
     }
-    edit_table(t,&dump,new_sectors,false)?;
-    let new_table = parse_table(&output("sfdisk",&["--dump",disk])?)?;
+    pub(super) fn resize(t: &Target, dump: &str, table: &Table, new_sectors: u64) -> Result<()> {
+        let disk = path_str(&t.disk)?;
+        if !write_enabled()? {
+            return err("Resize preview only. Disk writes require reyos.recovery_writes=1 in this test image.");
+        }
+        if !confirm(&t.partuuid)? { return err("Cancelled."); }
+        // Partition table backup in RAM (diagnostic only; does not survive power loss).
+        fs::write("/run/reyos-recovery-gpt-before.txt",dump).map_err(|e| e.to_string())?;
+        begin_write()?;
+        check(t,true)?;
+        let new_bytes = new_sectors.checked_mul(512).ok_or("Size overflow")?;
+        if new_sectors < t.sectors {
+            // Shrink filesystem first and verify actual geometry before GPT write.
+            let fs_target = (new_bytes - 8*MIB)/MIB;
+            if status("resize2fs",&[path_str(&t.dev)?,&format!("{fs_target}M")])? != 0 {
+                return err("Filesystem shrink failed; partition table unchanged. Inspect filesystem.");
+            }
+            check(t,false)?;
+            if fs_bytes(t)? > new_bytes { return err("Filesystem still larger than requested partition; GPT unchanged."); }
+        }
+        edit_table(t,dump,new_sectors,false)?;
+        let new_table = parse_table(&output("sfdisk",&["--dump",disk])?)?;
+        if expected_after(table,&t.partuuid,new_sectors)? != new_table {
+            return err("Unexpected GPT after edit. Stop and use recovery backup.");
+        }
+        let mut new_target = t.clone();
+        new_target.sectors = new_sectors;
+        idle(&new_target)?;
+        if fs_bytes(&new_target)? > new_bytes { return err("Filesystem larger than current partition; stop."); }
+        // Fill new geometry; if this fails, do not try to roll back blindly.
+        if status("resize2fs",&[path_str(&t.dev)?])? != 0 { return err("Partition resized but filesystem expansion failed; stop and inspect."); }
+        check(&new_target,false)?;
+        end_write()?;
+        println!("Resize completed and ext4 check passed. Verify files after reboot.");
+        Ok(())
+    }
+}
+
+/// The table expected after resizing one partition: identical in every
+/// field (names, attributes, types, UUIDs, other partitions) except its size.
+#[cfg_attr(not(feature = "experimental-writes"), allow(dead_code))]
+fn expected_after(table: &Table, partuuid: &str, new_sectors: u64) -> Result<Table> {
     let mut expected = table.clone();
-    expected.parts.iter_mut().find(|p| p.uuid == t.partuuid).ok_or("Missing selected partition")?.size = new_sectors;
-    if expected != new_table { return err("Unexpected GPT after edit. Stop and use recovery backup."); }
-    let mut new_target = t.clone();
-    new_target.sectors = new_sectors;
-    idle(&new_target)?;
-    if fs_bytes(&new_target)? > new_bytes { return err("Filesystem larger than current partition; stop."); }
-    // Fill new geometry; if this fails, do not try to roll back blindly.
-    if status("resize2fs",&[path_str(&t.dev)?])? != 0 { return err("Partition resized but filesystem expansion failed; stop and inspect."); }
-    check(&new_target,false)?;
-    end_write()?;
-    println!("Resize completed and ext4 check passed. Verify files after reboot.");
-    Ok(())
-}
-const WRITE_MARKER: &str = "/run/reyos-recovery-write-in-progress";
-fn begin_write() -> Result<()> {
-    fs::OpenOptions::new().write(true).create_new(true).open(WRITE_MARKER)
-        .map_err(|e| format!("A previous write did not finish; stop: {e}"))?;
-    Ok(())
-}
-fn end_write() -> Result<()> {
-    fs::remove_file(WRITE_MARKER).map_err(|e| e.to_string())
-}
-fn write_enabled() -> Result<bool> {
-    if Path::new(WRITE_MARKER).exists() { return Ok(false); }
-    Ok(read("/proc/cmdline")?.split_whitespace().any(|x| x == "reyos.recovery_writes=1"))
+    expected.parts.iter_mut().find(|p| p.uuid == partuuid).ok_or("Missing selected partition")?.size = new_sectors;
+    Ok(expected)
 }
 fn ask(prompt: &str) -> Result<String> {
     print!("{prompt}");
@@ -297,11 +346,6 @@ fn ask(prompt: &str) -> Result<String> {
     let mut line = String::new();
     if io::stdin().read_line(&mut line).map_err(|e| e.to_string())? == 0 { return err("No interactive input."); }
     Ok(line.trim().into())
-}
-fn confirm(uuid: &str) -> Result<bool> {
-    println!("Independent backup required. Power loss can cause data loss. Connect AC power.");
-    println!("Target PARTUUID: {uuid}");
-    Ok(ask("Type the full PARTUUID to confirm your backup and proceed, or Enter to cancel: ")? == uuid)
 }
 fn candidates() -> Result<Vec<Target>> {
     let mut v = Vec::new();
@@ -317,7 +361,9 @@ fn menu() -> Result<()> {
     ram_session()?;
     loop {
         println!("\n=== ReyOS Recovery (RAM only) ===");
-        println!("1  Show all disks and filesystems\n2  Check ext4 (read only)\n3  Repair ext4 (safe preen)\n4  Resize ext4 partition (preview / experimental)\n5  Reboot");
+        println!("1  Show all disks and filesystems\n2  Check ext4 (read only)\n3  Repair ext4 ({})\n4  Resize ext4 partition (preview only{})\n5  Restart into ReyOS",
+            if cfg!(feature = "experimental-writes") { "test image" } else { "not in this image" },
+            if cfg!(feature = "experimental-writes") { "; test image can write" } else { "" });
         let choice = ask("Select a number: ")?;
         if choice == "5" { return Ok(()); }
         if choice == "1" {
@@ -334,11 +380,10 @@ fn menu() -> Result<()> {
         let Some(t) = selection.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| list.get(i)) else { continue; };
         let result = match choice.as_str() {
             "2" => check(t,false),
-            "3" => {
-                if !write_enabled()? { err("Repair writes disabled in this preview image.") }
-                else if confirm(&t.partuuid)? { begin_write().and_then(|_| check(t,true)).and_then(|_| check(t,false)).and_then(|_| end_write()) }
-                else { err("Cancelled.") }
-            },
+            #[cfg(feature = "experimental-writes")]
+            "3" => writer::repair(t),
+            #[cfg(not(feature = "experimental-writes"))]
+            "3" => err("This recovery image cannot write to disks; use an external recovery USB to repair."),
             "4" => resize(t),
             _ => unreachable!(),
         };
@@ -356,5 +401,14 @@ mod tests {
     fn sample() -> Target { Target {dev:"/dev/sda1".into(),disk:"/dev/sda".into(),id:"8:1".into(),disk_id:"8:0".into(),partuuid:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into(),uuid:"cccccccc-cccc-cccc-cccc-cccccccccccc".into(),part_type:LINUX.into(),number:1,start:2048,sectors:2097152} }
     #[test] fn geometry() { let t=parse_table(DUMP).unwrap(); assert_eq!(range(&t,&sample()).unwrap(),4194304-2048); assert!(requested_size(3000,range(&t,&sample()).unwrap()).is_err()); assert_eq!(requested_size(512,2097152).unwrap(),1048576); }
     #[test] fn refuse_overlap_and_non_gpt() { assert!(parse_table(&DUMP.replace("4194304","2097152")).is_err()); assert!(parse_table(&DUMP.replace("gpt","dos")).is_err()); assert!(parse_table(&DUMP.replace("sector-size: 512","sector-size: 4096")).is_err()); }
+    #[test] fn gpt_names_and_attrs_are_verified() {
+        let named = DUMP.replace("uuid=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "uuid=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb, name=\"data, two\", attrs=\"RequiredPartition\"");
+        let before = parse_table(&named).unwrap();
+        let resized = named.replace("size= 2097152, type=0fc63daf-8483-4772-8e79-3d69d8477de4, uuid=aaaa", "size= 1048576, type=0fc63daf-8483-4772-8e79-3d69d8477de4, uuid=aaaa");
+        let want = expected_after(&before, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", 1048576).unwrap();
+        assert_eq!(want, parse_table(&resized).unwrap());
+        assert_ne!(want, parse_table(&resized.replace("RequiredPartition", "LegacyBIOSBootable")).unwrap());
+        assert_ne!(want, parse_table(&resized.replace("data, two", "data")).unwrap());
+    }
     #[test] fn identity_and_bounds() { let t=parse_table(DUMP).unwrap(); let mut s=sample(); s.start+=1; assert!(range(&t,&s).is_err()); assert!(requested_size(u64::MAX,u64::MAX).is_err()); assert!(requested_size(1,u64::MAX).is_err()); }
 }

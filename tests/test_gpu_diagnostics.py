@@ -42,7 +42,17 @@ class DriverTests(unittest.TestCase):
         self.assertTrue(gpu.classify(cards(),query(gpu.LEGACY,0),kernel="test")["nvidiaRestartNeeded"])
 
     def test_partial_or_unknown(self):
-        self.assertEqual(gpu.classify(cards(),query((gpu.LEGACY[0],)))["nvidiaDriverState"],"review")
+        # Same family, partly installed, nouveau running: offer to complete it.
+        for partial in ((gpu.LEGACY[0],), (gpu.LEGACY[1],)):
+            info = gpu.classify(cards(),query(partial))
+            self.assertEqual(info["nvidiaDriverState"],"partial")
+            self.assertTrue(info["needsNvidiaDriver"])
+        # Partial set but NVIDIA bound: review, never a second install.
+        info = gpu.classify(cards("nvidia"),query((gpu.LEGACY[1],)))
+        self.assertEqual(info["nvidiaDriverState"],"review")
+        self.assertFalse(info["needsNvidiaDriver"])
+        # Wrong family stays a conflict even if partial.
+        self.assertFalse(gpu.classify(cards(),query((gpu.OPEN[1],)))["needsNvidiaDriver"])
         self.assertEqual(gpu.classify(cards(),lambda args: None)["nvidiaDriverState"],"unknown")
 
 
