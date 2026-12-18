@@ -114,6 +114,21 @@ class RecoveryConfiguration(unittest.TestCase):
                 prepare.prune_old(boot, gen)
                 self.assertEqual([p.name for p in boot.iterdir() if p.is_dir()], [gen])
 
+    def test_undo_removes_entry_and_image_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boot = Path(tmp)
+            conf = boot/"limine.conf"
+            conf.write_text(prepare.managed_entry(BASE,A,"path"))
+            (boot/A).mkdir()
+            (boot/A/"vmlinuz").write_bytes(b"k")
+            prepare.remove_entry(conf, A)
+            self.assertEqual(conf.read_text(), BASE)
+            self.assertFalse((boot/A).exists())
+            conf.write_text(prepare.managed_entry(BASE,B,"path"))
+            with self.assertRaises(ValueError):
+                prepare.remove_entry(conf, A)        # not the entry we added: untouched
+            self.assertIn(B, conf.read_text())
+
     def test_shares_lock_with_limine_generator(self):
         generator = (ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries").read_text()
         self.assertIn(f'open("{prepare.LIMINE_LOCK}"', generator)

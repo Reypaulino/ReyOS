@@ -72,51 +72,62 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(ok("root=UUID=abc", "/dev/sda2", None))
             self.assertFalse(ok("root=sda2", "/dev/sda2", 7))
 
+    @staticmethod
+    def entry(title, cmdline, kernel="vmlinuz-linux", module="initramfs-linux.img", key="kernel_path"):
+        return (f"{title}\n\tprotocol: linux\n\t{key}: boot():/{kernel}\n"
+                f"\tmodule_path: boot():/{module}\n\tcmdline: {cmdline}\n")
+
     def test_every_replaced_entry_must_be_ours(self):
+        E = self.entry
         ids = {"/dev/disk/by-uuid/abc": 7, "/dev/disk/by-uuid/other": 9}
         head = "timeout: 5\n"
-        ours = "/ReyOS\n\tprotocol: linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
-        lts = "/ReyOS (LTS kernel, backup)\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
-        snap = "/ReyOS snapshot (before update)\n\tcmdline: root=UUID=abc rootflags=subvol=/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@\n"
-        other = "/ReyOS (second installation)\n\tcmdline: root=UUID=other rootflags=subvol=@\n"
-        folder = "/+ReyOS\n//linux\n\tprotocol: linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
-        after = "/Windows\n\tprotocol: efi\n\tcmdline: root=UUID=other\n"
+        cmd = "root=UUID=abc rw rootflags=subvol=@ quiet"
+        ours = E("/ReyOS", cmd)
+        lts = E("/ReyOS (LTS kernel, backup)", cmd, "vmlinuz-linux-lts", "initramfs-linux-lts.img")
+        fallback = E("/ReyOS (fallback initramfs)", cmd, module="initramfs-linux-fallback.img", key="path")
+        snap = E("/ReyOS snapshot (before update)", "root=UUID=abc rw rootflags=subvol=/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@ quiet",
+                 "reyos-snapshots/2026-12-01_10-00-00/vmlinuz-linux", "reyos-snapshots/2026-12-01_10-00-00/initramfs-linux.img")
+        installer = E("/+ReyOS", cmd)
+        after = "/Windows\n\tprotocol: efi\n\tpath: boot():/EFI/Microsoft/Boot/bootmgfw.efi\n"
         with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
             mine = lambda conf: recovery._section_is_ours(conf, "/dev/sda2[/@]", 7)
-            self.assertTrue(mine(head + ours + lts + snap + after))
-            self.assertTrue(mine(head + folder + after))
-            self.assertFalse(mine(head + ours + other))
+            self.assertTrue(mine(head + ours + lts + fallback + snap + after))
+            self.assertTrue(mine(head + installer + after))
+            # Another installation, snapshot first, missing options, nested children.
+            self.assertFalse(mine(head + ours + E("/ReyOS (second installation)", "root=UUID=other rootflags=subvol=@")))
             self.assertFalse(mine(head + snap + ours))
             self.assertFalse(mine(head + "/ReyOS\n\tprotocol: linux\n" + lts))
             self.assertFalse(mine(head + after))
-            windows_child = "/+ReyOS\n//linux\n\tprotocol: linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n" \
-                            "//Windows\n\tprotocol: efi\n\tpath: boot():/EFI/Microsoft/Boot/bootmgfw.efi\n"
-            self.assertFalse(mine(head + windows_child))
-            self.assertFalse(mine(head + "/+ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
-                                  "//other\n\tcmdline: root=UUID=other\n"))
+            self.assertFalse(mine(head + "/+ReyOS\n" + E("//linux", cmd)))
+            self.assertFalse(mine(head + installer + "//Windows\n\tprotocol: efi\n"))
+            # Custom entries the generator would discard.
+            self.assertFalse(mine(head + ours + E("/ReyOS (custom kernel)", cmd, "vmlinuz-linux-zen", "initramfs-linux-zen.img")))
+            self.assertFalse(mine(head + E("/ReyOS", cmd, "vmlinuz-linux-zen")))
+            self.assertFalse(mine(head + ours.replace("\tcmdline", "\tmodule_path: boot():/amd-ucode.img\n\tcmdline")))
+            self.assertFalse(mine(head + ours.replace("protocol: linux", "protocol: efi")))
 
     def test_generator_copied_cmdline_and_bounds(self):
         ids = {"/dev/disk/by-uuid/abc": 7}
-        good = "/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+        good = self.entry("/ReyOS", "root=UUID=abc rootflags=subvol=@")
         with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
             mine = lambda conf: recovery._section_is_ours(conf, "/dev/sda2[/@]", 7)
-            # Snapshot as the first child of a folder: the generator would copy it.
-            self.assertFalse(mine("/+ReyOS\n//ReyOS snapshot (old)\n\tcmdline: root=UUID=abc rootflags=subvol=@snap\n"
-                                  "//linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"))
             # Unindented option line after the section: generator would leave it behind.
             self.assertFalse(mine(good + "cmdline: root=UUID=abc rootflags=subvol=@\n"))
             # Comments and blank lines before the next system are fine.
             self.assertTrue(mine(good + "\ncomment: next system\n/Windows\n\tprotocol: efi\n"))
 
     def test_only_generator_snapshots_may_differ(self):
+        E = self.entry
         ids = {"/dev/disk/by-uuid/abc": 7}
-        good = "/ReyOS\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+        good = E("/ReyOS", "root=UUID=abc rootflags=subvol=@")
+        files = ("reyos-snapshots/x/vmlinuz-linux", "reyos-snapshots/x/initramfs-linux.img")
         with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
             mine = lambda conf: recovery._section_is_ours(conf, "/dev/sda2[/@]", 7)
-            self.assertFalse(mine(good + "/ReyOS (pre-snapshot test)\n\tcmdline: root=UUID=abc rootflags=subvol=@other\n"))
-            self.assertFalse(mine(good + "/ReyOS snapshot (x)\n\tcmdline: root=UUID=abc rootflags=subvol=@other\n"))
-            self.assertTrue(mine(good + "/ReyOS snapshot (Dec 1 10:00)\n\tcmdline: root=UUID=abc rw "
-                                 "rootflags=subvol=/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@ quiet\n"))
+            self.assertFalse(mine(good + E("/ReyOS (pre-snapshot test)", "root=UUID=abc rootflags=subvol=@other")))
+            self.assertFalse(mine(good + E("/ReyOS snapshot (x)", "root=UUID=abc rootflags=subvol=@other", *files)))
+            ok_cmd = "root=UUID=abc rw rootflags=subvol=/timeshift-btrfs/snapshots/2026-12-01_10-00-00/@ quiet"
+            self.assertTrue(mine(good + E("/ReyOS snapshot (Dec 1 10:00)", ok_cmd, *files)))
+            self.assertFalse(mine(good + E("/ReyOS snapshot (Dec 1 10:00)", ok_cmd)))   # not snapshot files
 
     def test_conflicting_subvolume_selectors_refuse(self):
         ids = {"/dev/disk/by-uuid/abc": 7}

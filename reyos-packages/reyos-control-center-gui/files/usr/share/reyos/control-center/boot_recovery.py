@@ -96,6 +96,15 @@ def _block_id(path):
 # entry checked here is the one the generator copies its command line from.
 REYOS_TOP = re.compile(r"^/\+?ReyOS(\s*$| \(| snapshot \()")
 SNAPSHOT_TITLE = re.compile(r"^/ReyOS snapshot \(")
+SNAPSHOT_FILES = re.compile(r"boot\(\):/reyos-snapshots/([\w.-]+)/vmlinuz-linux\n"
+                            r"boot\(\):/reyos-snapshots/\1/initramfs-linux.img")
+# Title -> (kernel, initramfs) exactly as the installer and reyos-limine-entries write them.
+MANAGED_ENTRIES = {
+    "/+ReyOS": {("boot():/vmlinuz-linux", "boot():/initramfs-linux.img")},
+    "/ReyOS": {("boot():/vmlinuz-linux", "boot():/initramfs-linux.img")},
+    "/ReyOS (LTS kernel, backup)": {("boot():/vmlinuz-linux-lts", "boot():/initramfs-linux-lts.img")},
+    "/ReyOS (fallback initramfs)": {("boot():/vmlinuz-linux", "boot():/initramfs-linux-fallback.img")},
+}
 SNAPSHOT_SUBVOL = re.compile(r"/?timeshift-btrfs/snapshots/[\w.-]+/@")
 ROOT_LINKS = (("UUID=", "/dev/disk/by-uuid/"), ("PARTUUID=", "/dev/disk/by-partuuid/"),
               ("LABEL=", "/dev/disk/by-label/"))
@@ -186,33 +195,40 @@ def _section_is_ours(conf, root_source, root_id):
     # section; only blank lines and comments are unambiguous there.
     if any(l.strip() and not l.startswith("comment:") for l in lines[end:raw_end]):
         return False
-    # One block per entry line, top-level or nested ("//").
+    # Only entries ReyOS itself writes (the installer's "/+ReyOS" and the
+    # generator's kernel and snapshot entries) with exactly their options:
+    # a custom entry (own kernel, extra module, nested child) would be
+    # discarded by the generator, so refuse.
     blocks = []
     for line in lines[start:end]:
         if line.startswith("/"):
-            blocks.append([line, []])
-        elif line.strip().startswith("cmdline:"):
+            if line.startswith("//"):
+                return False
+            blocks.append([line.rstrip(), []])
+        elif line.strip() and not line.strip().startswith("comment:"):
             if not blocks:
                 return False
-            blocks[-1][1].append(line.split(":", 1)[1].strip())
-    first_with_cmdline = next((b for b in blocks if b[1]), None)
-    if first_with_cmdline is None or "snapshot" in first_with_cmdline[0].lower():
+            blocks[-1][1].append(line.strip())
+    if not blocks or SNAPSHOT_TITLE.match(blocks[0][0]):
         return False
-    for index, (title, cmdlines) in enumerate(blocks):
-        folder = title.startswith("/+") and index + 1 < len(blocks) and blocks[index + 1][0].startswith("//")
-        if folder and not cmdlines:
-            continue                      # a folder header holds no options itself
-        if len(cmdlines) != 1:
+    for title, option_lines in blocks:
+        options = {}
+        for text in option_lines:
+            key, sep, value = text.partition(":")
+            key = "path" if key == "kernel_path" else key
+            if not sep or key in options or key not in ("protocol", "path", "module_path", "cmdline"):
+                return False
+            options[key] = value.strip()
+        if set(options) != {"protocol", "path", "module_path", "cmdline"} or options["protocol"] != "linux":
             return False
-        # Only the generator's own snapshot entries (top-level "/ReyOS
-        # snapshot (...)" booting a Timeshift snapshot subvolume) may differ
-        # from the running subvolume; anything else must match exactly.
         if SNAPSHOT_TITLE.match(title):
-            subvols = _subvol_selectors(cmdlines[0])
-            ok = (_root_device_matches(cmdlines[0], root_id) and subvols is not None
+            files = SNAPSHOT_FILES.fullmatch(options["path"] + "\n" + options["module_path"])
+            subvols = _subvol_selectors(options["cmdline"])
+            ok = (bool(files) and _root_device_matches(options["cmdline"], root_id) and subvols is not None
                   and len(subvols) == 1 and bool(SNAPSHOT_SUBVOL.fullmatch(subvols[0])))
         else:
-            ok = _root_matches(cmdlines[0], root_source, root_id)
+            ok = ((options["path"], options["module_path"]) in MANAGED_ENTRIES.get(title, ())
+                  and _root_matches(options["cmdline"], root_source, root_id))
         if not ok:
             return False
     return True

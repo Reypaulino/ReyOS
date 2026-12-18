@@ -118,6 +118,24 @@ class Degraded(RuntimeError):
     """Recovery was published, but the ESP is left below the update reserve."""
 
 
+def remove_entry(conf, generation):
+    """Take the managed recovery entry out of limine.conf (atomically) and
+    delete its image. Caller holds the Limine lock."""
+    import boot_recovery
+    text = conf.read_text()
+    span = boot_recovery.recovery_entry(text)
+    if not span or span[0].lower() != generation.lower():
+        raise ValueError("recovery entry changed")
+    _, i, j, _ = span
+    lines = text.splitlines(keepends=True)
+    temporary = conf.with_name(f".{generation}.undo")
+    write_synced(temporary, "".join(lines[:i] + lines[j:]).encode("utf-8"))
+    os.replace(temporary, conf)
+    directory_sync(conf.parent)
+    shutil.rmtree(conf.parent/generation)
+    directory_sync(conf.parent)
+
+
 class limine_lock:
     """Exclusive lock shared with reyos-limine-entries (waits up to 2 min)."""
     def __enter__(self):
@@ -234,14 +252,21 @@ def prepare():
                 if not published:
                     temporary.unlink(missing_ok=True)
                     shutil.rmtree(target,ignore_errors=True)
-        # The space check counted on that cleanup: verify it really happened.
-        reserve = update_reserve()
-        free = shutil.disk_usage(BOOT).free
-        if pruned is not None or free < reserve:
-            raise Degraded(f"Recovery is ready, but the EFI partition now has only {free // MIB} MiB free and "
-                           f"kernel updates need {reserve // MIB} MiB"
-                           + (f" (couldn't remove older recovery images: {pruned})" if pruned else "")
-                           + ". Prepare recovery again, or remove the recovery entry before the next kernel update.")
+            # The space check counted on that cleanup: verify it really
+            # happened. If not, undo (still under the lock): remove the new
+            # entry and its image so kernel updates keep their room.
+            reserve = update_reserve()
+            free = shutil.disk_usage(BOOT).free
+            if pruned is not None or free < reserve:
+                why = (f"couldn't remove older recovery images ({pruned})" if pruned
+                       else f"only {free // MIB} MiB would stay free and kernel updates need {reserve // MIB} MiB")
+                try:
+                    remove_entry(conf, generation)
+                except (OSError, ValueError) as exc:
+                    raise Degraded(f"Recovery was added but {why}, and undoing it failed ({exc}). "
+                                   f"Your ReyOS entries are unchanged; remove /boot/{generation} and the "
+                                   "'ReyOS Recovery' menu entry from an administrator terminal.")
+                raise RuntimeError(f"Recovery was removed again: {why}. Your ReyOS entries are unchanged.")
         print("Prepared internal ReyOS Recovery. Restart, select ReyOS Recovery in Limine.")
         print("This recovery image cannot write to disks: check and resize preview only.")
         print(f"Prior configuration backup: {backup.name}. Older recovery images were removed.")
