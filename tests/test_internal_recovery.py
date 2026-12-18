@@ -78,57 +78,41 @@ class RecoveryConfiguration(unittest.TestCase):
                 f.truncate(300 * prepare.MIB)   # sparse: size without disk use
             (boot/"vmlinuz-linux").write_bytes(b"k" * 1024)
             self.assertEqual(prepare.update_reserve(boot), 300 * prepare.MIB + 1024 + 64 * prepare.MIB)
-            for g in (A, B, "reyos-recovery-1111111111111111"):
+            C = "reyos-recovery-1111111111111111"
+            for g in (A, B, C):
                 (boot/g).mkdir()
                 (boot/g/"vmlinuz").write_bytes(b"k")
             (boot/"reyos-recovery-notmanaged").mkdir()
             (boot/"EFI").mkdir()
-            for i, g in enumerate((A, B, "reyos-recovery-1111111111111111")):
+            for i, g in enumerate((A, B, C)):
                 f = boot/f"limine.conf.{g}.bak"
-                f.write_text(f"path: boot():/{g}/vmlinuz\n")   # each backup references its generation
+                f.write_text(f"path: boot():/{g}/vmlinuz\n")
                 os.utime(f,(i,i))
-            # Live config: the new entry (B) plus a renamed user copy of A.
+            (boot/"limine.conf.reyos-bak").write_text(f"path: boot():/{A}/vmlinuz\n")
+            # Live menu: the new entry (B) plus a user's renamed copy of C (upper case on FAT).
             (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{B}/vmlinuz\n"
-                                            f"/My old recovery\n\tpath: boot():/{A}/vmlinuz\n")
-            prepare.prune_old(boot, B, keep_backups=2)
-            # 1111... is referenced only by a backup that is still kept.
-            self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
-                             sorted(["EFI", A, B, "reyos-recovery-1111111111111111", "reyos-recovery-notmanaged"]))
-            (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{B}/vmlinuz\n")
-            for f in boot.glob("*.bak"):
-                f.write_text("no references")
-            (boot/"limine.conf.reyos-bak").write_text(f"/ReyOS Recovery\n\tpath: boot():/{A}/vmlinuz\n")
-            prepare.prune_old(boot, B)
-            # A survives: the Limine generator's own backup still references it.
-            self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
-                             sorted(["EFI", A, B, "reyos-recovery-notmanaged"]))
-            # FAT is case-insensitive: an upper-case reference still protects A.
-            (boot/"limine.conf.reyos-bak").write_text(f"\tpath: boot():/{A.upper().replace('REYOS-RECOVERY-', 'reyos-recovery-')}/vmlinuz\n")
-            prepare.prune_old(boot, B)
-            self.assertIn(A, [p.name for p in boot.iterdir()])
-            (boot/"limine.conf.reyos-bak").unlink()
+                                            f"/My old recovery\n\tpath: boot():/{C.upper().replace('REYOS-RECOVERY-','reyos-recovery-')}/vmlinuz\n")
             prepare.prune_old(boot, B)
             self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
-                             sorted(["EFI", B, "reyos-recovery-notmanaged"]))
-            self.assertEqual(len(list(boot.glob("limine.conf.reyos-recovery-*.bak"))), 1)   # newest only
+                             sorted(["EFI", B, C, "reyos-recovery-notmanaged"]))
+            self.assertEqual([p.name for p in boot.glob("limine.conf.reyos-recovery-*.bak")],
+                             [f"limine.conf.{C}.bak"])   # newest only
 
     def test_repeated_rebuilds_stay_bounded(self):
         with tempfile.TemporaryDirectory() as tmp:
             boot = Path(tmp)
-            live = None
             gens = [f"reyos-recovery-{i:016x}" for i in range(1, 7)]
             for n, gen in enumerate(gens):
-                prepare.prune_old(boot, None, keep_backups=0)        # before building
                 (boot/gen).mkdir()
-                if live:
+                if (boot/"limine.conf").exists():
                     bak = boot/f"limine.conf.{gen}.bak"
                     bak.write_text((boot/"limine.conf").read_text())
                     os.utime(bak, (n, n))
+                    # A Limine refresh in between also keeps its own backup.
+                    (boot/"limine.conf.reyos-bak").write_text((boot/"limine.conf").read_text())
                 (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{gen}/vmlinuz\n")
-                live = gen
-                prepare.prune_old(boot, gen)                          # after publishing
-                self.assertLessEqual(len([p for p in boot.iterdir() if p.is_dir()]), 2)
-            self.assertIn(gens[-1], [p.name for p in boot.iterdir()])
+                prepare.prune_old(boot, gen)
+                self.assertEqual([p.name for p in boot.iterdir() if p.is_dir()], [gen])
 
     def test_runtime_hook_forgets_last_entry_before_menu(self):
         hook = (ROOT/"tools/rust-recovery/files/runtime-hook").read_text()

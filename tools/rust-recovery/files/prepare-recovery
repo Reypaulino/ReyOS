@@ -79,28 +79,35 @@ def update_reserve(boot=BOOT):
     return max(256 * MIB, total + 64 * MIB)
 
 
-def prune_old(boot, keep, keep_backups=1):
-    """Keep the newest `keep_backups` config backups, then remove managed
-    recovery generations that nothing references any more: not the live
-    limine.conf (any entry, renamed or not), not the Limine generator's
-    backup and not a kept backup. With one backup kept, at most two
-    generations stay on the ESP (current + the one its backup boots)."""
+def generations(boot, text):
+    """Managed generation directories on the ESP, and the (lower-case) names
+    the given menu text references. FAT is case-insensitive."""
+    dirs = [d for d in boot.iterdir()
+            if d.is_dir() and not d.is_symlink() and GENERATION.fullmatch(d.name.lower())]
+    refs = {m.lower() for m in re.findall(r"reyos-recovery-[0-9a-f]{16}", text, re.I)}
+    return dirs, refs
+
+
+def tree_size(path):
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink())
+
+
+def prune_old(boot, keep):
+    """After the new entry is live: remove every managed recovery generation
+    the live menu doesn't use (any entry, renamed or not) and all but the
+    newest recovery config backup. Only one generation stays, so rebuilds
+    never accumulate images. A restored older backup may then show a
+    recovery entry whose image is gone; its ReyOS entries are unaffected,
+    and preparing recovery again fixes it."""
     backups = sorted((f for f in boot.glob("limine.conf.reyos-recovery-*.bak")
-                      if GENERATION.fullmatch(f.name[len("limine.conf."):-len(".bak")]) and f.is_file()),
+                      if GENERATION.fullmatch(f.name[len("limine.conf."):-len(".bak")].lower()) and f.is_file()),
                      key=lambda f: f.stat().st_mtime, reverse=True)
-    for f in backups[keep_backups:]:
+    for f in backups[1:]:
         f.unlink()
-    # The ESP is FAT (case-insensitive): compare names in lower case.
-    referenced = {keep.lower()} if keep else set()
-    # Include reyos-limine-entries' own backup: restoring it must still boot.
-    for f in [boot/"limine.conf", boot/"limine.conf.reyos-bak", *backups[:keep_backups]]:
-        if not f.is_file():
-            continue
-        referenced.update(m.lower() for m in re.findall(r"reyos-recovery-[0-9a-f]{16}",
-                                                        f.read_text(errors="replace"), re.I))
-    for d in boot.iterdir():
-        if (d.is_dir() and not d.is_symlink() and GENERATION.fullmatch(d.name.lower())
-                and d.name.lower() not in referenced):
+    dirs, refs = generations(boot, (boot/"limine.conf").read_text(errors="replace"))
+    refs.add(keep.lower())
+    for d in dirs:
+        if d.name.lower() not in refs:
             shutil.rmtree(d)
 
 
@@ -153,15 +160,16 @@ def prepare():
         for required in ("usr/bin/reyos-recovery-console","hooks/reyos-recovery"):
             if not any(x.strip().lstrip("/").removeprefix("./") == required for x in listing.splitlines()):
                 raise RuntimeError(f"Recovery archive missing {required}")
-        # Reclaim first: older backups and the images only they referenced
-        # (never anything the live menu or the generator's backup uses), so
-        # rebuilds can't accumulate generations until the ESP is full.
-        prune_old(BOOT, None, keep_backups=0)
-        directory_sync(BOOT)
         # Copy the matching kernel from the exact module tree used for mkinitcpio.
         kernel_file = kernel/"vmlinuz"
         needed = image.stat().st_size+kernel_file.stat().st_size+len(new_content)+len(original)
-        if shutil.disk_usage(BOOT).free < needed + update_reserve():
+        # Nothing is deleted before the new entry is live. Two checks: the
+        # build must fit now (old images still present), and once the images
+        # the new menu no longer uses are removed, kernel updates must fit.
+        dirs, refs = generations(BOOT, new_content.decode("utf-8"))
+        reclaimable = sum(tree_size(d) for d in dirs if d.name.lower() not in refs)
+        free = shutil.disk_usage(BOOT).free
+        if free < needed + 16*MIB or free - needed + reclaimable < update_reserve():
             raise RuntimeError("Not enough free EFI space to add recovery and still leave room for kernel "
                                "updates. Nothing was changed; use an external recovery USB.")
         allowed, why = boot_recovery.repair_preflight()

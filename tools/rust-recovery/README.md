@@ -107,8 +107,9 @@ configured to compile the Rust menu; check actual workflow status.
 
 ## EFI space
 
-Before building, preparation removes older `limine.conf` recovery backups and
-any image only they referenced; after the new entry is live it keeps one
-backup, so at most two recovery generations stay on the ESP. It refuses
-unless the ESP keeps room afterwards for a new copy of every existing kernel
+Nothing is deleted before the new entry is live. Afterwards only the recovery
+image the live menu uses is kept (one generation) plus the newest recovery
+config backup. A restored older backup may show a recovery entry whose image
+is gone; its ReyOS entries still boot, and preparing again fixes it. It refuses
+unless the build fits now and the ESP keeps room after cleanup for a new copy of every existing kernel
 and initramfs plus 64 MiB (at least 256 MiB), so kernel updates still fit.
