@@ -120,7 +120,6 @@ SHIELDS_RECHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 # durable number to show instead of nothing. The in-memory per-session
 # count (blockedRequestCount) was never written anywhere before this.
 SHIELDS_STATS_PATH = SHIELDS_STATE_DIR / "shields-stats.json"
-_HOSTS_LINE_RE = re.compile(r"^(?:0\.0\.0\.0|127\.0\.0\.1)\s+([a-z0-9.-]+)\s*$", re.IGNORECASE)
 PASSWORD_IMPORT_MAX_BYTES = 5 * 1024 * 1024
 _PASSWORD_CSV_ORIGIN_HEADERS = {"origin", "url", "website", "loginuri", "hostname", "formactionorigin"}
 _PASSWORD_CSV_USERNAME_HEADERS = {"username", "usernamevalue", "user", "email", "loginusername"}
@@ -2374,19 +2373,7 @@ class BrowserBackend(QObject):
 
 
 def _parse_domain_lines(text: str) -> set[str]:
-    domains = set()
-    for line in text.splitlines():
-        # Hosts files put comments after the entry too ("0.0.0.0 a.com # note");
-        # kept whole, such a line never matched any request.
-        line = line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        hosts_match = _HOSTS_LINE_RE.match(line)
-        domain = hosts_match.group(1) if hosts_match else line
-        domain = domain.lower().rstrip(".")
-        if domain and " " not in domain and "\t" not in domain and domain not in ("localhost", "localhost.localdomain", "local", "broadcasthost"):
-            domains.add(domain)
-    return domains
+    return reyva_core.parse_domain_lines(text)
 
 
 def load_blocked_domains() -> set[str]:
@@ -2705,7 +2692,12 @@ class ShieldsUpdateWorker(QThread):
             try:
                 request = urllib.request.Request(url, headers={"User-Agent": "ReyOS-Browser-Shields"})
                 with urllib.request.urlopen(request, timeout=20) as response:
-                    raw = response.read().decode("utf-8", errors="replace")
+                    payload = response.read(reyva_core.SHIELDS_MAX_BYTES + 1)
+                    if len(payload) > reyva_core.SHIELDS_MAX_BYTES:
+                        # Never replace a working list with a truncated download.
+                        continue
+                    raw = payload.decode("utf-8", errors="replace")
+                    del payload
             except (urllib.error.URLError, OSError, TimeoutError):
                 # One source being unreachable shouldn't sink the whole
                 # update -- merge whatever else succeeds, report only if
