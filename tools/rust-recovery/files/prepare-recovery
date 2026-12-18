@@ -99,7 +99,15 @@ PRESETS_DIR = Path("/etc/mkinitcpio.d")
 MODULES_DIR = Path("/usr/lib/modules")
 
 
-def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR):
+def initramfs_ok(path):
+    """mkinitcpio writes in place when the ESP is tight, so an interrupted
+    update can leave a truncated image whose size would understate the
+    reserve: list the whole archive (decompresses it)."""
+    return subprocess.run(["lsinitcpio", "-l", str(path)], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, env=ENV, timeout=120).returncode == 0
+
+
+def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR, valid=initramfs_ok):
     """Kernel and initramfs files mkinitcpio's presets expect on the ESP but
     that are absent (an interrupted update): update_reserve() only counts
     existing images, so their regeneration would have no room. A preset
@@ -109,11 +117,11 @@ def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR):
         raise RuntimeError("No kernel presets in /etc/mkinitcpio.d; can't check the boot images.")
     import fnmatch
     import stat as stat_mod
-    present = set()                     # FAT is case-insensitive
+    present = {}                        # lower-case name -> path; FAT is case-insensitive
     for e in os.scandir(boot):
         info = os.stat(e.path, follow_symlinks=False)
         if stat_mod.S_ISREG(info.st_mode) and info.st_size > 0:   # an empty image is a failed write
-            present.add(e.name.lower())
+            present[e.name.lower()] = e.path
     missing, covered = [], set()
     for preset in files:
         bad = RuntimeError(f"Can't read the kernel preset {preset.name}; the menu was not changed.")
@@ -148,13 +156,18 @@ def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR):
                 or not fnmatch.fnmatchcase(wanted[0][6:].lower(), "vmlinuz-*") \
                 or not all(fnmatch.fnmatchcase(w[6:].lower(), "initramfs-*.img") for w in wanted[1:]):
             raise bad
-        missing += [w[6:] for w in wanted if w[6:].lower() not in present]
-        covered.add(wanted[0][6:].lower())
+        for w in wanted:
+            name = w[6:].lower()
+            if name not in present or (fnmatch.fnmatchcase(name, "initramfs-*.img") and not valid(present[name])):
+                missing.append(w[6:])
+        if preset.name.lower() == wanted[0][6:].lower().replace("vmlinuz-", "", 1) + ".preset":
+            covered.add(wanted[0][6:].lower())
     # Every installed kernel package needs its preset, or its images go unchecked.
     for base in sorted(modules.glob("*/pkgbase")):
         kernel = base.read_text().strip()
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", kernel):
             raise RuntimeError(f"Can't read the installed kernel name in {base}; the menu was not changed.")
+        # Its own <pkgbase>.preset, the one its package's update regenerates.
         if f"vmlinuz-{kernel}" not in covered:
             raise RuntimeError(f"The kernel {kernel} has no mkinitcpio preset; reinstall it first. The menu was not changed.")
     return missing
