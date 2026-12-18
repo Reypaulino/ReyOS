@@ -12,6 +12,8 @@ Kirigami.ScrollablePage {
     property bool nvidiaLegacy: false
     property bool hybrid: false
     property bool restartNeeded: false
+    property string driverState: "none"
+    property string driverDetail: ""
 
     actions: [
         Kirigami.Action {
@@ -35,6 +37,8 @@ Kirigami.ScrollablePage {
             nvidiaLegacy = info.nvidiaLegacy
             hybrid = info.hybrid
             restartNeeded = info.nvidiaRestartNeeded
+            driverState = info.nvidiaDriverState || "none"
+            driverDetail = info.nvidiaDriverDetail || ""
         }
         function onActionFinished(ok, message) {
             busy = false
@@ -86,7 +90,7 @@ Kirigami.ScrollablePage {
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: "The driver is ready; the card switches to it at the next start."
+                    text: driverDetail
                 }
                 Controls.Button {
                     text: "Restart now"
@@ -111,7 +115,7 @@ Kirigami.ScrollablePage {
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: "This system is running the open-source nouveau driver (or none at all) on NVIDIA hardware. Games and demanding graphics work will run much better with the proprietary NVIDIA driver."
+                    text: driverDetail
                 }
                 Controls.Button {
                     text: "Install NVIDIA drivers"
@@ -119,6 +123,16 @@ Kirigami.ScrollablePage {
                     enabled: !busy
                     onClicked: confirmInstall.open()
                 }
+            }
+        }
+
+        Kirigami.AbstractCard {
+            Layout.fillWidth: true
+            padding: Kirigami.Units.gridUnit
+            visible: !restartNeeded && !needsNvidiaDriver && driverState !== "none"
+            contentItem: ColumnLayout {
+                Kirigami.Heading { text: driverState === "active" ? "NVIDIA driver active" : "NVIDIA driver status needs review"; level: 3 }
+                Controls.Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: driverDetail }
             }
         }
 
