@@ -3,7 +3,9 @@
 Reynaldo reported three observations after reinstalling ReyOS and applying
 system updates: Reyva could not install/open when KDE Wallet prompted;
 memory usage jumped; NVIDIA driver appeared not to install. Treat them as
-separate issues. No real laptop diagnostic data has been captured yet.
+separate issues. Owner confirmed the wallet prompt appeared during install/update,
+and the GPU is his GeForce 940MX; no driver error was noticed. No real laptop
+diagnostic data or exact wallet dialog has been captured yet.
 
 ## 1. Reyva / KDE Wallet
 
