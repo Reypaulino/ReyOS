@@ -196,12 +196,32 @@ def main(argv):
     return 0
 
 
+LOCK_PATH = "/run/reyos-limine.lock"
+
+
 def locked_main(argv):
     """Serialize with every other limine.conf writer (reyos-prepare-recovery):
-    one read-modify-write at a time."""
+    one read-modify-write at a time. A caller that validated the config under
+    the lock (reyos-boot-menu-repair) passes it with --lock-fd N; it is
+    verified to be that lock and already held, so nothing changes between
+    the caller's checks and this rewrite."""
     import fcntl
+    if "--lock-fd" in argv:
+        i = argv.index("--lock-fd")
+        fd = int(argv[i + 1])
+        rest = argv[:i] + argv[i + 2:]
+        held, path = os.fstat(fd), os.stat(LOCK_PATH)
+        if (held.st_dev, held.st_ino) != (path.st_dev, path.st_ino):
+            print("reyos-limine-entries: --lock-fd is not the Limine lock", file=sys.stderr)
+            return 1
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # succeeds only if this is the holder's lock
+        except BlockingIOError:
+            print("reyos-limine-entries: the passed lock is not held", file=sys.stderr)
+            return 1
+        return main(rest)
     try:
-        lock = open("/run/reyos-limine.lock", "a")
+        lock = open(LOCK_PATH, "a")
     except OSError:
         return main(argv)       # no writable /run (unusual chroot): as before
     with lock:

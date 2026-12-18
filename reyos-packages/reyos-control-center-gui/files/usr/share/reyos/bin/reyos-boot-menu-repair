@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Authenticated, installed-system-only refresh of existing Limine menu entries."""
+import fcntl
 import os
 import subprocess
 import sys
@@ -11,11 +12,16 @@ import boot_recovery
 
 if len(sys.argv) != 1 or os.geteuid() != 0:
     sys.exit("Use the authenticated Control Center action, without arguments.")
-ok, reason = boot_recovery.repair_preflight()
-if not ok:
-    sys.exit(reason)
-# Existing generator keeps other systems' entries and writes an atomic config
-# plus backup. It does NOT reinstall EFI binaries, change NVRAM or repair disks.
-# It can restore ReyOS as the default Limine menu entry.
-result = subprocess.run([boot_recovery.LIMINE_TOOL], env=boot_recovery.ENV)
+# Hold the Limine writer lock from the checks through the rewrite, and hand
+# it to the generator, so the config it rewrites is the one checked here.
+with open("/run/reyos-limine.lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    ok, reason = boot_recovery.repair_preflight()
+    if not ok:
+        sys.exit(reason)
+    # Existing generator keeps other systems' entries and writes an atomic
+    # config plus backup. It does NOT reinstall EFI binaries, change NVRAM or
+    # repair disks. It can restore ReyOS as the default Limine menu entry.
+    result = subprocess.run([boot_recovery.LIMINE_TOOL, "--lock-fd", str(lock.fileno())],
+                            env=boot_recovery.ENV, pass_fds=(lock.fileno(),))
 sys.exit(result.returncode)

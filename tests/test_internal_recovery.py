@@ -183,9 +183,31 @@ class RecoveryConfiguration(unittest.TestCase):
         self.assertLess(body.index("allowed, why = boot_recovery.repair_preflight()\n            if not allowed or conf.read_bytes()"),
                         body.index("prune_old(BOOT, None)"))
 
+    def test_generator_accepts_only_the_held_lock(self):
+        gl = importlib.machinery.SourceFileLoader("limine_entries2", str(ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries"))
+        gen = importlib.util.module_from_spec(importlib.util.spec_from_loader(gl.name, gl))
+        gl.exec_module(gen)
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp)/"lock")
+            other = str(Path(tmp)/"other")
+            with patch.object(gen, "LOCK_PATH", path), patch.object(gen, "main", return_value=0) as run, \
+                 open(path, "a") as held, open(other, "a") as wrong:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                self.assertEqual(gen.locked_main(["--lock-fd", str(held.fileno()), "--root", tmp]), 0)
+                run.assert_called_once_with(["--root", tmp])
+                run.reset_mock()
+                self.assertEqual(gen.locked_main(["--lock-fd", str(wrong.fileno())]), 1)   # not the lock file
+                with open(path, "a") as second:                                            # same file, not the holder
+                    self.assertEqual(gen.locked_main(["--lock-fd", str(second.fileno())]), 1)
+                run.assert_not_called()
+        repair = (ROOT/"reyos-packages/reyos-control-center-gui/files/usr/share/reyos/bin/reyos-boot-menu-repair").read_text()
+        self.assertLess(repair.index("fcntl.flock(lock"), repair.index("repair_preflight()"))
+        self.assertIn("pass_fds=(lock.fileno(),)", repair)
+
     def test_shares_lock_with_limine_generator(self):
         generator = (ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries").read_text()
-        self.assertIn(f'open("{prepare.LIMINE_LOCK}"', generator)
+        self.assertIn(f'LOCK_PATH = "{prepare.LIMINE_LOCK}"', generator)
         self.assertIn("sys.exit(locked_main(", generator)
         import fcntl
         with tempfile.TemporaryDirectory() as tmp:

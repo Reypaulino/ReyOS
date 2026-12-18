@@ -92,10 +92,6 @@ def generations(boot, text):
     return dirs, refs
 
 
-def tree_size(path):
-    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink())
-
-
 def prune_old(boot, keep):
     """After the new entry is live: remove every managed recovery generation
     the live menu doesn't use (any entry, renamed or not) and all but the
@@ -224,13 +220,11 @@ def prepare():
             # the live menu uses, and the newest backup.
             prune_old(BOOT, None)
             directory_sync(BOOT)
-            # Two checks: the build must fit now (the live image still
-            # present), and once the images the new menu no longer uses are
-            # removed, kernel updates must fit.
-            dirs, refs = generations(BOOT, new_content.decode("utf-8"))
-            reclaimable = sum(tree_size(d) for d in dirs if d.name.lower() not in refs)
+            # The full kernel-update reserve must stay free even while the
+            # previous image still exists: if this run is interrupted before
+            # its cleanup, a kernel update must still fit.
             free = shutil.disk_usage(BOOT).free
-            if free < needed + 16*MIB or free - needed + reclaimable < update_reserve():
+            if free - needed < update_reserve():
                 raise RuntimeError("Not enough free EFI space to add recovery and still leave room for kernel "
                                    "updates. The menu was not changed; use an external recovery USB.")
             target = BOOT/generation
