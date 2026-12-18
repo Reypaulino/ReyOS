@@ -86,11 +86,13 @@ def repo_versions():
                 name, version = fields.get("%NAME%"), fields.get("%VERSION%")
                 if package_engine.valid_name(name) and package_engine.valid_version(version):
                     versions[name] = version
-            # tarfile stops quietly at a bad header after the first member;
-            # a complete archive has only end-of-archive zeros left.
-            if plain[tar.offset:].strip(b"\0"):
+            # tarfile stops quietly at a bad header or a cut-off archive; a
+            # complete one ends in at least two zero blocks and nothing else.
+            rest = plain[tar.offset:]
+            if len(rest) < 1024 or rest.strip(b"\0"):
                 return {}
-    except (tarfile.TarError, OSError, EOFError, ValueError, gzip.BadGzipFile, zlib.error):
+    except (tarfile.TarError, OSError, EOFError, ValueError, gzip.BadGzipFile, zlib.error,
+            RecursionError):
         return {}
     return versions
 

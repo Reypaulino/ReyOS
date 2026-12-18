@@ -169,6 +169,19 @@ class Native(unittest.TestCase):
             self.assertEqual(len(app_updates.repo_versions()), 2)
         with url, mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(bad)):
             self.assertEqual(app_updates.repo_versions(), {})
+        cut = gzip.compress(raw.getvalue()[:1024])   # ends right after member 1
+        with url, mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(cut)):
+            self.assertEqual(app_updates.repo_versions(), {})
+        # Chained GNU long-name headers recurse inside tarfile.
+        chain = b""
+        for _ in range(1100):
+            info = tarfile.TarInfo("././@LongLink")
+            info.type = tarfile.GNUTYPE_LONGNAME
+            info.size = 1
+            chain += info.tobuf(format=tarfile.GNU_FORMAT)[:512] + b"a".ljust(512, b"\0")
+        deep = gzip.compress(chain + b"\0" * 1024)
+        with url, mock.patch("app_updates.urllib.request.urlopen", return_value=io.BytesIO(deep)):
+            self.assertEqual(app_updates.repo_versions(), {})
         with url, mock.patch("app_updates.urllib.request.urlopen",
                              side_effect=http.client.IncompleteRead(b"x", 10)):
             self.assertEqual(app_updates.repo_versions(), {})
