@@ -7,6 +7,7 @@ on:
       - 'reyos-packages/reyos-control-center-gui/**'
       - 'tests/test_rust_control_center.py'
       - 'tests/test_cleanup_safety.py'
+      - 'tests/test_boot_recovery.py'
       - '.github/workflows/rust-control-center-preview.yml'
   workflow_dispatch:
 
@@ -31,6 +32,7 @@ jobs:
         run: |
           python3 tests/test_rust_control_center.py
           python3 tests/test_cleanup_safety.py
-          python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/{main,flatpak_updates,rust_engine}.py
+          python3 tests/test_boot_recovery.py
+          python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/{main,flatpak_updates,rust_engine,boot_recovery}.py
           bash -n tools/rust-control-center/PKGBUILD
           bash -n reyos-packages/reyos-control-center-gui/PKGBUILD
