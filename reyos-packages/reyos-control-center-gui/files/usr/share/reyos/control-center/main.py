@@ -2079,6 +2079,9 @@ class Backend(QObject):
 
     @staticmethod
     def _compute_network_info():
+        native = rust_engine.network_info()
+        if native is not None:
+            return native
         addresses = []
         try:
             out = subprocess.check_output(["ip", "-4", "addr"], text=True)
@@ -2128,6 +2131,9 @@ class Backend(QObject):
 
     @staticmethod
     def _compute_about_info():
+        native = rust_engine.about_info()
+        if native is not None:
+            return native
         os_name = "Unknown"
         try:
             for line in Path("/etc/os-release").read_text().splitlines():
