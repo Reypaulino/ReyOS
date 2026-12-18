@@ -1,0 +1,10 @@
+[package]
+name = "reyva-shields-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.66"
+license = "MPL-2.0"
+description = "Dependency-free native Reyva Shields filter-list parser"
+
+[profile.release]
+strip = true
