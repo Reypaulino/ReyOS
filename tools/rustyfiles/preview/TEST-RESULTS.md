@@ -33,3 +33,15 @@ Developer preview. Not merged, signed or published; Dolphin stays the file manag
 **Not tested:** Wayland, real hardware, USB or network drives, large folders, partial copies on a full disk, speed or memory against Dolphin.
 
 **Known gaps:** white window on ReyOS's dark desktop; regular files and links only, no folder copy or move; the rest is in `README.md`.
+
+## 0.3.0 (2026-12-18, ReyOS laptop)
+- Codex review of the Dolphin-style layout: FIX, then 3 follow-up rounds to SHIP.
+  Fixed: unchanged rename of a non-UTF-8 name corrupted it; a program renamed to a
+  document name (e.g. .pdf) was handed to the default app (now sniffed from the
+  first 4 KB, on a worker thread, binary formats only); a stale open after
+  navigating away.
+- Accepted limits: file swapped between select and confirm (same as Dolphin);
+  "Desktop Trash" opens trash:/ in the default file manager; reload after an
+  operation can interrupt a navigation in progress.
+- Arch container: cargo fmt --check, clippy -D warnings, release build OK; runs 6 s
+  under Xvfb without crashing. Not yet tried on the laptop desktop.

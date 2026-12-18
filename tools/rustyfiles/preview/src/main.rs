@@ -318,36 +318,92 @@ fn preview_text(v: &Rc<View>, path: PathBuf, parent: Option<gtk::Window>) {
     });
 }
 
-// Text opens in Box's own read-only preview; other files in their default app,
-// as in Dolphin. Box never starts programs or .desktop launchers.
 fn open_file(v: &Rc<View>, path: PathBuf, window: &gtk::ApplicationWindow) {
-    let Ok(meta) = std::fs::metadata(&path) else {
-        v.status.set_text("This file is no longer there");
-        return;
+    // Inspect the file off the UI thread: stat and a 4 KB read can block on
+    // slow network or FUSE mounts.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let probe = path.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(inspect(&probe));
+    });
+    let (v, window) = (v.clone(), window.clone());
+    v.status.set_text("Opening…");
+    // Navigating away while the file is inspected drops the result.
+    let generation = v.generation.get();
+    glib::timeout_add_local(Duration::from_millis(30), move || match rx.try_recv() {
+        _ if v.generation.get() != generation => glib::ControlFlow::Break,
+        Ok(found) => {
+            open_inspected(&v, path.clone(), &window, found);
+            glib::ControlFlow::Break
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        Err(_) => glib::ControlFlow::Break,
+    });
+}
+
+enum Found {
+    Missing,
+    Special,
+    File { kind: String, program: bool },
+}
+
+fn inspect(path: &Path) -> Found {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Found::Missing;
     };
     if !meta.is_file() {
-        v.status.set_text("Special or unavailable file");
-        return;
+        return Found::Special;
     }
-    let (kind, _) = gio::content_type_guess(Some(&path), None::<&[u8]>);
-    let name = display_name(path.file_name().unwrap_or_default()).into_owned();
-    if gio::content_type_is_a(&kind, "text/plain") {
-        preview_text(v, path, Some(window.clone().upcast()));
-    } else if meta.permissions().mode() & 0o111 != 0
-        || kind == "application/x-desktop"
-        || gio::content_type_can_be_executable(&kind)
-    {
-        v.status.set_text(&format!(
-            "{name} is a program. Box doesn't start programs; use Dolphin or a terminal."
-        ));
+    // Guess from the name and the first bytes, so a program renamed to
+    // something.pdf is still recognised as a program.
+    let mut head = Vec::new();
+    if let Ok(f) = std::fs::File::open(path) {
+        use std::io::Read;
+        let _ = f.take(4096).read_to_end(&mut head);
+    }
+    let (kind, _) = gio::content_type_guess(Some(path), Some(&head[..]));
+    let (by_data, _) = gio::content_type_guess(None::<&Path>, Some(&head[..]));
+    // GIO calls every text type "can be executable", so the data-only guess
+    // only counts when it is a real binary program format, not text.
+    let binary_program = gio::content_type_can_be_executable(&by_data)
+        && !gio::content_type_is_a(&by_data, "text/plain");
+    // Text (scripts included) opens in the read-only preview unless its
+    // bytes are really a binary program.
+    let program = if gio::content_type_is_a(&kind, "text/plain") {
+        binary_program
     } else {
-        let context = gtk::prelude::WidgetExt::display(window).app_launch_context();
-        match gio::AppInfo::launch_default_for_uri(
-            &gio::File::for_path(&path).uri(),
-            Some(&context),
-        ) {
-            Ok(()) => v.status.set_text(&format!("Opening {name}…")),
-            Err(e) => v.status.set_text(&format!("Cannot open {name}: {e}")),
+        meta.permissions().mode() & 0o111 != 0
+            || kind == "application/x-desktop"
+            || gio::content_type_can_be_executable(&kind)
+            || binary_program
+    };
+    let kind = kind.to_string();
+    Found::File { kind, program }
+}
+
+// Text opens in Box's own read-only preview; other files in their default app,
+// as in Dolphin. Box never starts programs or .desktop launchers.
+fn open_inspected(v: &Rc<View>, path: PathBuf, window: &gtk::ApplicationWindow, found: Found) {
+    let name = display_name(path.file_name().unwrap_or_default()).into_owned();
+    match found {
+        Found::Missing => v.status.set_text("This file is no longer there"),
+        Found::Special => v.status.set_text("Special or unavailable file"),
+        Found::File { program: true, .. } => v.status.set_text(&format!(
+            "{name} is a program. Box doesn't start programs; use Dolphin or a terminal."
+        )),
+        Found::File { kind, .. } if gio::content_type_is_a(&kind, "text/plain") => {
+            v.status.set_text("");
+            preview_text(v, path, Some(window.clone().upcast()));
+        }
+        Found::File { .. } => {
+            let context = gtk::prelude::WidgetExt::display(window).app_launch_context();
+            match gio::AppInfo::launch_default_for_uri(
+                &gio::File::for_path(&path).uri(),
+                Some(&context),
+            ) {
+                Ok(()) => v.status.set_text(&format!("Opening {name}…")),
+                Err(e) => v.status.set_text(&format!("Cannot open {name}: {e}")),
+            }
         }
     }
 }
@@ -796,7 +852,9 @@ fn build(app: &gtk::Application, home: &Path) {
             dialog.set_default_response(gtk::ResponseType::Accept);
             let (v, other) = (v.clone(), other());
             dialog.connect_response(move |d, response| {
-                if response == gtk::ResponseType::Accept {
+                // An unchanged name is a no-op; renaming it would also turn a
+                // non-UTF-8 name into its escaped display form.
+                if response == gtk::ResponseType::Accept && entry.text() != old {
                     match operations::child(&parent, entry.text().as_str()) {
                         Ok(dst) => {
                             let src = src.clone();
