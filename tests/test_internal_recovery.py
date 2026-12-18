@@ -154,6 +154,16 @@ class RecoveryConfiguration(unittest.TestCase):
             info.write_text("null")
             self.assertEqual(gen.snapshots(esp), [])
 
+    def test_orphan_images_reclaimed_but_referenced_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boot = Path(tmp)
+            for g in (A, B, "reyos-recovery-2222222222222222"):
+                (boot/g).mkdir()
+            (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{A}/vmlinuz\n")
+            (boot/f"limine.conf.{A}.bak").write_text(f"path: boot():/{B}/vmlinuz\n")
+            prepare.reclaim_orphans(boot)
+            self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()), sorted([A, B]))
+
     def test_shares_lock_with_limine_generator(self):
         generator = (ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries").read_text()
         self.assertIn(f'open("{prepare.LIMINE_LOCK}"', generator)
