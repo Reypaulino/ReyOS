@@ -104,7 +104,13 @@ def missing_boot_images(boot=BOOT, presets=PRESETS_DIR):
     files = sorted(presets.glob("*.preset"))
     if not files:
         raise RuntimeError("No kernel presets in /etc/mkinitcpio.d; can't check the boot images.")
-    present = {e.name.lower() for e in os.scandir(boot)}     # FAT is case-insensitive
+    import fnmatch
+    import stat as stat_mod
+    present = set()                     # FAT is case-insensitive
+    for e in os.scandir(boot):
+        info = os.stat(e.path, follow_symlinks=False)
+        if stat_mod.S_ISREG(info.st_mode) and info.st_size > 0:   # an empty image is a failed write
+            present.add(e.name.lower())
     missing = []
     for preset in files:
         text = preset.read_text()
@@ -112,7 +118,10 @@ def missing_boot_images(boot=BOOT, presets=PRESETS_DIR):
         listed = re.search(r"^PRESETS=\(([^)\n]*)\)\s*$", text, re.M)
         names = re.findall(r"[A-Za-z0-9_-]+", listed.group(1)) if listed else []
         wanted = [values.get("ALL_kver", "")] + [values.get(f"{n}_image", "") for n in names]
-        if not names or not all(w.startswith("/boot/") and "/" not in w[6:] for w in wanted):
+        # Only the names update_reserve() counts, so every expected image is in the reserve.
+        if not names or not all(w.startswith("/boot/") and "/" not in w[6:] for w in wanted) \
+                or not fnmatch.fnmatchcase(wanted[0][6:].lower(), "vmlinuz-*") \
+                or not all(fnmatch.fnmatchcase(w[6:].lower(), "initramfs-*.img") for w in wanted[1:]):
             raise RuntimeError(f"Can't read the kernel preset {preset.name}; the menu was not changed.")
         missing += [w[6:] for w in wanted if w[6:].lower() not in present]
     return missing

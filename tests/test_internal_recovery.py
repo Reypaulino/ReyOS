@@ -193,6 +193,13 @@ class RecoveryConfiguration(unittest.TestCase):
             for f in ("initramfs-linux-lts.img", "initramfs-linux-fallback.img"):
                 (boot/f).write_bytes(b"x")
             self.assertEqual(prepare.missing_boot_images(boot, presets), [])
+            (boot/"initramfs-linux-fallback.img").write_bytes(b"")      # interrupted write
+            self.assertEqual(prepare.missing_boot_images(boot, presets), ["initramfs-linux-fallback.img"])
+            (boot/"initramfs-linux-fallback.img").write_bytes(b"x")
+            (presets/"custom.preset").write_text('ALL_kver="/boot/vmlinuz-linux"\nPRESETS=(\'default\')\ndefault_image="/boot/custom.cpio"\n')
+            with self.assertRaisesRegex(RuntimeError, "custom.preset"):
+                prepare.missing_boot_images(boot, presets)
+            (presets/"custom.preset").unlink()
             (presets/"odd.preset").write_text('ALL_kver="$(uname -r)"\nPRESETS=(\'default\')\ndefault_image="/boot/x.img"\n')
             with self.assertRaisesRegex(RuntimeError, "odd.preset"):
                 prepare.missing_boot_images(boot, presets)
