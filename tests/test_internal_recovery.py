@@ -77,7 +77,16 @@ class RecoveryConfiguration(unittest.TestCase):
             with open(boot/"initramfs-linux-fallback.img","wb") as f:
                 f.truncate(300 * prepare.MIB)   # sparse: size without disk use
             (boot/"vmlinuz-linux").write_bytes(b"k" * 1024)
-            self.assertEqual(prepare.update_reserve(boot), 300 * prepare.MIB + 1024 + 64 * prepare.MIB)
+            # vmlinuz-linux counts 1 + KEEP times: reyos-snapshots keeps a copy per snapshot.
+            self.assertEqual(prepare.update_reserve(boot), 300 * prepare.MIB + 3 * 1024 + 64 * prepare.MIB)
+            snapshots = (ROOT/"reyos-packages/reyos-base/files/usr/share/reyos/bin/reyos-snapshots").read_text()
+            self.assertIn(f"KEEP = {prepare.SNAPSHOT_KEEP}\n", snapshots)
+            # FAT is case-insensitive: a restored upper-case name still counts.
+            (boot/"INITRAMFS-LINUX.IMG").write_bytes(b"i" * 2048)
+            self.assertEqual(prepare.update_reserve(boot),
+                             300 * prepare.MIB + 3 * 1024 + 3 * 2048 + 64 * prepare.MIB)
+            (boot/"INITRAMFS-LINUX.IMG").unlink()
+            self.assertIn("KERNEL = (" + ", ".join(f'"{k}"' for k in prepare.SNAPSHOT_KERNEL) + ")", snapshots)
             C = "reyos-recovery-1111111111111111"
             for g in (A, B, C):
                 (boot/g).mkdir()
@@ -165,6 +174,73 @@ class RecoveryConfiguration(unittest.TestCase):
             prepare.prune_old(boot, None)
             self.assertEqual([p.name for p in boot.iterdir() if p.is_dir()], [B])
 
+    def test_missing_boot_images_refuse_preparation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boot, presets = Path(tmp)/"boot", Path(tmp)/"presets"
+            boot.mkdir(); presets.mkdir()
+            mods = Path(tmp)/"modules"; mods.mkdir()
+            damaged = set()
+            ok = lambda path: Path(path).name not in damaged
+            with self.assertRaisesRegex(RuntimeError, "No kernel presets"):
+                prepare.missing_boot_images(boot, presets, mods, ok, ok)
+            (presets/"linux.preset").write_text(
+                'ALL_kver="/boot/vmlinuz-linux"\nPRESETS=(\'default\' \'fallback\')\n'
+                'default_image="/boot/initramfs-linux.img"\nfallback_image="/boot/initramfs-linux-fallback.img"\n'
+                'fallback_options="-S autodetect"\n')
+            (presets/"linux-lts.preset").write_text(
+                'ALL_kver="/boot/vmlinuz-linux-lts"\nPRESETS=(\'default\')\ndefault_image="/boot/initramfs-linux-lts.img"\n')
+            for f in ("vmlinuz-linux", "INITRAMFS-LINUX.IMG", "vmlinuz-linux-lts"):
+                (boot/f).write_bytes(b"x")
+            self.assertEqual(prepare.missing_boot_images(boot, presets, mods, ok, ok),
+                             ["initramfs-linux-lts.img", "initramfs-linux-fallback.img"])
+            for f in ("initramfs-linux-lts.img", "initramfs-linux-fallback.img"):
+                (boot/f).write_bytes(b"x")
+            self.assertEqual(prepare.missing_boot_images(boot, presets, mods, ok, ok), [])
+            (boot/"initramfs-linux-fallback.img").write_bytes(b"")      # interrupted write
+            self.assertEqual(prepare.missing_boot_images(boot, presets, mods, ok, ok), ["initramfs-linux-fallback.img"])
+            (boot/"initramfs-linux-fallback.img").write_bytes(b"x")
+            (presets/"custom.preset").write_text('ALL_kver="/boot/vmlinuz-linux"\nPRESETS=(\'default\')\ndefault_image="/boot/custom.cpio"\n')
+            with self.assertRaisesRegex(RuntimeError, "custom.preset"):
+                prepare.missing_boot_images(boot, presets, mods, ok, ok)
+            (presets/"custom.preset").unlink()
+            lts = (presets/"linux-lts.preset").read_text()
+            for extra in ("PRESETS+=('fallback')\n", "fallback_image=\"/boot/$x.img\"\n",
+                          "source /etc/other\n", "PRESETS=('default')\n",
+                          "  default_image=\"/boot/initramfs-other.img\"\n",
+                          "default_uki=\"/boot/EFI/Linux/linux.efi\"\n",
+                          "default_options=\"-U /boot/EFI/Linux/linux.efi\"\n"):
+                (presets/"linux-lts.preset").write_text(lts + extra)
+                with self.assertRaisesRegex(RuntimeError, "linux-lts.preset"):
+                    prepare.missing_boot_images(boot, presets, mods, ok, ok)
+            (presets/"linux-lts.preset").write_text("# comment\n\n" + lts + "default_options=''\n")
+            self.assertEqual(prepare.missing_boot_images(boot, presets, mods, ok, ok), [])
+            for k in ("linux", "linux-lts"):
+                (mods/k).mkdir(); (mods/k/"pkgbase").write_text(k + "\n")
+            self.assertEqual(prepare.missing_boot_images(boot, presets, mods, ok, ok), [])
+            damaged.add("vmlinuz-linux-lts")                         # truncated kernel
+            self.assertEqual(prepare.missing_boot_images(boot, presets, mods, ok, ok), ["vmlinuz-linux-lts"])
+            damaged.clear()
+            damaged.add("initramfs-linux-fallback.img")             # truncated, nonempty
+            self.assertEqual(prepare.missing_boot_images(boot, presets, mods, ok, ok), ["initramfs-linux-fallback.img"])
+            damaged.clear()
+            # Coverage needs the kernel's own preset, not another naming its vmlinuz.
+            (presets/"linux.preset").rename(presets/"custom.preset")
+            with self.assertRaisesRegex(RuntimeError, "linux has no mkinitcpio preset"):
+                prepare.missing_boot_images(boot, presets, mods, ok, ok)
+            (presets/"custom.preset").rename(presets/"linux.preset")
+            (presets/"linux.preset").rename(presets/"Linux.preset")    # /etc is case-sensitive
+            with self.assertRaisesRegex(RuntimeError, "linux has no mkinitcpio preset"):
+                prepare.missing_boot_images(boot, presets, mods, ok, ok)
+            (presets/"Linux.preset").rename(presets/"linux.preset")
+            (mods/"zen").mkdir(); (mods/"zen"/"pkgbase").write_text("linux-zen\n")
+            with self.assertRaisesRegex(RuntimeError, "linux-zen has no mkinitcpio preset"):
+                prepare.missing_boot_images(boot, presets, mods, ok, ok)
+            (presets/"odd.preset").write_text('ALL_kver="$(uname -r)"\nPRESETS=(\'default\')\ndefault_image="/boot/x.img"\n')
+            with self.assertRaisesRegex(RuntimeError, "odd.preset"):
+                prepare.missing_boot_images(boot, presets, mods, ok, ok)
+        src = (ROOT/"tools/rust-recovery/files/prepare-recovery").read_text()
+        self.assertLess(src.index("missing = missing_boot_images()"), src.index("if free - needed < update_reserve()"))
+
     def test_reserve_errors_propagate(self):
         with tempfile.TemporaryDirectory() as tmp:
             boot = Path(tmp)
@@ -226,6 +302,19 @@ class RecoveryConfiguration(unittest.TestCase):
             fresh = str(Path(tmp)/"fresh")
             with patch.object(prepare,"LIMINE_LOCK",fresh), prepare.limine_lock():
                 self.assertEqual(os.stat(fresh).st_mode & 0o777, 0o600)
+
+    def test_preparation_lock_is_root_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, mode in (("old", 0o644), ("fresh", None)):
+                path = str(Path(tmp)/name)
+                if mode is not None:
+                    Path(path).touch(); os.chmod(path, mode)   # left by an older version
+                seen = []
+                with patch.object(prepare,"PREPARE_LOCK",path), patch.object(prepare.os,"geteuid",return_value=0), \
+                     patch.object(prepare.sys,"argv",["prepare"]), \
+                     patch.object(prepare,"prepare",lambda: seen.append(os.stat(path).st_mode & 0o777)):
+                    prepare.main()
+                self.assertEqual(seen, [0o600])
 
     def test_runtime_hook_forgets_last_entry_before_menu(self):
         hook = (ROOT/"tools/rust-recovery/files/runtime-hook").read_text()

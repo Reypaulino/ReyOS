@@ -61,26 +61,123 @@ def selected_kernel():
 
 GENERATION = re.compile(r"reyos-recovery-[0-9a-f]{16}")
 MIB = 1024 * 1024
+# What reyos-snapshots copy_kernel() puts on the ESP for each snapshot.
+SNAPSHOT_KERNEL = ("vmlinuz-linux", "initramfs-linux.img")
+SNAPSHOT_KEEP = 2   # reyos-snapshots KEEP: automatic snapshots it retains
 
 
 def update_reserve(boot=BOOT):
     """Free space the ESP must keep after recovery is added: enough for
     mkinitcpio/kernel updates to write a new copy of every existing kernel
     and initramfs (they are written before the old ones are replaced),
-    plus margin; never less than 256 MiB. Explicit scandir/stat so any I/O
+    plus every retained pre-update snapshot copy of the main kernel and
+    initramfs (reyos-snapshots), plus margin; never less than 256 MiB. Explicit scandir/stat so any I/O
     error propagates: an unknown size must never shrink the reserve."""
     import fnmatch
     import stat as stat_mod
     total = 0
     with os.scandir(boot) as entries:
         for entry in entries:
-            if not (fnmatch.fnmatchcase(entry.name, "vmlinuz-*")
-                    or fnmatch.fnmatchcase(entry.name, "initramfs-*.img")):
+            name = entry.name.lower()       # FAT is case-insensitive
+            if not (fnmatch.fnmatchcase(name, "vmlinuz-*")
+                    or fnmatch.fnmatchcase(name, "initramfs-*.img")):
                 continue
             info = os.stat(entry.path, follow_symlinks=False)
             if stat_mod.S_ISREG(info.st_mode):
                 total += info.st_size
+                # reyos-snapshots copies these to the ESP before each update
+                # (keeping only its own 64 MiB margin) and retains up to
+                # SNAPSHOT_KEEP copies: reserve room for all of them.
+                if name in SNAPSHOT_KERNEL:
+                    total += SNAPSHOT_KEEP * info.st_size
     return max(256 * MIB, total + 64 * MIB)
+
+
+PRESETS_DIR = Path("/etc/mkinitcpio.d")
+
+
+MODULES_DIR = Path("/usr/lib/modules")
+
+
+def initramfs_ok(path):
+    """Shared with menu repair (boot_recovery): a truncated nonempty archive
+    would understate the reserve."""
+    import boot_recovery
+    return boot_recovery.initramfs_ok(path)
+
+
+def kernel_ok(path):
+    import boot_recovery
+    return boot_recovery.kernel_image_ok(path)
+
+
+def missing_boot_images(boot=BOOT, presets=PRESETS_DIR, modules=MODULES_DIR, valid=initramfs_ok,
+                        kernel_ok=kernel_ok):
+    """Kernel and initramfs files mkinitcpio's presets expect on the ESP but
+    that are absent (an interrupted update): update_reserve() only counts
+    existing images, so their regeneration would have no room. A preset
+    that can't be read fails closed."""
+    files = sorted(presets.glob("*.preset"))
+    if not files:
+        raise RuntimeError("No kernel presets in /etc/mkinitcpio.d; can't check the boot images.")
+    import fnmatch
+    import stat as stat_mod
+    present = {}                        # lower-case name -> path; FAT is case-insensitive
+    for e in os.scandir(boot):
+        info = os.stat(e.path, follow_symlinks=False)
+        if stat_mod.S_ISREG(info.st_mode) and info.st_size > 0:   # an empty image is a failed write
+            present[e.name.lower()] = e.path
+    missing, covered = [], set()
+    for preset in files:
+        bad = RuntimeError(f"Can't read the kernel preset {preset.name}; the menu was not changed.")
+        # Strict, one pass over normalized lines: only plain NAME="value"
+        # lines with known keys, each once. Anything else (+=, $vars,
+        # commands, *_uki outputs, unknown keys) could change what's built.
+        values, names = {}, None
+        for line in preset.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = re.fullmatch(r"""([A-Za-z_]+)=(?:"([^"$`\\]*)"|'([^']*)'|([^\s"'$`\\()=;&|]*)|\(([^)$`\\]*)\))""", line)
+            if not m or m.group(1) in values:
+                raise bad
+            key = m.group(1)
+            if m.group(5) is not None:
+                if key != "PRESETS":
+                    raise bad
+                names = re.findall(r"[A-Za-z0-9_-]+", m.group(5))
+            elif not (key in ("ALL_kver", "ALL_config") or re.fullmatch(r"[A-Za-z0-9]+_(image|options|config)", key)):
+                raise bad
+            values[key] = next(g for g in m.groups()[1:4] if g is not None) if m.group(5) is None else ""
+        if not names:
+            raise bad
+        # Options may only skip hooks (-S a,b); others (-U, -k, -c ...) change outputs.
+        for key, value in values.items():
+            if key.endswith("_options") and not re.fullmatch(r"(?:-S\s+[A-Za-z0-9_,-]+\s*)?", value.strip()):
+                raise bad
+        wanted = [values.get("ALL_kver", "")] + [values.get(f"{n}_image", "") for n in names]
+        # Only the names update_reserve() counts, so every expected image is in the reserve.
+        if not names or not all(w.startswith("/boot/") and "/" not in w[6:] for w in wanted) \
+                or not fnmatch.fnmatchcase(wanted[0][6:].lower(), "vmlinuz-*") \
+                or not all(fnmatch.fnmatchcase(w[6:].lower(), "initramfs-*.img") for w in wanted[1:]):
+            raise bad
+        for w in wanted:
+            name = w[6:].lower()
+            if name not in present or (fnmatch.fnmatchcase(name, "initramfs-*.img") and not valid(present[name])) \
+                    or (name.startswith("vmlinuz-") and not kernel_ok(present[name])):
+                missing.append(w[6:])
+        # /etc is case-sensitive: the kernel package's hook regenerates exactly <pkgbase>.preset.
+        if preset.name == wanted[0][6:].replace("vmlinuz-", "", 1) + ".preset":
+            covered.add(wanted[0][6:].lower())
+    # Every installed kernel package needs its preset, or its images go unchecked.
+    for base in sorted(modules.glob("*/pkgbase")):
+        kernel = base.read_text().strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", kernel):
+            raise RuntimeError(f"Can't read the installed kernel name in {base}; the menu was not changed.")
+        # Its own <pkgbase>.preset, the one its package's update regenerates.
+        if f"vmlinuz-{kernel}" not in covered:
+            raise RuntimeError(f"The kernel {kernel} has no mkinitcpio preset; reinstall it first. The menu was not changed.")
+    return missing
 
 
 def generations(boot, text):
@@ -135,6 +232,9 @@ def remove_entry(conf, generation):
     directory_sync(conf.parent)
     shutil.rmtree(conf.parent/generation)
     directory_sync(conf.parent)
+
+
+PREPARE_LOCK = "/run/reyos-prepare-recovery.lock"
 
 
 class limine_lock:
@@ -207,6 +307,9 @@ def prepare():
             if not any(x.strip().lstrip("/").removeprefix("./") == required for x in listing.splitlines()):
                 raise RuntimeError(f"Recovery archive missing {required}")
         kernel_file = kernel/"vmlinuz"
+        if not boot_recovery.kernel_image_ok(kernel_file):
+            raise RuntimeError("The installed LTS kernel file is damaged; reinstall linux-lts first. "
+                               "The menu was not changed.")
         needed = image.stat().st_size+kernel_file.stat().st_size+len(new_content)+len(original)
         # Same lock as reyos-limine-entries: no menu regeneration can read the
         # old config and publish it over ours (restoring references to images
@@ -225,6 +328,10 @@ def prepare():
             # The full kernel-update reserve must stay free even while the
             # previous image still exists: if this run is interrupted before
             # its cleanup, a kernel update must still fit.
+            missing = missing_boot_images()
+            if missing:
+                raise RuntimeError("A kernel update didn't finish (missing on /boot: " + ", ".join(missing)
+                                   + "). Run Update everything first; the menu was not changed.")
             free = shutil.disk_usage(BOOT).free
             if free - needed < update_reserve():
                 raise RuntimeError("Not enough free EFI space to add recovery and still leave room for kernel "
@@ -288,7 +395,11 @@ def main():
         raise RuntimeError("Run the installed helper with authorization and no arguments.")
     # Separate lock to prevent two simultaneous preparation jobs. Never alter
     # the package manager lock or the bootloader's firmware variables.
-    with open("/run/reyos-prepare-recovery.lock","a") as lock:
+    # Root-only (0600, fchmod also fixes an older file): a reader could
+    # otherwise hold the flock and block every preparation.
+    fd = os.open(PREPARE_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         prepare()
 
