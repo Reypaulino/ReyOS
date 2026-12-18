@@ -147,11 +147,13 @@ fn matches_target(entry: &Entry, target: &Target) -> bool {
     // efibootmgr 18 can print optional data right after the path. After a
     // closing File(...) the boundary is unambiguous, so anything may follow.
     // A bare path cannot be told apart from a longer file name
-    // (BOOTX64.EFI-old), so it only matches when nothing or whitespace
-    // follows: unsure means "not ours".
+    // (BOOTX64.EFI-old, "BOOTX64.EFI old"), so it only matches at the end of
+    // the line: unsure means "not ours".
     match file {
-        Some(_) if rest.starts_with("/file(") => true,
-        Some(tail) => tail.is_empty() || tail.starts_with(char::is_whitespace),
+        // Optional data may follow File(...), another device-path node may not.
+        Some(tail) if rest.starts_with("/file(") => !tail.starts_with('/'),
+        // FAT names may contain spaces, so a bare path must end the line.
+        Some(tail) => tail.is_empty(),
         None => false,
     }
 }
@@ -618,7 +620,8 @@ mod tests {
         // A bare path with anything glued on is ambiguous, so it is not ours.
         assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFIRC"), &t));
         assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI-old"), &t));
-        assert!(matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI RC"), &t));
+        assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI old"), &t));
+        assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)/File(\\other.efi)"), &t));
         assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI.bak"), &t));
     }
     #[test]
