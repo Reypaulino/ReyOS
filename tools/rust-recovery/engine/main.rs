@@ -264,7 +264,8 @@ fn resize(t: &Target) -> Result<()> {
     // Data already in the filesystem can't fit in less space: refuse an
     // obviously impossible shrink before calling the preview feasible.
     let used = fs_used_bytes(t)?;
-    if new_sectors.checked_mul(512).ok_or("Size overflow")? < used.saturating_add(used / 10).saturating_add(64*MIB) {
+    if new_sectors < t.sectors &&
+        new_sectors.checked_mul(512).ok_or("Size overflow")? < used.saturating_add(used / 10).saturating_add(64*MIB) {
         return err("Too small: the filesystem holds more data than fits (keep at least 10% + 64 MiB spare).");
     }
     edit_table(t,&dump,new_sectors,true)?;

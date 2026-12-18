@@ -91,6 +91,12 @@ class RecoveryConfiguration(unittest.TestCase):
             (boot/"limine.conf").write_text(f"/ReyOS Recovery\n\tpath: boot():/{B}/vmlinuz\n")
             for f in boot.glob("*.bak"):
                 f.write_text("no references")
+            (boot/"limine.conf.reyos-bak").write_text(f"/ReyOS Recovery\n\tpath: boot():/{A}/vmlinuz\n")
+            prepare.prune_old(boot, B)
+            # A survives: the Limine generator's own backup still references it.
+            self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
+                             sorted(["EFI", A, B, "reyos-recovery-notmanaged"]))
+            (boot/"limine.conf.reyos-bak").unlink()
             prepare.prune_old(boot, B)
             self.assertEqual(sorted(p.name for p in boot.iterdir() if p.is_dir()),
                              sorted(["EFI", B, "reyos-recovery-notmanaged"]))

@@ -115,10 +115,9 @@ def _reyos_cmdline(conf):
     return None
 
 
-def _root_matches(cmdline, root_source, root_id):
-    """Whether cmdline's root= (and btrfs subvol=) is the running root."""
-    args = cmdline.split()
-    roots = [a[len("root="):] for a in args if a.startswith("root=")]
+def _root_device_matches(cmdline, root_id):
+    """Whether cmdline's single root= resolves to the running root device."""
+    roots = [a[len("root="):] for a in cmdline.split() if a.startswith("root=")]
     if len(roots) != 1 or root_id is None:
         return False
     spec = roots[0]
@@ -130,12 +129,50 @@ def _root_matches(cmdline, root_source, root_id):
         if not spec.startswith("/dev/"):
             return False
         path = spec
-    if _block_id(path) != root_id:
+    return _block_id(path) == root_id
+
+
+def _root_matches(cmdline, root_source, root_id):
+    """Whether cmdline's root= (and btrfs subvol=) is the running root."""
+    if not _root_device_matches(cmdline, root_id):
         return False
+    args = cmdline.split()
     mounted = root_source.split("[", 1)[1].rstrip("]") if "[" in root_source else ""
     flags = ",".join(a[len("rootflags="):] for a in args if a.startswith("rootflags="))
     subvols = re.findall(r"(?:^|,)subvol=([^,]+)", flags)
     return mounted.strip("/") == (subvols[-1].strip("/") if subvols else "")
+
+
+def _section_is_ours(conf, root_source, root_id):
+    """Every entry reyos-limine-entries would replace (its find_section: the
+    first ReyOS entry through each following ReyOS entry) must belong to this
+    installation: normal entries exactly (device and subvolume), snapshot
+    entries by device. Anything else -- another ReyOS install sharing the
+    ESP, a snapshot first, an entry without a command line -- refuses."""
+    lines = conf.split("\n")
+    start = next((i for i, line in enumerate(lines) if REYOS_TOP.match(line)), None)
+    if start is None or " snapshot (" in lines[start]:
+        return False
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if re.match(r"^/(?!/)", lines[j]) and not REYOS_TOP.match(lines[j]):
+            end = j
+            break
+    blocks = []
+    for line in lines[start:end]:
+        if re.match(r"^/(?!/)", line):
+            blocks.append((line, []))
+        elif line.strip().startswith("cmdline:"):
+            blocks[-1][1].append(line.split(":", 1)[1].strip())
+    for title, cmdlines in blocks:
+        if not cmdlines:
+            return False
+        snapshot = " snapshot (" in title
+        for cmdline in cmdlines:
+            if not (_root_device_matches(cmdline, root_id) if snapshot
+                    else _root_matches(cmdline, root_source, root_id)):
+                return False
+    return True
 
 
 def repair_preflight():
@@ -178,9 +215,9 @@ def repair_preflight():
         return False, "No readable existing ReyOS Limine entry; use offline recovery."
     # A shared ESP may hold another ReyOS install's entry: only refresh the
     # menu when its root device (and btrfs subvolume) is this running system.
-    cmdline = _reyos_cmdline(conf)
-    if not cmdline or not _root_matches(cmdline, root_source, root_id):
-        return False, "The ReyOS boot entry doesn't point at this running installation; use offline recovery."
+    if not _section_is_ours(conf, root_source, root_id):
+        return False, ("A ReyOS boot entry doesn't point at this running installation (another "
+                       "install may share this EFI partition); use offline recovery.")
     try:
         images_present = all(Path("/boot", f).is_file() and Path("/boot", f).stat().st_size > 0
                              for f in ("vmlinuz-linux", "initramfs-linux.img"))

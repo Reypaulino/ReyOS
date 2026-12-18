@@ -72,6 +72,24 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(ok("root=UUID=abc", "/dev/sda2", None))
             self.assertFalse(ok("root=sda2", "/dev/sda2", 7))
 
+    def test_every_replaced_entry_must_be_ours(self):
+        ids = {"/dev/disk/by-uuid/abc": 7, "/dev/disk/by-uuid/other": 9}
+        head = "timeout: 5\n"
+        ours = "/ReyOS\n\tprotocol: linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+        lts = "/ReyOS (LTS kernel, backup)\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+        snap = "/ReyOS snapshot (before update)\n\tcmdline: root=UUID=abc rootflags=subvol=@snapshots/1/snapshot\n"
+        other = "/ReyOS (second installation)\n\tcmdline: root=UUID=other rootflags=subvol=@\n"
+        folder = "/+ReyOS\n//linux\n\tprotocol: linux\n\tcmdline: root=UUID=abc rootflags=subvol=@\n"
+        after = "/Windows\n\tprotocol: efi\n\tcmdline: root=UUID=other\n"
+        with patch.object(recovery, "_block_id", side_effect=lambda p: ids.get(p)):
+            mine = lambda conf: recovery._section_is_ours(conf, "/dev/sda2[/@]", 7)
+            self.assertTrue(mine(head + ours + lts + snap + after))
+            self.assertTrue(mine(head + folder + after))
+            self.assertFalse(mine(head + ours + other))
+            self.assertFalse(mine(head + snap + ours))
+            self.assertFalse(mine(head + "/ReyOS\n\tprotocol: linux\n" + lts))
+            self.assertFalse(mine(head + after))
+
     def test_partition_manager_uses_argv_not_shell(self):
         with patch.object(recovery.shutil, "which", return_value="/usr/bin/partitionmanager"), \
              patch.object(recovery.subprocess, "Popen") as launch:

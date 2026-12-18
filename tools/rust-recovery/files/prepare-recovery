@@ -97,7 +97,10 @@ def prune_old(boot, keep):
     for f in backups[2:]:
         f.unlink()
     referenced = {keep}
-    for f in [boot/"limine.conf", *backups[:2]]:
+    # Include reyos-limine-entries' own backup: restoring it must still boot.
+    for f in [boot/"limine.conf", boot/"limine.conf.reyos-bak", *backups[:2]]:
+        if not f.is_file():
+            continue
         referenced.update(re.findall(r"reyos-recovery-[0-9a-f]{16}", f.read_text(errors="replace")))
     for d in boot.iterdir():
         if (d.is_dir() and not d.is_symlink() and GENERATION.fullmatch(d.name)
