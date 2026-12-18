@@ -184,8 +184,12 @@ def install_apps(args):
     # conflicts with the 580 one and doesn't support the cards that need it.
     # pacman --noconfirm answers "no" to removing a conflict, so remove it first.
     if "nvidia-580xx-utils" in pkgs:
+        # pacman -Q also answers for a package that only *provides* the name
+        # (lib32-nvidia-580xx-utils provides lib32-nvidia-utils), and -R of a
+        # provided name fails with "target not found": match the real name.
         old = [p for p in ("nvidia-open-dkms", "nvidia-utils", "lib32-nvidia-utils")
-               if subprocess.run(["pacman", "-Q", p], capture_output=True).returncode == 0]
+               if subprocess.run(["pacman", "-Qq", "--", p], capture_output=True,
+                                 text=True).stdout.split() == [p]]
         if old and run("pacman", "-Rdd", "--noconfirm", "--", *old) != 0:
             return 1
     return install_with_updates(pkgs)
