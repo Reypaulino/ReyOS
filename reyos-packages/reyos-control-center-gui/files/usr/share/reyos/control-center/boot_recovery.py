@@ -218,6 +218,24 @@ def _section_is_ours(conf, root_source, root_id):
     return True
 
 
+def _boot_is_installed_esp(require_rw=False):
+    """/boot is mounted from the EFI device in this installation's fstab
+    and that device is a GPT EFI System Partition."""
+    current = _findmnt("--mountpoint", "/boot")
+    expected = _findmnt("--fstab", "--evaluate", "--mountpoint", "/boot")
+    source = current.get("source")
+    current_id = _block_id(source)
+    if (current.get("target") != "/boot" or current.get("fstype") != "vfat"
+            or (require_rw and "rw" not in str(current.get("options", "")).split(","))
+            or current_id is None or current_id != _block_id(expected.get("source"))):
+        return False, "The mounted, writable /boot must match ReyOS's fstab EFI device."
+    part = _run(["/usr/bin/lsblk", "--nodeps", "--noheadings",
+                 "--output", "PARTTYPE", source])
+    if not part or part.returncode or part.stdout.strip().lower() != ESP_GUID:
+        return False, "Could not verify that /boot is a GPT EFI System Partition."
+    return True, ""
+
+
 def repair_preflight():
     """Strict allowlist: installed ReyOS, its expected mounted /boot ESP,
     an existing recognized Limine config and bootable normal kernel.
@@ -241,18 +259,9 @@ def repair_preflight():
     for line in defaults.splitlines():
         if line.startswith("ESP_PATH=") and line not in ('ESP_PATH=/boot', 'ESP_PATH="/boot"'):
             return False, "Custom Limine EFI paths need manual review."
-    current = _findmnt("--mountpoint", "/boot")
-    expected = _findmnt("--fstab", "--evaluate", "--mountpoint", "/boot")
-    source = current.get("source")
-    current_id = _block_id(source)
-    if (current.get("target") != "/boot" or current.get("fstype") != "vfat"
-            or "rw" not in str(current.get("options", "")).split(",")
-            or current_id is None or current_id != _block_id(expected.get("source"))):
-        return False, "The mounted, writable /boot must match ReyOS's fstab EFI device."
-    part = _run(["/usr/bin/lsblk", "--nodeps", "--noheadings",
-                 "--output", "PARTTYPE", source])
-    if not part or part.returncode or part.stdout.strip().lower() != ESP_GUID:
-        return False, "Could not verify that /boot is a GPT EFI System Partition."
+    ok, why = _boot_is_installed_esp(require_rw=True)
+    if not ok:
+        return False, why
     conf = _read("/boot/limine.conf")
     if not re.search(r"^/\+?ReyOS(?:\s*$| \()", conf, re.M) or "root=" not in conf:
         return False, "No readable existing ReyOS Limine entry; use offline recovery."
@@ -316,10 +325,12 @@ def recovery_entry(text):
         raise ValueError("Multiple recovery entries; refusing")
     i = found[0]
     j = next((k for k in range(i + 1, len(lines)) if lines[k].startswith("/")), len(lines))
+    # Checked before trimming blank lines: a // child after a blank line is
+    # still a child of this entry in Limine.
+    nested_child = j < len(lines) and lines[j].startswith("//")
     while j > i + 1 and not lines[j - 1].strip():
         j -= 1
     match = RECOVERY_ENTRY.fullmatch("".join(lines[i:j]))
-    nested_child = j < len(lines) and lines[j].startswith("//")
     if j != i + 5 or not match or nested_child:
         raise ValueError("Existing recovery entry not managed by this tool")
     return match.group(1), i, j, bool(match.group(2))
@@ -337,9 +348,9 @@ def internal_recovery_status():
     except ValueError:
         entry = None
     ready = False
-    boot = _findmnt("--mountpoint", "/boot")
-    # Files under an unmounted /boot are not what the firmware boots from.
-    if present and entry and boot.get("target") == "/boot" and boot.get("fstype") == "vfat":
+    # Only files on this installation's own mounted ESP count: not stale
+    # files under an unmounted /boot, nor another disk's ESP.
+    if present and entry and _boot_is_installed_esp()[0]:
         try:
             directory = Path("/boot") / entry[0]
             ready = all((directory / f).is_file() and (directory / f).stat().st_size > 0

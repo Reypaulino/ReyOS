@@ -135,6 +135,8 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(recovery.recovery_entry(entry)[0], "reyos-recovery-0123456789abcdef")
         with self.assertRaises(ValueError):
             recovery.recovery_entry(entry + "//Other OS\n\tprotocol: efi\n")
+        with self.assertRaises(ValueError):
+            recovery.recovery_entry(entry + "\n//Other OS\n\tprotocol: efi\n")
         extra = entry + "\tmodule_path: boot():/missing.img\n"
         with self.assertRaises(ValueError):
             recovery.recovery_entry(extra)
@@ -145,19 +147,18 @@ class RecoveryTests(unittest.TestCase):
              patch.object(recovery, "_read", return_value=extra), \
              patch.object(recovery.Path, "is_file", return_value=True):
             self.assertFalse(recovery.internal_recovery_status()["ready"])
-        esp = {"target": "/boot", "fstype": "vfat"}
-        def status(read, mount):
+        def status(read, esp_ok):
             with patch.object(recovery.os, "access", return_value=True), \
                  patch.object(recovery, "_live", return_value=False), \
                  patch.object(recovery, "_is_reyos", return_value=True), \
                  patch.object(recovery, "_boot_unreadable", return_value=False), \
                  patch.object(recovery, "_read", return_value=read), \
-                 patch.object(recovery, "_findmnt", return_value=mount), \
+                 patch.object(recovery, "_boot_is_installed_esp", return_value=(esp_ok, "")), \
                  patch.object(recovery.Path, "is_file", return_value=True), \
                  patch.object(recovery.Path, "stat", return_value=type("S", (), {"st_size": 1})()):
                 return recovery.internal_recovery_status()["ready"]
-        self.assertTrue(status(entry, esp))
-        self.assertFalse(status(entry, {}))      # /boot not mounted: stale files
+        self.assertTrue(status(entry, True))
+        self.assertFalse(status(entry, False))   # not this install's mounted ESP
 
     def test_admin_only_boot_is_unverified_not_missing(self):
         with patch.object(recovery.os, "access", return_value=True), \
@@ -169,6 +170,17 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(info["ready"])
         self.assertTrue(info["unverified"])
         self.assertIn("administrators", info["message"])
+
+    def test_readiness_esp_must_be_installed_one(self):
+        mounted = {"source": "/dev/sdb1", "target": "/boot", "fstype": "vfat", "options": "ro"}
+        fstab = {"source": "/dev/sda1"}
+        with patch.object(recovery, "_findmnt", side_effect=[mounted, fstab]), \
+             patch.object(recovery, "_block_id", side_effect=lambda p: {"/dev/sdb1": 2, "/dev/sda1": 1}.get(p)):
+            self.assertFalse(recovery._boot_is_installed_esp()[0])
+        with patch.object(recovery, "_findmnt", side_effect=[mounted, {"source": "/dev/sdb1"}]), \
+             patch.object(recovery, "_block_id", return_value=2), \
+             patch.object(recovery, "_run", return_value=type("R", (), {"returncode": 0, "stdout": recovery.ESP_GUID})()):
+            self.assertTrue(recovery._boot_is_installed_esp()[0])          # read-only is fine for status
 
     def test_partition_manager_uses_argv_not_shell(self):
         with patch.object(recovery.shutil, "which", return_value="/usr/bin/partitionmanager"), \
