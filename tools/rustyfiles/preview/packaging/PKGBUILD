@@ -2,7 +2,7 @@
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
 pkgname=reyos-box-rust-preview
 pkgver=0.3.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Experimental RustyFiles-based GTK file manager'
 arch=('x86_64')
 license=('MIT')
