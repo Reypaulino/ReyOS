@@ -14,8 +14,12 @@ import urllib.request
 from pathlib import Path
 
 import flatpak_updates
+import package_engine
 
 PACMAN_CONF = Path("/etc/pacman.conf")
+MAX_REPO_BYTES = 16 * 1024 * 1024
+MAX_TAR_BYTES = 128 * 1024 * 1024
+MAX_DESC_BYTES = 128 * 1024
 DEFAULT_SERVER = "https://reypaulino.github.io/ReyOS/"
 FRIENDLY = {
     "reyos-control-center-gui": "Control Center",
@@ -47,29 +51,41 @@ def repo_versions():
         return {}
     try:
         with urllib.request.urlopen(url, timeout=15) as resp:
-            data = resp.read()
+            data = resp.read(MAX_REPO_BYTES + 1)
+            if len(data) > MAX_REPO_BYTES:
+                return {}
     except (urllib.error.URLError, OSError):
         return {}
     versions = {}
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-            for member in tar.getmembers():
-                if not member.name.endswith("/desc"):
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as tar:
+            expanded = 0
+            for index, member in enumerate(tar):
+                expanded += member.size
+                if index >= 50_000 or expanded > MAX_TAR_BYTES:
+                    return {}
+                if not member.name.endswith("/desc") or not member.isfile():
                     continue
-                lines = tar.extractfile(member).read().decode(errors="ignore").splitlines()
+                if member.size > MAX_DESC_BYTES:
+                    return {}
+                desc = tar.extractfile(member)
+                if desc is None:
+                    continue
+                lines = desc.read().decode(errors="ignore").splitlines()
                 fields = {lines[i]: lines[i + 1] for i in range(len(lines) - 1) if lines[i].startswith("%")}
-                if "%NAME%" in fields and "%VERSION%" in fields:
-                    versions[fields["%NAME%"]] = fields["%VERSION%"]
-    except (tarfile.TarError, OSError):
+                name, version = fields.get("%NAME%"), fields.get("%VERSION%")
+                if package_engine.valid_name(name) and package_engine.valid_version(version):
+                    versions[name] = version
+    except (tarfile.TarError, OSError, EOFError, ValueError):
         return {}
     return versions
 
 
 def _newer(remote, local):
-    out = subprocess.run(["vercmp", remote, local], capture_output=True, text=True).stdout.strip()
     try:
+        out = subprocess.run(["vercmp", remote, local], capture_output=True, text=True, timeout=3).stdout.strip()
         return int(out) > 0
-    except ValueError:
+    except (ValueError, OSError, subprocess.SubprocessError):
         return False
 
 
@@ -77,13 +93,18 @@ def reyos_updates(remote=None):
     """[{"package", "name", "installed", "version"}] for installed reyos-*
     packages the repo has a newer version of."""
     remote = repo_versions() if remote is None else remote
+    remote = {name: version for name, version in remote.items()
+              if package_engine.valid_name(name) and package_engine.valid_version(version)}
     if not remote:
         return []
-    out = subprocess.run(["pacman", "-Q", *remote], capture_output=True, text=True).stdout
+    native = package_engine.plan_updates(remote)
+    if native is not None:
+        return [dict(u, name=FRIENDLY.get(u["package"], u["package"])) for u in native]
+    out = subprocess.run(["pacman", "-Q", "--", *remote], capture_output=True, text=True).stdout
     found = []
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 2 and _newer(remote[parts[0]], parts[1]):
+        if len(parts) == 2 and parts[0] in remote and _newer(remote[parts[0]], parts[1]):
             found.append({"package": parts[0], "name": FRIENDLY.get(parts[0], parts[0]),
                           "installed": parts[1], "version": remote[parts[0]]})
     return found
