@@ -178,3 +178,19 @@ backed-up test VM (and optionally REYOS_RUST_CONTROL_CENTER=1 for Rust).
 Control Center also blocks its own package actions while boot repair runs.
 External package actions must not run concurrently. Root preflight is still
 required after pkexec authentication. The final commit must pass CI again.
+
+
+### Phase 2 (0.2.0)
+
+The opt-in engine now also provides Network (IPv4 addresses, default route,
+listening TCP rows, using the same iproute2 tools) and About (OS, kernel,
+architecture, hostname, CPU and GPU names). Existing QML data shape and
+background workers remain unchanged. Missing tools, invalid responses or
+timeouts fall back to the previous implementation until restart. The helper
+does not install drivers, modify partitions, change firewall policy or run
+with elevated permissions. GUI package release 156 supports it.
+
+Claude review: compare Network/About against the existing Python backend
+on bare metal, including VPN/virtual interfaces and multiple GPUs. Run
+the preview workflow, then test launch with and without
+REYOS_RUST_CONTROL_CENTER=1. Do not merge or ship until validated.
