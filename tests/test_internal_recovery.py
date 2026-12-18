@@ -202,7 +202,9 @@ class RecoveryConfiguration(unittest.TestCase):
             (presets/"custom.preset").unlink()
             lts = (presets/"linux-lts.preset").read_text()
             for extra in ("PRESETS+=('fallback')\n", "fallback_image=\"/boot/$x.img\"\n",
-                          "source /etc/other\n", "PRESETS=('default')\n"):
+                          "source /etc/other\n", "PRESETS=('default')\n",
+                          "  default_image=\"/boot/initramfs-other.img\"\n",
+                          "default_uki=\"/boot/EFI/Linux/linux.efi\"\n"):
                 (presets/"linux-lts.preset").write_text(lts + extra)
                 with self.assertRaisesRegex(RuntimeError, "linux-lts.preset"):
                     prepare.missing_boot_images(boot, presets)

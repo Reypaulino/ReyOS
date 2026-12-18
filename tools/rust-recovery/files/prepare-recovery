@@ -113,25 +113,34 @@ def missing_boot_images(boot=BOOT, presets=PRESETS_DIR):
             present.add(e.name.lower())
     missing = []
     for preset in files:
-        text = preset.read_text()
-        # Strict: only plain NAME="value" and one PRESETS=(...) line; anything
-        # else (+=, $vars, commands, more PRESETS) could change what's built.
-        for line in text.splitlines():
+        bad = RuntimeError(f"Can't read the kernel preset {preset.name}; the menu was not changed.")
+        # Strict, one pass over normalized lines: only plain NAME="value"
+        # lines with known keys, each once. Anything else (+=, $vars,
+        # commands, *_uki outputs, unknown keys) could change what's built.
+        values, names = {}, None
+        for line in preset.read_text().splitlines():
             line = line.strip()
-            if line and not line.startswith("#") and not re.fullmatch(
-                    r"""[A-Za-z_]+=(?:"[^"$`\\]*"|'[^']*'|[^\s"'$`\\()=;&|]*)|PRESETS=\([^)$`\\]*\)""", line):
-                raise RuntimeError(f"Can't read the kernel preset {preset.name}; the menu was not changed.")
-        if len(re.findall(r"^\s*PRESETS=", text, re.M)) != 1:
-            raise RuntimeError(f"Can't read the kernel preset {preset.name}; the menu was not changed.")
-        values = dict(re.findall(r'^([A-Za-z_]+)=["\']?([^"\'()\n]*)["\']?\s*$', text, re.M))
-        listed = re.search(r"^PRESETS=\(([^)\n]*)\)\s*$", text, re.M)
-        names = re.findall(r"[A-Za-z0-9_-]+", listed.group(1)) if listed else []
+            if not line or line.startswith("#"):
+                continue
+            m = re.fullmatch(r"""([A-Za-z_]+)=(?:"([^"$`\\]*)"|'([^']*)'|([^\s"'$`\\()=;&|]*)|\(([^)$`\\]*)\))""", line)
+            if not m or m.group(1) in values:
+                raise bad
+            key = m.group(1)
+            if m.group(5) is not None:
+                if key != "PRESETS":
+                    raise bad
+                names = re.findall(r"[A-Za-z0-9_-]+", m.group(5))
+            elif not (key in ("ALL_kver", "ALL_config") or re.fullmatch(r"[A-Za-z0-9]+_(image|options|config)", key)):
+                raise bad
+            values[key] = next(g for g in m.groups()[1:4] if g is not None) if m.group(5) is None else ""
+        if not names:
+            raise bad
         wanted = [values.get("ALL_kver", "")] + [values.get(f"{n}_image", "") for n in names]
         # Only the names update_reserve() counts, so every expected image is in the reserve.
         if not names or not all(w.startswith("/boot/") and "/" not in w[6:] for w in wanted) \
                 or not fnmatch.fnmatchcase(wanted[0][6:].lower(), "vmlinuz-*") \
                 or not all(fnmatch.fnmatchcase(w[6:].lower(), "initramfs-*.img") for w in wanted[1:]):
-            raise RuntimeError(f"Can't read the kernel preset {preset.name}; the menu was not changed.")
+            raise bad
         missing += [w[6:] for w in wanted if w[6:].lower() not in present]
     return missing
 
