@@ -1,0 +1,70 @@
+"""No storage or firmware writes: wrapper tests and native read-only CLI."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+CAL = ROOT / "reyos-packages/reyos-calamares"
+NATIVE = os.environ.get("REYOS_TEST_INSTALLER_ENGINE")
+LOCAL = os.environ.get("REYOS_TEST_INSTALLER_PREVIEW")
+
+def source(path):
+    return (Path(LOCAL) / Path(path).name if LOCAL else CAL / path).read_text()
+
+
+class InstallerTests(unittest.TestCase):
+    def test_efi_wrapper_uses_native_without_delete_fallback(self):
+        script = source("files/usr/share/reyos/bin/reyos-efi-entry")
+        self.assertNotIn("efibootmgr -q -B", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            fake = p / "native"
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 1\n')
+            fake.chmod(0o755)
+            wrapper = script.replace("/usr/bin/reyos-installer-engine", str(fake))
+            result = subprocess.run(["sh", "-c", wrapper, "wrapper", "/tmp/target root"],
+                                    capture_output=True, text=True, check=True)
+            self.assertIn("efi-register\n/tmp/target root\n--apply", result.stdout)
+            self.assertIn("not verified", result.stdout)
+
+    def test_driver_wrapper_no_partial_upgrade_and_dispatch_compatible(self):
+        script = source("files/usr/share/reyos/bin/reyos-hw-drivers")
+        self.assertNotIn("python3 /usr/share/reyos/bin/reyos-gpu-detect", script)
+        self.assertNotIn("pacman -Sy", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "gpu"
+            fake.write_text('#!/bin/sh\necho "nvidia-open-dkms nvidia-utils"\n')
+            fake.chmod(0o755)
+            result = subprocess.run(["sh", "-c", script.replace("/usr/share/reyos/bin/reyos-gpu-detect", str(fake))],
+                                    capture_output=True, text=True, check=True)
+            self.assertIn("after first boot", result.stdout)
+
+    def test_audit_before_partition(self):
+        config = source("files/etc/calamares/settings.conf")
+        self.assertIn("  - shellprocess@partition_audit\n  - partition", config)
+        self.assertIn("partitions || true", source("files/etc/calamares/modules/shellprocess_partition_audit.conf"))
+
+    @unittest.skipUnless(NATIVE, "native build required")
+    def test_readonly_diagnostics_and_apply_guard(self):
+        report = json.loads(subprocess.check_output([NATIVE, "eac-readiness"], text=True, timeout=5))
+        self.assertEqual(report["schema"], 1)
+        self.assertEqual(report["epicKeyTrust"], "not-verified")
+        self.assertEqual(report["gameSupport"], "not-verified")
+        denied = subprocess.run([NATIVE, "efi-register", "/"], capture_output=True, timeout=5)
+        self.assertNotEqual(denied.returncode, 0)
+        # Explicit apply on '/' is rejected before any firmware command.
+        denied = subprocess.run([NATIVE, "efi-register", "/", "--apply"], capture_output=True, timeout=5)
+        self.assertNotEqual(denied.returncode, 0)
+        result = subprocess.run([NATIVE, "partitions"], capture_output=True, text=True, timeout=5)
+        if result.returncode == 0:
+            self.assertEqual(json.loads(result.stdout)["schema"], 1)
+        else:
+            self.assertIn("reyos-installer-engine:", result.stderr)
+            # CI containers need not have a complete sysfs mount.
+
+
+if __name__ == "__main__":
+    unittest.main()
