@@ -1,6 +1,7 @@
 """Recovery guards: no disk access beyond mocks, no elevated processes."""
 from pathlib import Path
 import sys
+import os
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +22,12 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(rows[1]["esp"])
         self.assertIn("In use", rows[1]["state"])
         self.assertIn("Not mounted", rows[2]["state"])
+
+    def test_boot_write_opt_in_is_required(self):
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(recovery, "repair_preflight") as preflight:
+            self.assertFalse(recovery.repair_preview_allowed()[0])
+            preflight.assert_not_called()
 
     def test_live_and_other_os_refuse_repair(self):
         with patch.object(recovery, "_is_reyos", return_value=True), \
