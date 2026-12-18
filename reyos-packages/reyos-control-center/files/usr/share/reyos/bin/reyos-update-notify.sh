@@ -18,32 +18,41 @@
 # should do unprompted), so a count of 0 here can still be stale if
 # nothing has synced recently.
 
-UPDATE_STAMP="$HOME/.last_pkg_update"
-UPDATE_INTERVAL_DAYS=3
-
-if [ -f "$UPDATE_STAMP" ]; then
-  upd_days=$(( ($(date +%s) - $(stat -c %Y "$UPDATE_STAMP")) / 86400 ))
+# Native backend opt-in is installing reyos-system-services. Keeping the
+# existing login notification and legacy path makes rollback immediate.
+if [ "${REYOS_SYSTEM_SERVICES_LEGACY:-0}" != 1 ] &&
+   [ -x /usr/bin/reyos-system-services ] &&
+   body=$(/usr/bin/reyos-system-services update-message); then
+  [ -z "$body" ] && exit 0
 else
-  upd_days=999
-fi
+  UPDATE_STAMP="$HOME/.last_pkg_update"
+  UPDATE_INTERVAL_DAYS=3
 
-[ "$upd_days" -lt "$UPDATE_INTERVAL_DAYS" ] && exit 0
-
-pacman_count=$(pacman -Qu 2>/dev/null | wc -l)
-flatpak_count=0
-command -v flatpak &>/dev/null && flatpak_count=$(flatpak remote-ls --updates 2>/dev/null | wc -l)
-
-if [ "$pacman_count" -eq 0 ] && [ "$flatpak_count" -eq 0 ]; then
-  if [ "$upd_days" -ge 999 ]; then
-    body="No record of a recent update — check for new ones?"
+  if [ -f "$UPDATE_STAMP" ]; then
+    upd_days=$(( ($(date +%s) - $(stat -c %Y "$UPDATE_STAMP")) / 86400 ))
   else
-    body="No updates pending as of the last check, ${upd_days} day(s) ago."
+    upd_days=999
   fi
-else
-  parts=()
-  [ "$pacman_count" -gt 0 ] && parts+=("${pacman_count} system package(s)")
-  [ "$flatpak_count" -gt 0 ] && parts+=("${flatpak_count} Flatpak app(s)")
-  body="Updates available: $(IFS=', '; echo "${parts[*]}")."
+
+  [ "$upd_days" -lt "$UPDATE_INTERVAL_DAYS" ] && exit 0
+
+  pacman_count=$(pacman -Qu 2>/dev/null | wc -l)
+  flatpak_count=0
+  command -v flatpak &>/dev/null && flatpak_count=$(flatpak remote-ls --updates 2>/dev/null | wc -l)
+
+  if [ "$pacman_count" -eq 0 ] && [ "$flatpak_count" -eq 0 ]; then
+    if [ "$upd_days" -ge 999 ]; then
+      body="No record of a recent update — check for new ones?"
+    else
+      body="No updates pending as of the last check, ${upd_days} day(s) ago."
+    fi
+  else
+    # Joined by hand: IFS only uses its first character, which dropped the space.
+    list=""
+    [ "$pacman_count" -gt 0 ] && list="${pacman_count} system package(s)"
+    [ "$flatpak_count" -gt 0 ] && list="${list:+$list, }${flatpak_count} Flatpak app(s)"
+    body="Updates available: ${list}."
+  fi
 fi
 
 # Backgrounded: -A/--action implies --wait, which blocks until the
@@ -56,13 +65,11 @@ fi
     --urgency=normal \
     --app-name="ReyOS" \
     --action="open=Open Updates" \
-    "ReyOS updates available" \
+    "ReyOS update check" \
     "${body}")
   if [ "$action" = "open" ]; then
-    # Same launch pattern reyos-welcome's openControlCenterUpdates()
-    # uses: kill any stale Control Center window first so this action
-    # always shows a fresh one, not a leftover from an earlier session.
-    pkill -f "python3 /usr/share/reyos/control-center/main.py" 2>/dev/null
+    # Never terminate another Control Center: it may be waiting for a
+    # package transaction to finish. Open the requested page normally.
     REYOS_CC_INITIAL_PAGE="UpdatesPage.qml" setsid python3 \
       /usr/share/reyos/control-center/main.py &
   fi
