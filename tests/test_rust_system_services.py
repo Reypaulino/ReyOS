@@ -1,6 +1,7 @@
 """Native parity, rollback dispatch, and live read-only diagnostics; no real updates."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -21,6 +22,28 @@ def invoke(binary, args, env):
 
 
 class SystemServices(unittest.TestCase):
+    def isolated_bin(self, root, mocks):
+        """A PATH holding only the given mocks plus allowlisted read-only
+        tools, so no real pacman/flatpak/notify-send can ever be reached.
+        Fails closed if the mocks can't run (e.g. a noexec temp dir)."""
+        bindir = root / "bin"
+        bindir.mkdir()
+        for name, body in mocks.items():
+            tool = bindir / name
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o755)
+        for name in ("sh", "bash", "env", "cat", "date", "stat", "wc", "sleep", "setsid", "printf"):
+            real = shutil.which(name)
+            if real and name not in mocks:
+                (bindir / name).symlink_to(real)
+        (bindir / "python3").symlink_to(sys.executable)
+        for name in mocks:
+            probe = subprocess.run(["/bin/sh", "-c", f"command -v {name}"], capture_output=True, text=True,
+                                   env={"PATH": str(bindir)})
+            if probe.stdout.strip() != str(bindir / name) or not os.access(bindir / name, os.X_OK):
+                self.fail(f"mock {name} is not executable here; refusing to run")
+        return str(bindir)
+
     def wrapper(self, root, native, legacy):
         wrapper = root / "reyos-gpu-detect"
         wrapper.write_text(DISPATCH.read_text().replace("/usr/bin/reyos-system-services", str(native))
@@ -62,16 +85,11 @@ class SystemServices(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bindir = root / "bin"
-            bindir.mkdir()
             log = root / "pacman.log"
-            pacman = bindir / "pacman"
-            pacman.write_text(f"#!/bin/sh\necho \"$*\" >> {log}\n")
-            pacman.chmod(0o755)
-            for name in ("systemctl",):
-                tool = bindir / name
-                tool.write_text(f"#!/bin/sh\necho \"{name} $*\" >> {log}\n")
-                tool.chmod(0o755)
+            path = self.isolated_bin(root, {
+                "pacman": f"echo \"$*\" >> {log}",
+                "systemctl": f"echo \"systemctl $*\" >> {log}",
+            })
             failing = root / "failing"
             failing.write_text("#!/bin/sh\nprintf 'garbage'\nexit 1\n")
             failing.chmod(0o755)
@@ -92,7 +110,7 @@ class SystemServices(unittest.TestCase):
                         script = root / "hw-drivers"
                         script.write_text(hw.replace("/usr/share/reyos/bin/reyos-gpu-detect", str(wrapper)))
                         log.write_text("")
-                        env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", REYOS_GPU_SYSFS=str(sysfs),
+                        env = dict(os.environ, PATH=path, REYOS_GPU_SYSFS=str(sysfs),
                                    REYOS_SYSTEM_SERVICES_LEGACY="1" if backend == "forced-legacy" else "0")
                         out = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=20)
                         self.assertEqual(out.returncode, 0, out.stderr)
@@ -108,19 +126,16 @@ class SystemServices(unittest.TestCase):
     def test_notifier_falls_back_and_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bindir = root / "bin"
-            bindir.mkdir()
             sent = root / "sent"
-            for name, body in (("pacman", "printf 'a 1 -> 2\\nb 1 -> 2\\n'"),
-                               ("flatpak", "printf 'org.x.App\\n'"),
-                               ("notify-send", f"for a; do last=$a; done; printf '%s' \"$last\" > {sent}")):
-                tool = bindir / name
-                tool.write_text(f"#!/bin/sh\n{body}\n")
-                tool.chmod(0o755)
+            path = self.isolated_bin(root, {
+                "pacman": "printf 'a 1 -> 2\\nb 1 -> 2\\n'",
+                "flatpak": "printf 'org.x.App\\n'",
+                "notify-send": f"for a; do last=$a; done; printf '%s' \"$last\" > {sent}",
+            })
             native = root / "native"
             script = root / "notify.sh"
             script.write_text(NOTIFY.read_text().replace("/usr/bin/reyos-system-services", str(native)))
-            env = dict(os.environ, HOME=tmp, PATH=f"{bindir}:{os.environ['PATH']}", REYOS_SYSTEM_SERVICES_LEGACY="0")
+            env = dict(os.environ, HOME=tmp, PATH=path, REYOS_SYSTEM_SERVICES_LEGACY="0")
             cases = (
                 ("#!/bin/sh\necho 'Native says hi'\n", "Native says hi"),
                 ("#!/bin/sh\necho partial; exit 1\n", "Updates available: 2 system package(s), 1 Flatpak app(s)."),
