@@ -144,7 +144,14 @@ fn matches_target(entry: &Entry, target: &Target) -> bool {
                 .and_then(|r| r.strip_prefix(loader.as_str()))
         });
     // Nothing but whitespace-separated optional data may follow the loader.
-    matches!(file, Some(tail) if tail.is_empty() || tail.starts_with(char::is_whitespace))
+    // efibootmgr 18 can print optional data right after the path. After a
+    // closing File(...) anything may follow; after a bare path, only a
+    // character that cannot continue the file name (".bak", "\\x", "/x").
+    match file {
+        Some(_) if rest.starts_with("/file(") => true,
+        Some(tail) => !tail.starts_with(['.', '\\', '/']),
+        None => false,
+    }
 }
 
 fn candidate(state: &State, target: &Target) -> Option<u16> {
@@ -274,17 +281,44 @@ fn target(root: &Path) -> io::Result<Target> {
     // On a shared ESP the fallback path may hold another OS's loader (Ubuntu's
     // shim, Windows). Only register it if it is byte-identical to the Limine
     // loader the target system ships, which is what the installer copied there.
-    let packaged = root.join("usr/share/limine/BOOTX64.EFI");
-    if fs::read(&loader)? != fs::read(&packaged)? {
-        return Err(invalid(
-            "EFI fallback loader is not ReyOS's Limine loader; not registering",
-        ));
-    }
+    same_loader(&loader, &root.join("usr/share/limine/BOOTX64.EFI"))?;
     Ok(Target {
         disk,
         partition,
         uuid,
     })
+}
+
+// Checks that must pass before any firmware write; also used by the preview,
+// so efi-plan reports what efi-register would actually do.
+fn preflight(state: &State, existing: Option<u16>) -> io::Result<()> {
+    if existing.is_some() {
+        return Ok(());
+    }
+    // A BootOrder ID with no entry could be reused by --create-only and put
+    // ReyOS ahead of the existing default.
+    if state.order.iter().any(|id| !state.entries.contains_key(id)) {
+        return Err(invalid(
+            "firmware BootOrder lists missing entries; inspect manually",
+        ));
+    }
+    // With no usable order, writing one would make ReyOS the only (default)
+    // entry even though other systems are installed.
+    if state.order.is_empty() && state.entries.values().any(|e| e.active) {
+        return Err(invalid(
+            "firmware has other boot entries but no BootOrder; inspect manually",
+        ));
+    }
+    Ok(())
+}
+
+fn same_loader(installed: &Path, packaged: &Path) -> io::Result<()> {
+    if fs::read(installed)? != fs::read(packaged)? {
+        return Err(invalid(
+            "EFI fallback loader is not ReyOS's Limine loader; not registering",
+        ));
+    }
+    Ok(())
 }
 
 fn read_state() -> io::Result<State> {
@@ -305,12 +339,18 @@ where
 {
     let before = read()?;
     let existing = candidate(&before, target);
+    let blocked = preflight(&before, existing).err();
     if !apply {
         let action = match existing {
+            _ if blocked.is_some() => "refused",
             Some(id) if before.order.contains(&id) => "already-registered",
             Some(_) => "append-existing",
             None => "create-and-append",
         };
+        if let Some(e) = blocked {
+            return Ok(format!("{{\"schema\":1,\"action\":{},\"reason\":{},\"disk\":{},\"partition\":{},\"partuuid\":{},\"bootOrder\":{}}}",
+                quote(action), quote(&e.to_string()), quote(&target.disk), target.partition, quote(&target.uuid), quote(&order_text(&before.order))));
+        }
         return Ok(format!("{{\"schema\":1,\"action\":{},\"disk\":{},\"partition\":{},\"partuuid\":{},\"bootOrder\":{}}}",
             quote(action), quote(&target.disk), target.partition, quote(&target.uuid), quote(&order_text(&before.order))));
     }
@@ -322,16 +362,8 @@ where
     let id = if let Some(id) = existing {
         id
     } else {
-        // A BootOrder ID with no entry could be reused by --create-only and put
-        // ReyOS ahead of the existing default.
-        if before
-            .order
-            .iter()
-            .any(|id| !before.entries.contains_key(id))
-        {
-            return Err(invalid(
-                "firmware BootOrder lists missing entries; inspect manually",
-            ));
+        if let Some(e) = blocked {
+            return Err(e);
         }
         let part = target.partition.to_string();
         // --create-only leaves existing BootOrder in place even if the
@@ -531,7 +563,41 @@ mod tests {
             },
         );
         assert!(r.is_err());
-        assert!(!writes.iter().any(|w| w == "--bootorder"));
+        assert!(writes.is_empty(), "no firmware write at all: {writes:?}");
+        // The preview reports the same refusal.
+        let plan = register_entry(
+            &tgt(),
+            false,
+            || Ok(parse_state(no_order).unwrap()),
+            |_| panic!("write"),
+        )
+        .unwrap();
+        assert!(plan.contains("\"refused\""), "{plan}");
+    }
+    #[test]
+    fn optional_data_after_loader_still_matches() {
+        let t = tgt();
+        let e = |body: &str| Entry {
+            active: true,
+            body: body.into(),
+        };
+        assert!(matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/File(\\EFI\\BOOT\\BOOTX64.EFI)RC"), &t));
+        assert!(matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFIRC"), &t));
+        assert!(!matches_target(&e("ReyOS\tHD(2,GPT,12345678-1234-1234-1234-123456789abc,0,0)/\\EFI\\BOOT\\BOOTX64.EFI.bak"), &t));
+    }
+    #[test]
+    fn loader_must_be_the_packaged_limine_binary() {
+        let dir = std::env::temp_dir().join(format!("reyos-efi-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (installed, packaged, other) =
+            (dir.join("a.efi"), dir.join("b.efi"), dir.join("c.efi"));
+        fs::write(&installed, b"MZlimine").unwrap();
+        fs::write(&packaged, b"MZlimine").unwrap();
+        fs::write(&other, b"MZshim").unwrap();
+        assert!(same_loader(&installed, &packaged).is_ok());
+        assert!(same_loader(&other, &packaged).is_err());
+        assert!(same_loader(&installed, &dir.join("missing.efi")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
     fn misleading_device_paths_do_not_match() {
