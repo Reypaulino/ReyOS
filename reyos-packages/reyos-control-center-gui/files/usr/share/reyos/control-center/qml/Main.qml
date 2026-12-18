@@ -300,7 +300,13 @@ Kirigami.ApplicationWindow {
         target: backend
         function onUpdateOfferReady(offer) {
             if (backend.pkgActionRunning()) return
-            if (offer.reyos.length + offer.flatpaks.length + offer.system === 0) return
+            if (offer.reyos.length + offer.flatpaks.length + offer.system === 0) {
+                // Nothing else to offer, but say the ReyOS check failed
+                // instead of implying everything is up to date.
+                if (offer.reyosError) changePopup.show("Couldn't check ReyOS app versions. Try Updates later.", false)
+                return
+            }
+            updateOffer.reyosError = offer.reyosError === true
             updateOffer.reyosItems = offer.reyos
             updateOffer.flatpakItems = offer.flatpaks
             updateOffer.systemCount = offer.system
@@ -359,6 +365,7 @@ Kirigami.ApplicationWindow {
         property var reyosItems: []
         property var flatpakItems: []
         property int systemCount: 0
+        property bool reyosError: false
         property bool installing: false
         property string lastLine: ""
         title: "Updates are ready"
@@ -395,6 +402,12 @@ Kirigami.ApplicationWindow {
             Repeater {
                 model: updateOffer.reyosItems
                 Controls.Label { Layout.fillWidth: true; Layout.leftMargin: Kirigami.Units.largeSpacing; text: modelData.text; wrapMode: Text.Wrap }
+            }
+            Controls.Label {
+                visible: updateOffer.reyosError
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "ReyOS app versions couldn't be checked; \"Update all\" still checks them again."
             }
             Controls.Label {
                 visible: updateOffer.flatpakItems.length > 0

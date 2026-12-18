@@ -38,6 +38,7 @@ import pc_games  # Qt-free: Windows games through Lutris (ReyOS Games' PC tab)
 from remote_play_backend import RemotePlayBackend  # Gaming page's Remote Play (Sunshine)
 import security_scan  # Qt-free: ReyOS Scan (ClamAV), reports and quarantine
 import flatpak_updates  # Qt-free: pending Flatpak updates, readable update errors
+import package_engine  # Optional Rust read-only package backend
 import app_updates  # Qt-free: ReyOS + Flatpak updates for the "Updates are ready" dialog
 import kernel_status  # Qt-free: restart needed after a kernel update
 import update_errors  # Qt-free: plain-words reason for a failed system update
@@ -606,7 +607,10 @@ class PkgWorker(_Worker):
                 self._log.close()
 
     def _missing_default_apps(self, repo_names):
-        installed = set(subprocess.run(["pacman", "-Qq"], capture_output=True, text=True).stdout.split())
+        names = package_engine.installed_names()
+        if names is None:
+            names = subprocess.run(["pacman", "-Qq"], capture_output=True, text=True).stdout.split()
+        installed = set(names)
         return [p for p in REYOS_DEFAULT_APPS if p in repo_names and p not in installed]
 
     def _update_reyos_apps(self, emit):
@@ -620,7 +624,11 @@ class PkgWorker(_Worker):
         repo = app_updates.repo_versions()
         if not repo:
             return False, "Couldn't reach the ReyOS package repository. Check your network connection."
-        to_install = [u["package"] for u in app_updates.reyos_updates(repo)] + self._missing_default_apps(set(repo))
+        try:
+            updates = app_updates.reyos_updates(repo)
+        except (app_updates.VersionCheckError, OSError, ValueError, subprocess.SubprocessError):
+            return False, "Couldn't compare ReyOS app versions, so nothing was changed. Try again later."
+        to_install = [u["package"] for u in updates] + self._missing_default_apps(set(repo))
         if not to_install:
             return True, "ReyOS apps are already up to date."
         emit("Updating " + ", ".join(to_install) + " with the system's other waiting updates...")
@@ -817,6 +825,9 @@ class PkgWorker(_Worker):
 
 def _pkg_cache_mb():
     """Size of pacman's download cache in MB (readable without root)."""
+    native = package_engine.cache_bytes()
+    if native is not None:
+        return native // 1048576
     total = 0
     for f in Path("/var/cache/pacman/pkg").glob("*.pkg.tar*"):
         try:
@@ -1127,10 +1138,16 @@ class Backend(QObject):
 
     @Slot()
     def listOrphans(self):
-        orphans = subprocess.run(
-            ["pacman", "-Qtdq"], capture_output=True, text=True
-        ).stdout.split()
-        self.orphansListed.emit(orphans)
+        # Native CLI is bounded, but keep even its 5s worst case off QML's
+        # main thread. Actual removal remains in reyos-admin.
+        def query():
+            names = package_engine.orphan_names()
+            if names is not None:
+                return names
+            return subprocess.run(["pacman", "-Qtdq"], capture_output=True, text=True).stdout.split()
+        self._orphans_worker = ListWorker(query)
+        self._orphans_worker.ready.connect(self.orphansListed.emit)
+        self._orphans_worker.start()
 
     def _run_action(self, fn):
         # Replacing a still-running QThread aborts the whole app.
@@ -2426,6 +2443,9 @@ class Backend(QObject):
         query = query.strip().lower()
         if not query:
             return []
+        native = package_engine.search(query)
+        if native is not None:
+            return native
         try:
             out = subprocess.check_output(["pacman", "-Qq"], text=True)
         except Exception:
