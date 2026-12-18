@@ -1,0 +1,10 @@
+[package]
+name = "reyos-package-manager"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.66"
+license = "MIT"
+description = "Read-only native package inventory and update planning for ReyOS"
+
+[profile.release]
+strip = true
