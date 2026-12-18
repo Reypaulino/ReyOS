@@ -200,6 +200,14 @@ class RecoveryConfiguration(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "custom.preset"):
                 prepare.missing_boot_images(boot, presets)
             (presets/"custom.preset").unlink()
+            lts = (presets/"linux-lts.preset").read_text()
+            for extra in ("PRESETS+=('fallback')\n", "fallback_image=\"/boot/$x.img\"\n",
+                          "source /etc/other\n", "PRESETS=('default')\n"):
+                (presets/"linux-lts.preset").write_text(lts + extra)
+                with self.assertRaisesRegex(RuntimeError, "linux-lts.preset"):
+                    prepare.missing_boot_images(boot, presets)
+            (presets/"linux-lts.preset").write_text("# comment\n\n" + lts + "default_options=''\n")
+            self.assertEqual(prepare.missing_boot_images(boot, presets), [])
             (presets/"odd.preset").write_text('ALL_kver="$(uname -r)"\nPRESETS=(\'default\')\ndefault_image="/boot/x.img"\n')
             with self.assertRaisesRegex(RuntimeError, "odd.preset"):
                 prepare.missing_boot_images(boot, presets)

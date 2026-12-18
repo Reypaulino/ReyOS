@@ -114,6 +114,15 @@ def missing_boot_images(boot=BOOT, presets=PRESETS_DIR):
     missing = []
     for preset in files:
         text = preset.read_text()
+        # Strict: only plain NAME="value" and one PRESETS=(...) line; anything
+        # else (+=, $vars, commands, more PRESETS) could change what's built.
+        for line in text.splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and not re.fullmatch(
+                    r"""[A-Za-z_]+=(?:"[^"$`\\]*"|'[^']*'|[^\s"'$`\\()=;&|]*)|PRESETS=\([^)$`\\]*\)""", line):
+                raise RuntimeError(f"Can't read the kernel preset {preset.name}; the menu was not changed.")
+        if len(re.findall(r"^\s*PRESETS=", text, re.M)) != 1:
+            raise RuntimeError(f"Can't read the kernel preset {preset.name}; the menu was not changed.")
         values = dict(re.findall(r'^([A-Za-z_]+)=["\']?([^"\'()\n]*)["\']?\s*$', text, re.M))
         listed = re.search(r"^PRESETS=\(([^)\n]*)\)\s*$", text, re.M)
         names = re.findall(r"[A-Za-z0-9_-]+", listed.group(1)) if listed else []
