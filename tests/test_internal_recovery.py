@@ -169,9 +169,19 @@ class RecoveryConfiguration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             boot = Path(tmp)
             (boot/"vmlinuz-linux").write_bytes(b"k")
-            with patch.object(Path, "stat", side_effect=OSError("io error")):
+            with patch.object(prepare.os, "stat", side_effect=OSError(5, "EIO")):
                 with self.assertRaises(OSError):
                     prepare.update_reserve(boot)
+            with patch.object(prepare.os, "scandir", side_effect=OSError(5, "EIO")):
+                with self.assertRaises(OSError):
+                    prepare.update_reserve(boot)
+            self.assertEqual(prepare.update_reserve(boot), 256 * prepare.MIB)
+
+    def test_cleanup_only_after_boot_rechecked(self):
+        src = (ROOT/"tools/rust-recovery/files/prepare-recovery").read_text()
+        body = src[src.index("def prepare():"):]
+        self.assertLess(body.index("allowed, why = boot_recovery.repair_preflight()\n            if not allowed or conf.read_bytes()"),
+                        body.index("prune_old(BOOT, None)"))
 
     def test_shares_lock_with_limine_generator(self):
         generator = (ROOT/"reyos-packages/reyos-boot/files/usr/share/reyos/bin/reyos-limine-entries").read_text()
