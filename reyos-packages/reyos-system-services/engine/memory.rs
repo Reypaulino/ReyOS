@@ -39,10 +39,19 @@ fn start_ticks(text: &str) -> Option<u64> {
         .ok()
 }
 
+// Process names can hold any bytes (and the kernel may cut a multibyte
+// name mid-character): read /proc files as bytes so such a process is
+// still counted, with its name decoded lossily.
+fn read_lossy(path: &Path) -> Option<String> {
+    fs::read(path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn process(root: &Path, pid: u32) -> Option<Process> {
     let path = root.join(pid.to_string());
-    let start = start_ticks(&fs::read_to_string(path.join("stat")).ok()?)?;
-    let status = fs::read_to_string(path.join("status")).ok()?;
+    let start = start_ticks(&read_lossy(&path.join("stat"))?)?;
+    let status = read_lossy(&path.join("status"))?;
     let name = status
         .lines()
         .find_map(|line| line.strip_prefix("Name:"))?
@@ -50,7 +59,7 @@ fn process(root: &Path, pid: u32) -> Option<Process> {
         .to_owned();
     let rss = kib(&status, "VmRSS")?;
     // PID reuse between reads must not create a mismatched sample.
-    if start_ticks(&fs::read_to_string(path.join("stat")).ok()?)? != start {
+    if start_ticks(&read_lossy(&path.join("stat"))?)? != start {
         return None;
     }
     Some(Process {
@@ -78,13 +87,11 @@ fn collect(root: &Path, pss: bool) -> io::Result<String> {
     for p in procs.into_iter().take(10) {
         let path = root.join(p.pid.to_string());
         let proportional = if pss {
-            fs::read_to_string(path.join("smaps_rollup"))
-                .ok()
-                .and_then(|text| {
-                    let amount = kib(&text, "Pss")?;
-                    let start = start_ticks(&fs::read_to_string(path.join("stat")).ok()?)?;
-                    (start == p.start_ticks).then_some(amount)
-                })
+            read_lossy(&path.join("smaps_rollup")).and_then(|text| {
+                let amount = kib(&text, "Pss")?;
+                let start = start_ticks(&read_lossy(&path.join("stat"))?)?;
+                (start == p.start_ticks).then_some(amount)
+            })
         } else {
             None
         };
@@ -141,5 +148,39 @@ mod tests {
             Some(12345)
         );
         assert_eq!(start_ticks("broken"), None);
+    }
+
+    #[test]
+    fn non_utf8_process_name_still_counted() {
+        use std::os::unix::fs::DirBuilderExt;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("reyos-proc-{}-{nanos}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::write(
+            root.join("meminfo"),
+            "MemTotal: 1000 kB\nMemAvailable: 400 kB\n",
+        )
+        .unwrap();
+        let rest = std::iter::repeat("0")
+            .take(18)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let proc_dir = root.join("77");
+        fs::create_dir(&proc_dir).unwrap();
+        let mut stat = b"77 (big\xe2\x82) S ".to_vec();
+        stat.extend(format!("{rest} 555 0").as_bytes());
+        fs::write(proc_dir.join("stat"), stat).unwrap();
+        fs::write(
+            proc_dir.join("status"),
+            b"Name:\tbig\xe2\x82\nVmRSS:\t32768 kB\n",
+        )
+        .unwrap();
+        let json = collect(&root, false).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(json.contains("\"pid\":77"), "{json}");
+        assert!(json.contains("\"rssKiB\":32768"), "{json}");
     }
 }
