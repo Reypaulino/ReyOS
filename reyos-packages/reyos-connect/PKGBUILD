@@ -1,20 +1,45 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-connect
 pkgver=1.0.0
-pkgrel=22
+pkgrel=23
 pkgdesc="ReyOS Connect — unified device dashboard: KDE Connect (LAN), VPN remote access, remote desktop, Bluetooth, and Sync/Migration"
-arch=('any')
+arch=('x86_64')
 license=('MIT')
 install=reyos-connect.install
-depends=('reyos-control-center-gui' 'kdeconnect' 'pyside6' 'kirigami' 'libnotify' 'bluez' 'bluez-utils' 'syncthing' 'python-setproctitle' 'krdc' 'freerdp' 'libvncserver' 'tailscale')
+depends=('reyos-control-center-gui' 'kdeconnect' 'pyside6' 'kirigami' 'libnotify' 'bluez' 'bluez-utils' 'syncthing' 'python-setproctitle' 'krdc' 'freerdp' 'libvncserver' 'tailscale' 'gcc-libs')
+makedepends=('cargo')
+# The earlier opt-in developer helper used this same executable path.
+provides=('reyos-connect-engine=0.3.0')
+conflicts=('reyos-connect-engine')
+replaces=('reyos-connect-engine')
 optdepends=('wireguard-tools: Remote Access VPN backend (bring-your-own config, via Control Center)'
             'openssh: SSH Remote Terminal status/detection'
             'krdp: Remote Desktop backend (KDE Plasma Remote Desktop, Wayland, disabled by default)')
 source=()
 sha256sums=()
 
+prepare() {
+    cd "$startdir/engine"
+    # Release packaging must never resolve a new dependency graph silently.
+    test -f Cargo.lock || { echo "Review and commit engine/Cargo.lock before building"; return 1; }
+    cargo fetch --locked
+}
+
+build() {
+    cd "$startdir/engine"
+    CARGO_TARGET_DIR="$srcdir/target" cargo build --release --frozen
+}
+
+check() {
+    cd "$startdir/engine"
+    CARGO_TARGET_DIR="$srcdir/target" cargo test --frozen
+}
+
 package() {
     cp -a "$startdir/files/usr" "$pkgdir/"
+    chmod -R go-w "$pkgdir"
+    find "$pkgdir" -name __pycache__ -prune -exec rm -rf {} +
+    install -Dm755 "$srcdir/target/release/reyos-connect-engine" "$pkgdir/usr/bin/reyos-connect-engine"
     find "$pkgdir/usr/share" -type f -exec chmod 644 {} \;
     chmod 755 "$pkgdir/usr/bin/reyos-connect"
     chmod 755 "$pkgdir/usr/share/reyos/connect/main.py"
