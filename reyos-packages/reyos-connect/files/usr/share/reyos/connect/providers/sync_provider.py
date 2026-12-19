@@ -20,6 +20,7 @@ WireGuard addresses (added as explicit static device addresses), never via
 Syncthing's own public relay/discovery infrastructure.
 """
 import json
+import os
 import ipaddress
 import urllib.parse
 import logging
@@ -92,9 +93,8 @@ def _read_config_xml():
     return api_key, address, use_tls
 
 
-def _base_url():
+def _base_url(address, use_tls):
     """Keep API-key requests on the local machine, never a remote GUI."""
-    _, address, use_tls = _read_config_xml()
     try:
         parsed = urllib.parse.urlsplit("//" + address.strip())
         host, port = parsed.hostname, parsed.port
@@ -118,16 +118,24 @@ def _resource_id(value):
     return urllib.parse.quote(value, safe="")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
 def _request(method, path, data=None):
-    api_key, _, _ = _read_config_xml()
-    url = _base_url() + path
+    api_key, address, use_tls = _read_config_xml()
+    url = _base_url(address, use_tls) + path
     body = json.dumps(data).encode() if data is not None else None
     req = urllib.request.Request(url, data=body, method=method, headers={
         "X-API-Key": api_key,
         "Content-Type": "application/json",
     })
     try:
-        with urllib.request.urlopen(req, timeout=API_TIMEOUT) as resp:
+        with _LOCAL_OPENER.open(req, timeout=API_TIMEOUT) as resp:
             raw = resp.read()
             return json.loads(raw) if raw else {}
     except urllib.error.URLError as e:
@@ -253,6 +261,7 @@ def list_folders():
     in per folder."""
     cfg = _get("/rest/config")
     folders = []
+    native_inputs = []
     for f in cfg.get("folders", []):
         folder_id = f["id"]
         try:
@@ -272,6 +281,22 @@ def list_folders():
             "globalBytes": db_status.get("globalBytes", 0),
             "errors": db_status.get("errors", 0),
         })
+        # Keep missing values missing, not zero or 100% complete.
+        native_inputs.append({"state": db_status.get("state", "unknown"),
+                              "paused": f.get("paused", False),
+                              "errors": db_status.get("errors"),
+                              "needBytes": db_status.get("needBytes"),
+                              "globalBytes": db_status.get("globalBytes"),
+                              "connected": None})
+    from providers.rust_engine import call
+    if native_inputs:
+        native = call("sync-summaries", native_inputs)
+        if isinstance(native, list) and len(native) == len(folders):
+            for folder, summary in zip(folders, native):
+                if (isinstance(summary, dict)
+                        and summary.get("status") in {"PAUSED", "SYNC_ERROR", "OFFLINE", "UP_TO_DATE", "SYNCING", "NOT_TESTED"}
+                        and "completionPercent" in summary and "remainingBytes" in summary):
+                    folder["rustStatus"] = summary  # Advisory; original QML data stays.
     return folders
 
 
