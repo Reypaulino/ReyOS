@@ -33,6 +33,7 @@ Two real backends are detected, never bundled/auto-installed:
 """
 import getpass
 import json
+import os
 import re
 import shlex
 import shutil
@@ -88,6 +89,11 @@ def tailscale_status():
     except json.JSONDecodeError:
         return {**empty, "installed": True, "error": "Could not parse tailscale status."}
 
+    if not isinstance(data, dict):
+        return {**empty, "error": "Could not parse tailscale status."}
+    peer_rows = data.get("Peer") or {}
+    if not isinstance(peer_rows, dict) or any(not isinstance(p, dict) for p in peer_rows.values()):
+        return {**empty, "error": "Could not parse tailscale peer status."}
     backend_state = data.get("BackendState", "")
     running = backend_state == "Running"
     authenticated = bool(data.get("HaveNodeKey")) and backend_state != "NeedsLogin"
@@ -107,9 +113,7 @@ def tailscale_status():
             "online": bool(peer.get("Online")),
             "os": peer.get("OS", ""),
         })
-    return {
-        **empty,
-        "authUrl": data.get("AuthURL") or "",
+    legacy = {
         "running": running,
         "authenticated": authenticated,
         "connected": running and authenticated,
@@ -117,6 +121,19 @@ def tailscale_status():
         "selfIp": self_ips[0] if self_ips else "",
         "peers": peers,
     }
+    from providers.rust_engine import call, enabled
+    if enabled():
+        # Preserve peer order as provided by the daemon. Only safe status
+        # fields cross the process boundary; auth URLs and keys never do.
+        sanitized = {k: data[k] for k in ("BackendState", "HaveNodeKey", "TailscaleIPs") if k in data}
+        sanitized["Peer"] = [{k: peer[k] for k in ("DNSName", "HostName", "OS", "Online", "TailscaleIPs") if k in peer}
+                             for peer in peer_rows.values()]
+        native = call("tailscale-summary", sanitized)
+        # Phase 2 parity gate: do not trust shape alone or a mismatch.
+        if native == legacy:
+            legacy = native
+    return {**empty, **legacy, "authUrl": data.get("AuthURL") or ""}
+
 
 
 def _tailscale_prefs():
@@ -237,21 +254,42 @@ def _wg_quick_units():
 
 def _wg_quick_conf_profiles():
     try:
-        return sorted(p.stem for p in WIREGUARD_DIR.glob("*.conf"))
+        # pathlib.glob can silently swallow permission errors.
+        with os.scandir(WIREGUARD_DIR) as entries:
+            return sorted(Path(p.name).stem for p in entries if p.name.endswith(".conf"))
     except PermissionError:
         return None
     except OSError:
         return []
 
 
+def _nmcli_fields(line):
+    fields, field, escaped = [], [], False
+    for char in line:
+        if escaped:
+            field.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ":":
+            fields.append("".join(field))
+            field = []
+        else:
+            field.append(char)
+    if escaped:
+        return []
+    fields.append("".join(field))
+    return fields
+
+
 def _nmcli_wireguard():
-    result = _run(["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE", "connection", "show"])
+    result = _run(["nmcli", "-t", "--escape", "yes", "-f", "NAME,TYPE,ACTIVE", "connection", "show"])
     conns = []
-    if result is None:
+    if result is None or result.returncode != 0:
         return conns
     for line in result.stdout.splitlines():
-        parts = line.split(":")
-        if len(parts) >= 3 and parts[1] == "wireguard":
+        parts = _nmcli_fields(line)
+        if len(parts) == 3 and parts[1] == "wireguard":
             conns.append({"name": parts[0], "active": parts[2] == "yes", "source": "networkmanager"})
     return conns
 
@@ -259,17 +297,20 @@ def _nmcli_wireguard():
 def wireguard_status():
     units = _wg_quick_units()
     conf_profiles = _wg_quick_conf_profiles()
+    nm = _nmcli_wireguard()
+    installed = shutil.which("wg") is not None or shutil.which("nmcli") is not None
+    request = {"units": list(units.values()), "profiles": conf_profiles,
+               "networkManager": nm, "installed": installed}
     if conf_profiles:
         for name in conf_profiles:
             units.setdefault(name, {"name": name, "active": False, "source": "wg-quick"})
-    interfaces = list(units.values()) + _nmcli_wireguard()
+    interfaces = list(units.values()) + nm
     active = next((i["name"] for i in interfaces if i["active"]), "")
-    return {
-        "installed": shutil.which("wg") is not None or shutil.which("nmcli") is not None,
-        "interfaces": interfaces,
-        "active": active,
-        "profilesReadable": conf_profiles is not None,
-    }
+    legacy = {"installed": installed, "interfaces": interfaces, "active": active,
+              "profilesReadable": conf_profiles is not None}
+    from providers.rust_engine import call
+    native = call("wireguard-summary", request)
+    return native if native == legacy else legacy
 
 
 def wireguard_connect(name, source):
