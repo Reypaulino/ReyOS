@@ -24,13 +24,22 @@ No signed package repository, default backend, ISO profile, or main changed.
 - Local: 10 Python tests passed, 2 native tests skipped (no Rust binary);
   compileall of changed Python and bash -n PKGBUILD passed. Not built or
   installed in this workspace. No actual phone, D-Bus, QML or pacman test.
-- CI workflow provides candidate dependency lock artifact; missing tracked
-  lock or formatting changes intentionally block final green/promotion. 
-  Review lock, format and commit before claiming build readiness.
+- GitHub CI run [50542251386](https://github.com/Reypaulino/ReyOS/actions/runs/50542251386):
+  Rust build + 9 unit tests and all 12 adapter/native tests passed; one Clippy
+  warning was fixed. Run [50542529986](https://github.com/Reypaulino/ReyOS/actions/runs/50542529986):
+  build/tests/Clippy passed, final formatting gate failed because formatting
+  had not yet been committed. Both artifacts were retrieved with verified
+  SHA-256; Cargo.lock and rustfmt output are now committed. Lock has 91 entries
+  including root, all external sources crates.io and checksummed. Final CI
+  uses locked deps and fmt --check at 82fa108bd83147a63772f99932a1d239d7e552d0.
+  Check [final run](https://github.com/Reypaulino/ReyOS/actions/runs/50542658586)
+  and any newer head. License/advisory review, Arch package and physical
+  device tests remain.
 
 ## Test in order
 1. Fetch branch, inspect current main and reconcile any newer Connect package
-   release; generate/review Cargo.lock, cargo fmt --all and commit both.
+   release; review committed Cargo.lock and format (do not regenerate it
+   casually). Check dependency licenses/advisories and exact final head.
    Run cargo test --locked, cargo clippy --locked --all-targets -- -D warnings,
    cargo build --release --locked from engine/. Verify zbus feature/API
    compatibility and actual session/system D-Bus methods. Run Python tests
