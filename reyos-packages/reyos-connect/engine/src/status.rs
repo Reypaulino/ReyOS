@@ -16,11 +16,9 @@ pub fn bluetooth()->zbus::Result<Bluetooth>{
     let mut result=Bluetooth{available:true,has_adapter:false,powered:false,devices:vec![]};
     for interfaces in objects.values(){
         if let Some(p)=interfaces.get("org.bluez.Adapter1"){result.has_adapter=true;result.powered|=flag(p,"Powered");}
-        if let Some(p)=interfaces.get("org.bluez.Device1"){
-            if flag(p,"Paired"){
+        if let Some(p)=interfaces.get("org.bluez.Device1") && flag(p,"Paired"){
                 let alias=string(p,"Alias");let name=if alias.is_empty(){string(p,"Name")}else{alias};
                 result.devices.push(BtDevice{name,address:string(p,"Address"),connected:flag(p,"Connected"),paired:true});
-            }
         }
     }
     result.devices.sort_by(|a,b|a.address.cmp(&b.address));Ok(result)
