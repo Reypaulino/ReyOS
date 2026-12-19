@@ -376,6 +376,8 @@ class Backend(QObject):
 
     @Slot()
     def refreshVpnStatus(self):
+        if getattr(self, "_vpn_worker", None) is not None and self._vpn_worker.isRunning():
+            return
         def fetch():
             return {
                 "backends": vpn_provider.detect_backends(),
@@ -585,11 +587,33 @@ class Backend(QObject):
 
     @Slot()
     def refreshBluetoothStatus(self):
+        if getattr(self, "_bt_status_worker", None) is not None and self._bt_status_worker.isRunning():
+            self._bt_refresh_pending = True
+            return
+        self._bt_refresh_pending = False
         def fetch():
-            return {"adapter": bt.adapter_status(), "devices": bt.list_paired_devices()}
+            from providers.rust_engine import call
+            legacy = {"adapter": bt.adapter_status(), "devices": bt.list_paired_devices()}
+            native = call("bluetooth")
+            if isinstance(native, dict) and isinstance(native.get("devices"), list):
+                old = sorted((d["mac"], d["connected"]) for d in legacy["devices"])
+                try:
+                    new = sorted((d["address"], d["connected"]) for d in native["devices"]
+                                 if isinstance(d, dict) and isinstance(d.get("address"), str)
+                                 and isinstance(d.get("connected"), bool))
+                    log.debug("Rust Bluetooth parity: %s", old == new)
+                except (KeyError, TypeError):
+                    pass  # Never lose the existing Qt Bluetooth snapshot.
+            return legacy
         self._bt_status_worker = InfoWorker(fetch)
         self._bt_status_worker.ready.connect(lambda info: self.bluetoothStatusReady.emit(info or {}))
+        self._bt_status_worker.finished.connect(self._finish_bluetooth_refresh)
         self._bt_status_worker.start()
+
+    @Slot()
+    def _finish_bluetooth_refresh(self):
+        if getattr(self, "_bt_refresh_pending", False):
+            QTimer.singleShot(0, self.refreshBluetoothStatus)
 
     @Slot(str)
     def connectBluetoothDevice(self, mac):
@@ -638,12 +662,20 @@ class Backend(QObject):
 
     @Slot(str, str)
     def linkBluetoothDevice(self, device_id, mac):
-        linked_devices.link(device_id, mac)
+        try:
+            linked_devices.link(device_id, mac)
+        except (OSError, ValueError):
+            self.actionFinished.emit(False, "Could not save device link. Check existing links or retry.")
+            return
         self.devicesChanged.emit()
 
     @Slot(str)
     def unlinkBluetoothDevice(self, device_id):
-        linked_devices.unlink(device_id)
+        try:
+            linked_devices.unlink(device_id)
+        except (OSError, ValueError):
+            self.actionFinished.emit(False, "Could not remove device link. Check existing links or retry.")
+            return
         self.devicesChanged.emit()
 
     # -- Connection Diagnostics ----------------------------------------------
