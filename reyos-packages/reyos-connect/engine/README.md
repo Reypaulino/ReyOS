@@ -28,8 +28,13 @@ Syncthing's local API uses no proxy or redirects; the API key stays in Python.
 Missing sync data stays unknown in native summaries.
 
 CI runs cargo tests, release compilation, adapter/native tests and lint.
-This workspace lacked cargo and makepkg. No reviewed Cargo.lock is available
-yet; CI can generate a candidate lock artifact, but its promotion gate and
-PKGBUILD deliberately refuse a missing tracked lock. Claude must review the
-dependency graph/licenses, commit lock and rustfmt changes, and rerun checks.
-Do not publish packages with a generated unreviewed lock.
+Run 50542251386 compiled, passed 9 Rust tests and all 12 Python/native
+adapter tests; one Clippy finding was fixed. The candidate Cargo.lock from
+that run was downloaded and its artifact SHA-256 verified; all 90 external
+entries are checksummed crates.io registry packages. Run 50542529986 passed
+compilation, 12 adapter tests and Clippy; its final formatting gate failed,
+so the verified formatted output was committed. The final pinned/format-check
+workflow was started at 82fa108bd83147a63772f99932a1d239d7e552d0. Claude:
+review dependency licenses/advisories, validate final CI, then makepkg and
+test on ReyOS. The workspace lacked local cargo and makepkg; no Arch package
+or real device test has been performed here.
