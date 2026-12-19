@@ -2,7 +2,7 @@
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
 pkgname=reyos-file-explorer
 pkgver=0.3.0
-pkgrel=1
+pkgrel=2
 pkgdesc='ReyOS File Explorer, a fast file manager (based on RustyFiles)'
 # Was the Box test package; upgrading replaces it.
 replaces=('reyos-box-rust-preview')

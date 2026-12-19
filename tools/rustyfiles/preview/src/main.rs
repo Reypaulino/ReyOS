@@ -2,7 +2,7 @@
 //! ReyOS File Explorer (formerly Box): a Dolphin-style layout (places, one folder view, optional split)
 //! over the conservative operations in `operations`.
 use gtk::{gio, glib, prelude::*};
-use reyos_box_preview::{Item, display_name, listing, operations};
+use reyos_box_preview::{Item, display_name, drives, listing, operations};
 use std::{
     cell::{Cell, RefCell},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -44,6 +44,8 @@ struct View {
 enum Place {
     Dir(PathBuf),
     Trash,
+    // A drive nothing has mounted yet: mounted on click (udisks), then opened.
+    Unmounted(String),
 }
 
 type Action = Rc<dyn Fn()>;
@@ -498,6 +500,20 @@ fn fill_places(list: &gtk::ListBox, places: &RefCell<Vec<Option<Place>>>, home: 
             &name,
         ));
         entries.push(Some(Place::Dir(path)));
+    }
+    for drive in drives::unmounted() {
+        list.append(&place_row(
+            if drive.removable {
+                &["drive-removable-media-symbolic", "drive-harddisk-symbolic"]
+            } else {
+                &["drive-harddisk-symbolic", "folder-symbolic"]
+            },
+            &drive.name,
+        ));
+        if let Some(row) = list.last_child().and_downcast::<gtk::ListBoxRow>() {
+            row.set_tooltip_text(Some(&format!("{} (not mounted yet; opens on click)", drive.device)));
+        }
+        entries.push(Some(Place::Unmounted(drive.device)));
     }
     *places.borrow_mut() = entries;
 }
@@ -1034,6 +1050,29 @@ fn build(app: &gtk::Application, home: &Path) {
                         v.status.set_text("The Trash opens in Dolphin");
                     }
                 }
+                Some(Some(Place::Unmounted(device))) => {
+                    v.status.set_text("Opening the drive…");
+                    let device = device.clone();
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    std::thread::spawn(move || {
+                        let _ = tx.send(drives::mount(&device));
+                    });
+                    let v = v.clone();
+                    glib::timeout_add_local(Duration::from_millis(100), move || {
+                        match rx.try_recv() {
+                            Ok(Ok(path)) => {
+                                go(&v, PathBuf::from(path), Nav::Go);
+                                v.list.grab_focus();
+                            }
+                            Ok(Err(e)) => v.status.set_text(&e),
+                            Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                            Err(TryRecvError::Disconnected) => {
+                                v.status.set_text("Mount worker stopped")
+                            }
+                        }
+                        glib::ControlFlow::Break
+                    });
+                }
                 _ => {}
             }
             let _ = &window;
@@ -1097,9 +1136,17 @@ fn build(app: &gtk::Application, home: &Path) {
         let (list, places, home) = (places_list.clone(), places.clone(), home.to_path_buf());
         monitor.connect_changed(move |_, _, _, _| fill_places(&list, &places, &home));
     }
+    // Drives plugged in or removed (mounted or not) change /dev/disk/by-uuid.
+    let plug_monitor = gio::File::for_path("/dev/disk/by-uuid")
+        .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        .ok();
+    if let Some(monitor) = &plug_monitor {
+        let (list, places, home) = (places_list.clone(), places.clone(), home.to_path_buf());
+        monitor.connect_changed(move |_, _, _, _| fill_places(&list, &places, &home));
+    }
     // Monitors stop when dropped: keep them for the window's lifetime.
     window.connect_close_request(move |_| {
-        let _ = (&theme_monitor, &drive_monitor);
+        let _ = (&theme_monitor, &drive_monitor, &plug_monitor);
         glib::Propagation::Proceed
     });
 

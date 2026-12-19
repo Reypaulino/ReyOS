@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+pub mod drives;
 pub mod operations;
 use rf_core::{Entry, EntryKind, entry::attrs};
 use std::{borrow::Cow, ffi::OsStr, os::unix::ffi::OsStrExt};
