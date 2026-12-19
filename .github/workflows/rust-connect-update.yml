@@ -23,26 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
-      - name: Resolve preview lock if absent (review before package publication)
-        run: |
-          if [ ! -f "$ENGINE/Cargo.lock" ]; then
-            cargo generate-lockfile --manifest-path "$ENGINE/Cargo.toml"
-          fi
-          cargo fetch --manifest-path "$ENGINE/Cargo.toml" --locked
-      - name: Save candidate dependency lock for review
-        uses: actions/upload-artifact@v4
-        with:
-          name: connect-candidate-cargo-lock
-          path: reyos-packages/reyos-connect/engine/Cargo.lock
-          if-no-files-found: error
-      - name: Format preview source (commit formatting before promotion)
-        run: cargo fmt --manifest-path "$ENGINE/Cargo.toml" --all
-      - name: Save rustfmt output for candidate review
-        uses: actions/upload-artifact@v4
-        with:
-          name: connect-formatted-source
-          path: reyos-packages/reyos-connect/engine/src/
-          if-no-files-found: error
+      - name: Fetch pinned dependencies
+        run: cargo fetch --manifest-path "$ENGINE/Cargo.toml" --locked
+      - name: Verify committed format
+        run: cargo fmt --manifest-path "$ENGINE/Cargo.toml" --all --check
       - name: Unit tests and release binary
         run: |
           cargo test --manifest-path "$ENGINE/Cargo.toml" --locked
