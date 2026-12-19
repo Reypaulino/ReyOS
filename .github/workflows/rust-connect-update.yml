@@ -1,0 +1,54 @@
+name: Rust Connect package candidate
+on:
+  push:
+    branches: [feature/rust-connect-update]
+    paths:
+      - 'reyos-packages/reyos-connect/**'
+      - 'tests/test_rust_connect.py'
+      - '.github/workflows/rust-connect-update.yml'
+  pull_request:
+    paths:
+      - 'reyos-packages/reyos-connect/**'
+      - 'tests/test_rust_connect.py'
+      - '.github/workflows/rust-connect-update.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ENGINE: reyos-packages/reyos-connect/engine
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
+      - name: Resolve preview lock if absent (review before package publication)
+        run: |
+          if [ ! -f "$ENGINE/Cargo.lock" ]; then
+            cargo generate-lockfile --manifest-path "$ENGINE/Cargo.toml"
+          fi
+          cargo fetch --manifest-path "$ENGINE/Cargo.toml" --locked
+      - name: Save candidate dependency lock for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: connect-candidate-cargo-lock
+          path: reyos-packages/reyos-connect/engine/Cargo.lock
+          if-no-files-found: error
+      - name: Format preview source (commit formatting before promotion)
+        run: cargo fmt --manifest-path "$ENGINE/Cargo.toml" --all
+      - name: Unit tests and release binary
+        run: |
+          cargo test --manifest-path "$ENGINE/Cargo.toml" --locked
+          cargo build --manifest-path "$ENGINE/Cargo.toml" --release --locked
+      - name: Bridge and CLI tests
+        run: |
+          REYOS_TEST_CONNECT_ENGINE="$PWD/$ENGINE/target/release/reyos-connect-engine" python3 tests/test_rust_connect.py
+          python3 -m compileall -q reyos-packages/reyos-connect/files
+          bash -n reyos-packages/reyos-connect/PKGBUILD
+      - name: Rust lint
+        run: cargo clippy --manifest-path "$ENGINE/Cargo.toml" --locked --all-targets -- -D warnings
+      - name: Require reviewed committed lock and formatting for package promotion
+        run: |
+          git ls-files --error-unmatch "$ENGINE/Cargo.lock"
+          git diff --exit-code -- "$ENGINE"
