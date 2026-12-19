@@ -1087,10 +1087,11 @@ fn build(app: &gtk::Application, home: &Path) {
         });
     }
     {
-        let (cur, places_c, window) = (cur.clone(), places.clone(), window.clone());
-        let (list_c, home_c, scan_c, mounting_c) =
-            (places_list.clone(), home.to_path_buf(), scan.clone(), mounting.clone());
-        places_list.connect_row_activated(move |_, row| {
+        // The handler gets its list as an argument: capturing places_list (or
+        // the window) here would make the list own a reference to itself.
+        let (cur, places_c) = (cur.clone(), places.clone());
+        let (home_c, scan_c, mounting_c) = (home.to_path_buf(), scan.clone(), mounting.clone());
+        places_list.connect_row_activated(move |list_c, row| {
             let v = cur();
             let place = places_c.borrow().get(row.index() as usize).cloned().flatten();
             match place {
@@ -1146,7 +1147,6 @@ fn build(app: &gtk::Application, home: &Path) {
                 }
                 _ => {}
             }
-            let _ = &window;
         });
     }
 

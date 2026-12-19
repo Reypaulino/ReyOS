@@ -27,13 +27,44 @@ const BROWSABLE: &[&str] = &[
 
 /// Unmounted drives, from `lsblk`. Empty when lsblk can't run.
 pub fn unmounted() -> Vec<Drive> {
-    let out = Command::new("lsblk")
+    let child = Command::new("lsblk")
         .args(["-P", "-b", "-o", "PATH,FSTYPE,LABEL,SIZE,TYPE,MOUNTPOINTS,HOTPLUG"])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output();
-    match out {
-        Ok(o) if o.status.success() => parse(&String::from_utf8_lossy(&o.stdout)),
+        .spawn();
+    let Ok(mut child) = child else {
+        return Vec::new();
+    };
+    // A hung lsblk (a dying drive) must not stop later scans: give up after 10 s.
+    let mut stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(out) = stdout.as_mut() {
+            let _ = std::io::Read::read_to_end(out, &mut text);
+        }
+        text
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            _ => {
+                // Neither wait for it nor join the reader: a process stuck in
+                // the kernel can't be killed, and waiting would hang here too.
+                let _ = child.kill();
+                std::thread::spawn(move || child.wait());
+                break None;
+            }
+        }
+    };
+    match status {
+        Some(s) if s.success() => {
+            parse(&String::from_utf8_lossy(&reader.join().unwrap_or_default()))
+        }
         _ => Vec::new(),
     }
 }
