@@ -41,6 +41,7 @@ struct View {
     on_change: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
+#[derive(Clone)]
 enum Place {
     Dir(PathBuf),
     Trash,
@@ -422,7 +423,54 @@ fn place_row(names: &[&str], label: &str) -> gtk::Box {
     row
 }
 
-fn fill_places(list: &gtk::ListBox, places: &RefCell<Vec<Option<Place>>>, home: &Path) {
+type Places = Rc<RefCell<Vec<Option<Place>>>>;
+
+// Drive scans (lsblk) run off the UI thread, at most one at a time, with
+// bursts of plug/mount events folded into one scan.
+#[derive(Default)]
+struct DriveScan {
+    scheduled: Cell<bool>,
+    running: Cell<bool>,
+    again: Cell<bool>,
+}
+
+fn rescan(list: &gtk::ListBox, places: &Places, home: &Path, scan: &Rc<DriveScan>) {
+    if scan.scheduled.replace(true) {
+        return;
+    }
+    let (list, places, home, scan) = (list.clone(), places.clone(), home.to_path_buf(), scan.clone());
+    glib::timeout_add_local_once(Duration::from_millis(200), move || {
+        scan.scheduled.set(false);
+        if scan.running.replace(true) {
+            scan.again.set(true);
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(drives::unmounted());
+        });
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            let found = match rx.try_recv() {
+                Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                Ok(found) => found,
+                Err(TryRecvError::Disconnected) => Vec::new(),
+            };
+            fill_places(&list, &places, &home, &found);
+            scan.running.set(false);
+            if scan.again.replace(false) {
+                rescan(&list, &places, &home, &scan);
+            }
+            glib::ControlFlow::Break
+        });
+    });
+}
+
+fn fill_places(
+    list: &gtk::ListBox,
+    places: &RefCell<Vec<Option<Place>>>,
+    home: &Path,
+    unmounted: &[drives::Drive],
+) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
@@ -501,7 +549,7 @@ fn fill_places(list: &gtk::ListBox, places: &RefCell<Vec<Option<Place>>>, home: 
         ));
         entries.push(Some(Place::Dir(path)));
     }
-    for drive in drives::unmounted() {
+    for drive in unmounted {
         list.append(&place_row(
             if drive.removable {
                 &["drive-removable-media-symbolic", "drive-harddisk-symbolic"]
@@ -513,7 +561,7 @@ fn fill_places(list: &gtk::ListBox, places: &RefCell<Vec<Option<Place>>>, home: 
         if let Some(row) = list.last_child().and_downcast::<gtk::ListBoxRow>() {
             row.set_tooltip_text(Some(&format!("{} (not mounted yet; opens on click)", drive.device)));
         }
-        entries.push(Some(Place::Unmounted(drive.device)));
+        entries.push(Some(Place::Unmounted(drive.device.clone())));
     }
     *places.borrow_mut() = entries;
 }
@@ -622,8 +670,12 @@ fn build(app: &gtk::Application, home: &Path) {
     // Places sidebar.
     let places_list = gtk::ListBox::new();
     places_list.add_css_class("places");
-    let places: Rc<RefCell<Vec<Option<Place>>>> = Rc::default();
-    fill_places(&places_list, &places, home);
+    let places: Places = Rc::default();
+    let scan: Rc<DriveScan> = Rc::default();
+    // Devices that are being mounted: a second click doesn't start another mount.
+    let mounting: Rc<RefCell<std::collections::HashSet<String>>> = Rc::default();
+    fill_places(&places_list, &places, home, &[]);
+    rescan(&places_list, &places, home, &scan);
     let sidebar = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&places_list)
@@ -1036,39 +1088,58 @@ fn build(app: &gtk::Application, home: &Path) {
     }
     {
         let (cur, places_c, window) = (cur.clone(), places.clone(), window.clone());
+        let (list_c, home_c, scan_c, mounting_c) =
+            (places_list.clone(), home.to_path_buf(), scan.clone(), mounting.clone());
         places_list.connect_row_activated(move |_, row| {
             let v = cur();
-            match places_c.borrow().get(row.index() as usize) {
-                Some(Some(Place::Dir(path))) => {
-                    go(&v, path.clone(), Nav::Go);
+            let place = places_c.borrow().get(row.index() as usize).cloned().flatten();
+            match place {
+                Some(Place::Dir(path)) => {
+                    go(&v, path, Nav::Go);
                     v.list.grab_focus();
                 }
-                Some(Some(Place::Trash)) => {
+                Some(Place::Trash) => {
                     if let Err(e) = operations::restore_trash() {
                         v.status.set_text(&e);
                     } else {
                         v.status.set_text("The Trash opens in Dolphin");
                     }
                 }
-                Some(Some(Place::Unmounted(device))) => {
+                Some(Place::Unmounted(device)) => {
+                    if !mounting_c.borrow_mut().insert(device.clone()) {
+                        v.status.set_text("Already opening this drive…");
+                        return;
+                    }
                     v.status.set_text("Opening the drive…");
-                    let device = device.clone();
                     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                    std::thread::spawn(move || {
-                        let _ = tx.send(drives::mount(&device));
-                    });
+                    {
+                        let device = device.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(drives::mount(&device));
+                        });
+                    }
                     let v = v.clone();
+                    let (list, places, home, scan, mounting) = (
+                        list_c.clone(),
+                        places_c.clone(),
+                        home_c.clone(),
+                        scan_c.clone(),
+                        mounting_c.clone(),
+                    );
                     glib::timeout_add_local(Duration::from_millis(100), move || {
-                        match rx.try_recv() {
+                        let result = rx.try_recv();
+                        if matches!(result, Err(TryRecvError::Empty)) {
+                            return glib::ControlFlow::Continue;
+                        }
+                        mounting.borrow_mut().remove(&device);
+                        rescan(&list, &places, &home, &scan);
+                        match result {
                             Ok(Ok(path)) => {
                                 go(&v, PathBuf::from(path), Nav::Go);
                                 v.list.grab_focus();
                             }
                             Ok(Err(e)) => v.status.set_text(&e),
-                            Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
-                            Err(TryRecvError::Disconnected) => {
-                                v.status.set_text("Mount worker stopped")
-                            }
+                            Err(_) => v.status.set_text("Mount worker stopped"),
                         }
                         glib::ControlFlow::Break
                     });
@@ -1133,16 +1204,18 @@ fn build(app: &gtk::Application, home: &Path) {
         .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
         .ok();
     if let Some(monitor) = &drive_monitor {
-        let (list, places, home) = (places_list.clone(), places.clone(), home.to_path_buf());
-        monitor.connect_changed(move |_, _, _, _| fill_places(&list, &places, &home));
+        let (list, places, home, scan) =
+            (places_list.clone(), places.clone(), home.to_path_buf(), scan.clone());
+        monitor.connect_changed(move |_, _, _, _| rescan(&list, &places, &home, &scan));
     }
     // Drives plugged in or removed (mounted or not) change /dev/disk/by-uuid.
     let plug_monitor = gio::File::for_path("/dev/disk/by-uuid")
         .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
         .ok();
     if let Some(monitor) = &plug_monitor {
-        let (list, places, home) = (places_list.clone(), places.clone(), home.to_path_buf());
-        monitor.connect_changed(move |_, _, _, _| fill_places(&list, &places, &home));
+        let (list, places, home, scan) =
+            (places_list.clone(), places.clone(), home.to_path_buf(), scan.clone());
+        monitor.connect_changed(move |_, _, _, _| rescan(&list, &places, &home, &scan));
     }
     // Monitors stop when dropped: keep them for the window's lifetime.
     window.connect_close_request(move |_| {

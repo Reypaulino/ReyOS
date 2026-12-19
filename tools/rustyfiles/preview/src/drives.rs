@@ -51,14 +51,19 @@ pub fn parse(text: &str) -> Vec<Drive> {
                 .unwrap_or("")
         };
         let (device, fstype, kind) = (get("PATH"), get("FSTYPE"), get("TYPE"));
-        if !device.starts_with("/dev/")
+        // A record without MOUNTPOINTS is incomplete: never call it unmounted.
+        let complete = fields.iter().any(|(k, _)| k == "MOUNTPOINTS");
+        if !complete
+            || !device.starts_with("/dev/")
+            || device.contains("/..")
             || !BROWSABLE.contains(&fstype)
             || !matches!(kind, "part" | "disk" | "rom")
             || !get("MOUNTPOINTS").is_empty()
         {
             continue;
         }
-        let label = get("LABEL").trim();
+        let label = get("LABEL").replace('\0', "");
+        let label = label.trim();
         let name = if label.is_empty() {
             format!("{} drive", size_text(get("SIZE").parse().unwrap_or(0)))
         } else {
@@ -93,7 +98,12 @@ fn unescape(value: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 3 < bytes.len() && bytes[i + 1] == b'x' {
-            let hex = std::str::from_utf8(&bytes[i + 2..i + 4]).ok();
+            let digits = &bytes[i + 2..i + 4];
+            let hex = digits
+                .iter()
+                .all(u8::is_ascii_hexdigit)
+                .then(|| std::str::from_utf8(digits).ok())
+                .flatten();
             if let Some(b) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(b);
                 i += 4;
@@ -145,13 +155,21 @@ pub fn mount(device: &str) -> Result<String, String> {
     Err(format!("Cannot open the drive: {reason}"))
 }
 
-/// The folder in udisksctl's "Mounted /dev/sda1 at /run/media/u/USB" (older
-/// versions end the line with a period).
+/// The folder in udisksctl's "Mounted /dev/sda1 at /run/media/u/USB". Older
+/// udisks versions end the line with a period: it is dropped only when the
+/// folder without it exists and the folder with it doesn't (a name may end in ".").
 pub fn mounted_at(stdout: &str) -> Option<String> {
     let line = stdout.lines().find(|l| l.starts_with("Mounted "))?;
-    let path = line.split_once(" at ")?.1.trim();
-    let path = path.strip_suffix('.').unwrap_or(path);
-    path.starts_with('/').then(|| path.to_string())
+    let path = line.split_once(" at ")?.1.trim_end_matches(['\r', '\n']);
+    if !path.starts_with('/') {
+        return None;
+    }
+    if let Some(short) = path.strip_suffix('.') {
+        if !std::path::Path::new(path).exists() && std::path::Path::new(short).is_dir() {
+            return Some(short.to_string());
+        }
+    }
+    Some(path.to_string())
 }
 
 #[cfg(test)]
@@ -186,11 +204,24 @@ PATH="/dev/loop0" FSTYPE="squashfs" LABEL="" SIZE="1000" TYPE="loop" MOUNTPOINTS
             mounted_at("Mounted /dev/sda1 at /run/media/u/VENTOY\n").as_deref(),
             Some("/run/media/u/VENTOY")
         );
+        // A trailing period stays unless only the folder without it exists.
         assert_eq!(
-            mounted_at("Mounted /dev/sda1 at /run/media/u/My Disk.\n").as_deref(),
-            Some("/run/media/u/My Disk")
+            mounted_at("Mounted /dev/sda1 at /nonexistent/My Disk.\n").as_deref(),
+            Some("/nonexistent/My Disk.")
         );
+        assert_eq!(mounted_at("Mounted /dev/sda1 at /tmp.\n").as_deref(), Some("/tmp"));
         assert_eq!(mounted_at("Error mounting\n"), None);
+    }
+
+    #[test]
+    fn strict_escapes_and_incomplete_records() {
+        let d = parse(
+            "PATH=\"/dev/sdb1\" FSTYPE=\"vfat\" LABEL=\"a\\x+1\\x22b\\x00\" SIZE=\"1\" TYPE=\"part\" MOUNTPOINTS=\"\" HOTPLUG=\"1\"\n\
+             PATH=\"/dev/sdc1\" FSTYPE=\"vfat\" LABEL=\"\" SIZE=\"1\" TYPE=\"part\" HOTPLUG=\"1\"\n\
+             PATH=\"/dev/../tmp/x\" FSTYPE=\"vfat\" LABEL=\"\" SIZE=\"1\" TYPE=\"part\" MOUNTPOINTS=\"\" HOTPLUG=\"1\"",
+        );
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].name, "a\\x+1\"b");
     }
 
     #[test]
