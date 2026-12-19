@@ -1,15 +1,14 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-control-center
 pkgver=1.0.0
-pkgrel=31
+pkgrel=32
 pkgdesc="ReyOS System Tools — terminal quick-launcher for system care, updates, network, and disk utilities"
 arch=('any')
 license=('MIT')
 # neofetch dropped from official Arch repos (see reyos-terminal's PKGBUILD
 # note) -- swapped to fastfetch here too, and skel.bashrc's hook now calls
 # `fastfetch` instead of `neofetch`.
-depends=('htop' 'flatpak' 'openssh' 'rsync' 'fastfetch' 'libnotify' 'pacman-contrib' 'ufw')
-optdepends=('reyos-system-services: optional native update notification and diagnostics')
+depends=('htop' 'flatpak' 'openssh' 'rsync' 'fastfetch' 'libnotify' 'pacman-contrib' 'ufw' 'reyos-system-services>=0.1.0-1')
 source=()
 sha256sums=()
 
