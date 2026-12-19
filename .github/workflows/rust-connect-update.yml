@@ -37,6 +37,12 @@ jobs:
           if-no-files-found: error
       - name: Format preview source (commit formatting before promotion)
         run: cargo fmt --manifest-path "$ENGINE/Cargo.toml" --all
+      - name: Save rustfmt output for candidate review
+        uses: actions/upload-artifact@v4
+        with:
+          name: connect-formatted-source
+          path: reyos-packages/reyos-connect/engine/src/
+          if-no-files-found: error
       - name: Unit tests and release binary
         run: |
           cargo test --manifest-path "$ENGINE/Cargo.toml" --locked
