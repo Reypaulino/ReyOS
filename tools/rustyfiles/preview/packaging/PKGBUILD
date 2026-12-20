@@ -1,4 +1,4 @@
-# Not in the ISO or the repository yet (owner decides when).
+# In the ReyOS repository since 2026-12-19 (owner approved); installed through reyos-kde-customization.
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
 pkgname=reyos-file-explorer
 pkgver=0.3.0

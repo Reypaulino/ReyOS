@@ -1,11 +1,14 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-kde-customization
 pkgver=1.0.0
-pkgrel=22
+pkgrel=23
 pkgdesc="Optional ReyOS KDE desktop customization"
 arch=('any')
 license=('GPL-3.0-or-later')
-depends=('plasma-workspace' 'reyos-icons' 'reyos-wallpapers')
+# reyos-file-explorer / reyos-term (pkgrel 23): ReyOS File Explorer and ReyOS
+# Terminal reach existing installs through a normal update (no new ISO).
+# Dolphin and Konsole stay installed and stay the defaults.
+depends=('plasma-workspace' 'reyos-icons' 'reyos-wallpapers' 'reyos-file-explorer' 'reyos-term')
 source=()
 sha256sums=()
 
