@@ -1,5 +1,7 @@
 pkg/
 src/
+# Rust source of the Box preview, not makepkg scratch space
+!tools/rustyfiles/preview/src/
 *.pkg.tar.zst
 work/
 out/
