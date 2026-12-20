@@ -1,7 +1,8 @@
 pkg/
 src/
-# Rust source of the Box preview, not makepkg scratch space
+# Rust sources of File Explorer and Terminal, not makepkg scratch space
 !tools/rustyfiles/preview/src/
+!tools/rust-terminal/src/
 *.pkg.tar.zst
 work/
 out/

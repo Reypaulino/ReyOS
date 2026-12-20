@@ -2,14 +2,14 @@
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
 pkgname=reyos-term
 pkgver=0.2.0
-pkgrel=1
+pkgrel=2
 pkgdesc='ReyOS Terminal (GTK4 + VTE)'
 # Was the Terminal test package; upgrading replaces it.
 replaces=('reyos-terminal-rust-preview')
 conflicts=('reyos-terminal-rust-preview')
 provides=('reyos-terminal-rust-preview')
 arch=('x86_64')
-license=('MIT')
+license=('MPL-2.0')
 depends=('gtk4' 'vte4' 'glibc' 'gcc-libs' 'bash')
 makedepends=('cargo' 'pkgconf')
 source=()
@@ -30,4 +30,5 @@ check() {
 package() {
   install -Dm755 "$srcdir/target/release/reyos-term" "$pkgdir/usr/bin/reyos-term"
   install -Dm644 "$startdir/../com.reyos.Terminal.desktop" "$pkgdir/usr/share/applications/com.reyos.Terminal.desktop"
+  install -Dm644 "$startdir/../../../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
