@@ -58,6 +58,26 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(health.compare_memory(previous, previous), [])
         self.assertEqual(health.compare_memory(previous, good_memory(timestamp=9999)), [])
 
+    def test_whole_scan_shares_one_deadline(self):
+        now = [0.0]
+        clock = lambda: now[0]
+        calls = []
+        def slow_run(argv, **kwargs):
+            calls.append((argv[0], kwargs.get("timeout")))
+            now[0] += kwargs["timeout"]  # every command uses all the time it was given
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        with patch.object(health.subprocess, "run", side_effect=slow_run), \
+                patch.object(health.gpu_diagnostics, "NATIVE", SimpleNamespace(is_file=lambda: True)):
+            report = health.collect(clock=clock)
+        self.assertLessEqual(now[0], health.SCAN_BUDGET, calls)
+        self.assertEqual(report["checks"][-1]["state"], "unknown")
+
+    def test_share_text_is_allowlisted(self):
+        mem = dict(good_memory(), futureSecret="x")
+        text = health.share_text({"checks": [], "graphics": [], "memory": mem})
+        self.assertNotIn("futureSecret", text)
+        self.assertNotIn("processes", text)
+
     def test_rss_fallback_and_private_report(self):
         report = health.collect(good_memory(), run=lambda: good_result(good_memory(timestamp=30, rss=350, pss=None)),
                                 gpu_probe=lambda: gpu.classify([]))
@@ -142,6 +162,35 @@ class DriverTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gpu.install_plan(info, lambda _: None)
 
+    def test_install_plan_refuses_unsupported_running_kernel(self):
+        info = gpu.probe(self.fixture([self.INTEL, self.NVIDIA]), native_available=True)
+        def query_for(owner):
+            def query(args):
+                if args[-1] == "--repo-list":
+                    return SimpleNamespace(returncode=0, stdout="core\nmultilib\n")
+                if args[1] == "-Qqo":
+                    return owner
+                return SimpleNamespace(returncode=0, stdout="linux-zen\nlinux-lts\n")
+            return query
+        zen = SimpleNamespace(returncode=0, stdout="linux-zen\n")
+        with self.assertRaises(ValueError):
+            gpu.install_plan(info, query_for(zen), release="7.3.8-zen1-1-zen")
+        unknown = SimpleNamespace(returncode=1, stdout="")
+        with self.assertRaises(ValueError):
+            gpu.install_plan(info, query_for(unknown), release="7.3.8-custom")
+        lts = SimpleNamespace(returncode=0, stdout="linux-lts\n")
+        self.assertIn("linux-lts-headers", gpu.install_plan(info, query_for(lts), release="6.18.67-1-lts"))
+
+    def test_running_kernel_after_update_awaiting_restart(self):
+        gone = lambda args: SimpleNamespace(returncode=1, stdout="")
+        with patch.object(gpu.Path, "exists", return_value=False):
+            self.assertEqual(gpu.running_kernel_package(gone, "7.3.7-arch1-1"), "linux")
+            self.assertEqual(gpu.running_kernel_package(gone, "6.18.66-1-lts"), "linux-lts")
+            self.assertIsNone(gpu.running_kernel_package(gone, "7.3.7-zen1-1-zen"))
+        with patch.object(gpu.Path, "exists", return_value=True):
+            self.assertIsNone(gpu.running_kernel_package(gone, "7.3.7-arch1-1"), "module folder there but no owner: unknown")
+        self.assertIsNone(gpu.running_kernel_package(gone, "../../etc"))
+
     def test_wrong_lib32_family_not_offered(self):
         info = gpu.probe(self.fixture([self.NVIDIA], packages=("lib32-nvidia-utils",)), native_available=True)
         self.assertFalse(info["needsNvidiaDriver"])
@@ -165,6 +214,30 @@ class AdminTests(unittest.TestCase):
                 self.admin.install_apps(list(gpu.LEGACY))
             query.assert_called_once()
             run.assert_not_called()
+            install.assert_not_called()
+
+    def test_steam_lib32_next_to_prebuilt_or_dkms_drivers(self):
+        for installed, request in (("nvidia-open\nnvidia-utils\n", ["lib32-nvidia-utils", "steam"]),
+                                   ("nvidia-open-dkms\nnvidia-utils\n", ["lib32-nvidia-utils", "steam"]),
+                                   ("nvidia\nnvidia-utils\n", ["lib32-nvidia-utils", "steam"]),
+                                   ("nvidia-580xx-dkms\nnvidia-580xx-utils\n", ["lib32-nvidia-580xx-utils", "steam"])):
+            with patch.object(self.admin, "install_with_updates", return_value=0) as install, \
+                    patch.object(self.admin.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=installed)):
+                self.assertEqual(self.admin.install_apps(request), 0, installed)
+                install.assert_called_once_with(request)
+
+    def test_userspace_of_other_family_refused(self):
+        with patch.object(self.admin, "install_with_updates") as install, \
+                patch.object(self.admin.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="nvidia-580xx-utils\n")):
+            with self.assertRaises(self.admin.Refused):
+                self.admin.install_apps(["lib32-nvidia-utils", "steam"])
+            install.assert_not_called()
+
+    def test_kernel_module_family_refused_next_to_prebuilt(self):
+        with patch.object(self.admin, "install_with_updates") as install, \
+                patch.object(self.admin.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="nvidia-open\nnvidia-utils\n")):
+            with self.assertRaises(self.admin.Refused):
+                self.admin.install_apps(list(gpu.OPEN))
             install.assert_not_called()
 
     def test_same_family_one_full_transaction_and_scoped_headers(self):

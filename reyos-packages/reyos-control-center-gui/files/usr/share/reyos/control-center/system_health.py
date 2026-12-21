@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import time
 
 import gpu_diagnostics
 
@@ -16,10 +17,31 @@ def _unavailable(message):
     ]}
 
 
-def _native():
+# The whole scan (native report plus graphics checks) finishes within this,
+# so closing Control Center mid-scan never waits longer.
+SCAN_BUDGET = 24
+NATIVE_SHARE = 18  # the rest is kept for the graphics checks
+
+
+def _native(timeout=NATIVE_SHARE):
     # Native commands also have per-check deadlines. No shell, sudo, or writes.
     return subprocess.run([ENGINE, "health"], capture_output=True, text=True,
-                          errors="replace", timeout=24, env={**os.environ, "LC_ALL": "C"})
+                          errors="replace", timeout=timeout, env={**os.environ, "LC_ALL": "C"})
+
+
+def _deadline_query(deadline, clock=time.monotonic):
+    """gpu_diagnostics' query with the scan's remaining time; once that is
+    used up, every further check reports itself unavailable (None)."""
+    def query(argv):
+        left = deadline - clock()
+        if left < 0.5:
+            return None
+        try:
+            return subprocess.run(argv, check=False, capture_output=True, text=True, errors="replace",
+                                  timeout=min(5, left), env={**os.environ, "LC_ALL": "C"})
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return query
 
 
 def _count(value):
@@ -80,7 +102,12 @@ def compare_memory(previous, current):
     return sorted(changes, key=lambda p: -p["deltaKiB"])
 
 
-def collect(previous=None, run=_native, gpu_probe=gpu_diagnostics.probe):
+def collect(previous=None, run=None, gpu_probe=None, clock=time.monotonic):
+    deadline = clock() + SCAN_BUDGET
+    if run is None:
+        run = lambda: _native(timeout=min(NATIVE_SHARE, max(0.5, deadline - clock())))
+    if gpu_probe is None:
+        gpu_probe = lambda: gpu_diagnostics.probe(query=_deadline_query(deadline, clock))
     try:
         report = validate(run())
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
@@ -103,10 +130,15 @@ def collect(previous=None, run=_native, gpu_probe=gpu_diagnostics.probe):
     return report
 
 
+SHARED_MEMORY_FIELDS = ("schema", "timestamp", "memTotalKiB", "memAvailableKiB", "memUsedKiB", "cachedKiB",
+                        "buffersKiB", "reclaimableKiB", "shmemKiB", "swapTotalKiB", "swapFreeKiB")
+
+
 def share_text(report):
     """Explicit clipboard export: omit process names, PIDs, and per-process data."""
     mem = report.get("memory")
     return json.dumps({"schema": 1, "checks": report.get("checks", []),
                        "graphics": report.get("graphics", []),
-                       "memory": {k: v for k, v in mem.items() if k != "processes"} if mem else None},
+                       # Allowlist: a future field in the native report isn't exported unseen.
+                       "memory": {k: mem[k] for k in SHARED_MEMORY_FIELDS if k in mem} if mem else None},
                       ensure_ascii=True, indent=2)
