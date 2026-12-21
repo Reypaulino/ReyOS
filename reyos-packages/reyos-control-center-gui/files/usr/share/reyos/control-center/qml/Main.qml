@@ -82,6 +82,7 @@ Kirigami.ApplicationWindow {
                 { text: "Mouse", icon: "input-mouse", page: "MousePage.qml" },
                 { text: "Keyboard", icon: "input-keyboard", page: "KeyboardPage.qml" },
                 { text: "Performance", icon: "speedometer", page: "PerformancePage.qml" },
+                { text: "System Health", icon: "utilities-system-monitor", page: "SystemHealthPage.qml", keywords: "diagnostics memory leak package integrity driver health report" },
                 { text: "Drivers", icon: "video-display", page: "DriversPage.qml" },
                 { text: "Firewall", icon: "security-medium", page: "FirewallPage.qml" },
                 { text: "Disk", icon: "drive-harddisk", page: "DiskPage.qml" },

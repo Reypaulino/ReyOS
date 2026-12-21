@@ -1,11 +1,11 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-control-center-gui
 pkgver=1.0.0
-pkgrel=158
+pkgrel=161
 pkgdesc="ReyOS Control Center — Kirigami/QML GUI for updates, performance, network, disk and permissions"
 arch=('any')
 license=('MIT')
-depends=('reyos-base>=1.1.0-11' 'reyos-boot>=1.0.0-4' 'reyos-control-center' 'reyos-looks' 'pyside6' 'kirigami' 'flatpak' 'kdialog' 'polkit' 'pciutils' 'ufw' 'bluez-utils' 'pipewire-pulse'
+depends=('reyos-base>=1.1.0-11' 'reyos-boot>=1.0.0-4' 'reyos-control-center' 'reyos-system-services>=0.1.0-2' 'reyos-looks' 'pyside6' 'kirigami' 'flatpak' 'kdialog' 'polkit' 'util-linux' 'pciutils' 'ufw' 'bluez-utils' 'pipewire-pulse'
          'xorg-xinput' 'xorg-xrdb' 'kde-gtk-config' 'xorg-setxkbmap' 'xbindkeys' 'timeshift' 'wireguard-tools' 'usbguard' 'arch-audit'
          'cups' 'sane' 'sane-airscan' 'xdg-utils' 'python-setproctitle' 'librsvg')
 optdepends=('reyos-package-manager: optional native package inventory and update planner'
@@ -35,6 +35,7 @@ package() {
     chmod 755 "$pkgdir/usr/share/reyos/bin/reyos-nvidia-firstboot"
     chmod 644 "$pkgdir"/usr/lib/systemd/system/reyos-nvidia-firstboot.{service,timer}
     chmod 755 "$pkgdir/usr/share/reyos/bin/reyos-boot-menu-repair"
+    chmod 755 "$pkgdir/usr/share/reyos/bin/reyos-ubuntu-menu"
     chmod 755 "$pkgdir/usr/share/reyos/control-center/reyos-fix-permissions.sh"
     chmod 755 "$pkgdir/usr/share/reyos/control-center/reyos-manage-users.sh"
     chmod 755 "$pkgdir/usr/share/reyos/control-center/reyos-install-emulators.sh"

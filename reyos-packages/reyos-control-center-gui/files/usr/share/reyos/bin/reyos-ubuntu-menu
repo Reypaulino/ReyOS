@@ -1,0 +1,37 @@
+#!/usr/bin/python3 -I
+"""Authenticated Ubuntu EFI menu scan/restore; no user-supplied paths or commands."""
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/share/reyos/control-center")
+import ubuntu_boot
+
+
+def main(args):
+    if os.geteuid() != 0 or not (args == ["scan"] or
+            (len(args) == 2 and args[0] == "restore" and ubuntu_boot.TOKEN.fullmatch(args[1]))):
+        print("Use authenticated Control Center Ubuntu recovery actions.", file=sys.stderr)
+        return 2
+    os.umask(0o077)
+    os.environ.clear()
+    os.environ.update({"PATH": "/usr/bin:/usr/sbin", "LC_ALL": "C"})
+    try:
+        # Every run, unconditionally: a private mount namespace with no
+        # propagation, so the temporary read-only EFI views never reach the
+        # real system. ubuntu_boot checks this again before any mount.
+        os.unshare(os.CLONE_NEWNS)
+        made_private = subprocess.run(["/usr/bin/mount", "--make-rprivate", "/"],
+                                      capture_output=True, timeout=10).returncode == 0
+        if not made_private:
+            raise OSError("could not make the recovery mount namespace private")
+        result = ubuntu_boot.execute(args[0], args[1] if len(args) == 2 else None)
+    except (ubuntu_boot.Refused, OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+        result = {"state": "review", "message": str(exc)[:1000]}
+    print(json.dumps(result, ensure_ascii=True))
+    return 0 if result["state"] in ("ready", "present", "restored") else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

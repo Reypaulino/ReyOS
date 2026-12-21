@@ -1,12 +1,15 @@
 name: Rust system services preview
 on:
   push:
-    branches: [feature/rust-system-services]
+    branches: [feature/rust-system-services, feature/rust-system-health]
     paths:
       - 'reyos-packages/reyos-system-services/**'
       - 'reyos-packages/reyos-base/**'
       - 'reyos-packages/reyos-control-center/**'
       - 'tests/test_rust_system_services.py'
+      - 'tests/test_system_health.py'
+      - 'tests/test_gpu_diagnostics.py'
+      - 'reyos-packages/reyos-control-center-gui/**'
       - '.github/workflows/rust-system-services-preview.yml'
   workflow_dispatch:
 
@@ -35,3 +38,12 @@ jobs:
           done
           python3 -m py_compile reyos-packages/reyos-base/gpu-detect-dispatch
           bash -n reyos-packages/reyos-control-center/files/usr/share/reyos/bin/reyos-update-notify.sh
+      - name: System Health and NVIDIA safety regression checks
+        env:
+          REYOS_TEST_SYSTEM_SERVICES: ${{ github.workspace }}/reyos-packages/reyos-system-services/target/release/reyos-system-services
+        run: |
+          python3 tests/test_system_health.py
+          python3 tests/test_gpu_diagnostics.py
+          python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/{main,system_health,gpu_diagnostics}.py
+          python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/bin/reyos-admin
+          bash -n reyos-packages/reyos-control-center-gui/PKGBUILD

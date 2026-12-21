@@ -1,0 +1,29 @@
+name: Ubuntu menu recovery
+on:
+  push:
+    branches: [feature/ubuntu-boot-recovery]
+    paths:
+      - 'reyos-packages/reyos-control-center-gui/**'
+      - 'reyos-packages/reyos-boot/**'
+      - 'tests/test_ubuntu_boot.py'
+      - 'tests/test_boot_recovery.py'
+      - 'tests/test_internal_recovery.py'
+      - '.github/workflows/ubuntu-menu-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test read-only scan, append, refusal, backup and update compatibility
+        run: |
+          python3 tests/test_ubuntu_boot.py
+          python3 tests/test_boot_recovery.py
+          python3 tests/test_internal_recovery.py
+          python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/{main,boot_recovery,ubuntu_boot}.py
+          python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/bin/reyos-ubuntu-menu
+          python3 -c "import xml.etree.ElementTree as E; E.parse('reyos-packages/reyos-control-center-gui/files/usr/share/polkit-1/actions/org.reyos.controlcenter.policy')"
+          bash -n reyos-packages/reyos-control-center-gui/PKGBUILD

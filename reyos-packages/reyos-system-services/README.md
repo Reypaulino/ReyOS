@@ -95,3 +95,14 @@ if necessary. This does not itself identify or fix a memory leak.
 5. Only merge/publish once the owner approves the real-device tests.
 Package management, cache trimming, root snapshot maintenance, updater
 transactions and system installer internals remain existing code.
+
+## System Health candidate — 2026-12-20
+
+See [Claude handoff](../../docs/HANDOFF-SYSTEM-HEALTH-NVIDIA-2026-12-20.md).
+New on-demand `health` and `gpu-inventory` commands provide read-only root,
+boot, package, memory and driver evidence. Unlike the existing installer policy
+command, strict PCI inventory fails on incomplete detection rather than
+returning an empty GPU list. System Health uses a versioned report, with
+per-check unknown/review states, not a guarantee that a system is healthy.
+No repairs, block-device access, package changes or elevation by the health
+command. Control Center uses an asynchronous worker and manual rescans.
