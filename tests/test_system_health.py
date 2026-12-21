@@ -190,6 +190,8 @@ class DriverTests(unittest.TestCase):
         with patch.object(gpu.Path, "exists", return_value=True):
             self.assertIsNone(gpu.running_kernel_package(gone, "7.3.7-arch1-1"), "module folder there but no owner: unknown")
         self.assertIsNone(gpu.running_kernel_package(gone, "../../etc"))
+        self.assertIsNone(gpu.running_kernel_package(gone, ".."))
+        self.assertIsNone(gpu.running_kernel_package(gone, "."))
 
     def test_wrong_lib32_family_not_offered(self):
         info = gpu.probe(self.fixture([self.NVIDIA], packages=("lib32-nvidia-utils",)), native_available=True)
@@ -232,6 +234,19 @@ class AdminTests(unittest.TestCase):
             with self.assertRaises(self.admin.Refused):
                 self.admin.install_apps(["lib32-nvidia-utils", "steam"])
             install.assert_not_called()
+
+    def test_userspace_next_to_older_or_beta_family_refused(self):
+        for installed in ("nvidia-470xx-dkms\n", "nvidia-390xx-dkms\n", "nvidia-beta-dkms\n", "nvidia-open-beta-dkms\n"):
+            for request in (["lib32-nvidia-utils", "steam"], ["lib32-nvidia-580xx-utils", "steam"]):
+                with patch.object(self.admin, "install_with_updates") as install, \
+                        patch.object(self.admin.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=installed)):
+                    with self.assertRaises(self.admin.Refused, msg=installed + str(request)):
+                        self.admin.install_apps(request)
+                    install.assert_not_called()
+        with patch.object(self.admin, "install_with_updates") as install, \
+                patch.object(self.admin.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="nvidia-open\n")):
+            with self.assertRaises(self.admin.Refused):
+                self.admin.install_apps(["lib32-nvidia-580xx-utils", "steam"])
 
     def test_kernel_module_family_refused_next_to_prebuilt(self):
         with patch.object(self.admin, "install_with_updates") as install, \

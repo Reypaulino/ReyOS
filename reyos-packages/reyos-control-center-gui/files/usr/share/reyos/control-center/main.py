@@ -1256,17 +1256,25 @@ class Backend(QObject):
             # a provider on its own and has pulled in nvidia-utils on non-NVIDIA
             # machines, so install the one matching this GPU too.
             pkgs = ["steam", "gamemode", "lib32-gamemode", "mangohud", "lib32-mangohud"]
-            vk = subprocess.run(["/usr/share/reyos/bin/reyos-gpu-detect", "--lib32-vulkan"],
-                                capture_output=True, text=True).stdout.strip()
-            if vk:
-                pkgs.insert(0, vk)
             # 32-bit games (most Proton ones) need NVIDIA's 32-bit driver to
             # run on the NVIDIA card; it has to match the installed driver.
+            # pacman -Qq: the real package, not one that only provides the name.
+            installed_lib32 = None
             for nv, lib32 in (("nvidia-580xx-utils", "lib32-nvidia-580xx-utils"),
                               ("nvidia-utils", "lib32-nvidia-utils")):
-                if subprocess.run(["pacman", "-Q", nv], capture_output=True).returncode == 0:
-                    pkgs.insert(0, lib32)
+                if subprocess.run(["pacman", "-Qq", "--", nv], capture_output=True,
+                                  text=True).stdout.split() == [nv]:
+                    installed_lib32 = lib32
                     break
+            vk = subprocess.run(["/usr/share/reyos/bin/reyos-gpu-detect", "--lib32-vulkan"],
+                                capture_output=True, text=True).stdout.strip()
+            # The hardware-derived provider is kept for Intel/AMD; an NVIDIA
+            # one gives way to the family that is actually installed, so the
+            # request never mixes 580xx and current NVIDIA libraries.
+            if vk and not (installed_lib32 and vk.startswith("lib32-nvidia")):
+                pkgs.insert(0, vk)
+            if installed_lib32:
+                pkgs.insert(0, installed_lib32)
             # Together with any waiting system updates, in one transaction
             # (a `pacman -Sy` + `pacman -S steam` was a partial upgrade).
             emit("Installing " + ", ".join(pkgs) + " with any waiting system updates...")

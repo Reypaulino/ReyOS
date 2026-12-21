@@ -188,7 +188,7 @@ def running_kernel_package(query=_query, release=None):
     """The package that provides the running kernel: "linux", "linux-lts",
     something else, or None if it can't be told."""
     release = release or os.uname().release
-    if not re.fullmatch(r"[0-9A-Za-z._+-]{1,64}", release):
+    if not re.fullmatch(r"[0-9A-Za-z._+-]{1,64}", release) or release in (".", ".."):
         return None
     owner = query(["/usr/bin/pacman", "-Qqo", "/usr/lib/modules/" + release + "/vmlinuz"])
     if owner is not None and owner.returncode == 0 and owner.stdout.strip():

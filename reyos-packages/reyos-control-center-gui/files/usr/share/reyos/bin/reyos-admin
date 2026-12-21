@@ -204,10 +204,13 @@ def install_apps(args):
             conflicts = existing & (opposite | other)
         else:
             # Userspace libraries only (Steam's 32-bit driver matching what is
-            # installed): fine next to any kernel-module package of the same
-            # userspace family, prebuilt nvidia-open included. Only the other
-            # family's userspace libraries conflict.
-            conflicts = existing & opposite
+            # installed): fine next to a kernel module that uses the same
+            # userspace libraries (prebuilt nvidia/nvidia-open included);
+            # older legacy and beta families never are.
+            same_userspace = ({"nvidia-open-dkms", "nvidia-open", "nvidia-open-lts",
+                               "nvidia", "nvidia-lts", "nvidia-dkms"}
+                              if requested & modern else {"nvidia-580xx-dkms"})
+            conflicts = existing & (opposite | (other - same_userspace))
         need(not conflicts, "different NVIDIA driver packages installed (" + ", ".join(sorted(conflicts))
              + "); review Drivers before a full transaction. No packages removed.")
     # The additional signed standard kernel headers are permitted only with
