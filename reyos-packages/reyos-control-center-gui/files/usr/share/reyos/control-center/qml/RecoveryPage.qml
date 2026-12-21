@@ -9,6 +9,14 @@ Kirigami.ScrollablePage {
 
     property bool loading: true
     property var report: ({})
+    property bool ubuntuBusy: false
+    property var ubuntuReport: ({})
+    function scanUbuntu() {
+        if (ubuntuBusy) return
+        ubuntuBusy = true
+        ubuntuReport = ({})
+        backend.scanUbuntuRecovery()
+    }
     function refresh() {
         loading = true
         backend.refreshRecoveryInfo()
@@ -24,9 +32,31 @@ Kirigami.ScrollablePage {
     Component.onCompleted: refresh()
     Connections {
         target: backend
+        function onUbuntuRecoveryReady(data) {
+            page.ubuntuReport = data
+            page.ubuntuBusy = false
+        }
         function onRecoveryInfoReady(data) {
             page.report = data
             page.loading = false
+        }
+    }
+
+    Controls.Dialog {
+        id: confirmUbuntu
+        title: "Restore Ubuntu boot menu entry?"
+        modal: true
+        anchors.centerIn: Controls.Overlay.overlay
+        width: Math.min(page.width - 32, 540)
+        standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
+        onAccepted: {
+            page.ubuntuBusy = true
+            backend.restoreUbuntuRecovery(page.ubuntuReport.token)
+        }
+        Controls.Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "Adds one entry for the detected Ubuntu EFI loader to the existing ReyOS Limine menu. The existing menu is backed up; ReyOS stays the default if it was before. No GRUB reinstall, firmware changes or partition resizing. Continue only after backing up important files and when no update is running."
         }
     }
 
@@ -81,6 +111,66 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             indeterminate: true
             visible: page.loading
+        }
+        Kirigami.AbstractCard {
+            Layout.fillWidth: true
+            contentItem: ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+                Kirigami.Heading { text: "Ubuntu boot menu recovery"; level: 2 }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "Ubuntu missing from the boot menu? Scan internal EFI partitions for an existing Ubuntu loader. The scan authenticates to read protected boot files and may temporarily mount an unmounted internal EFI partition read-only."
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Controls.Button {
+                        text: page.ubuntuBusy ? "Checking…" : "Scan Ubuntu"
+                        enabled: !page.ubuntuBusy
+                        icon.name: "system-search"
+                        onClicked: page.scanUbuntu()
+                    }
+                    Controls.Button {
+                        text: "Restore Ubuntu entry"
+                        highlighted: true
+                        enabled: !page.ubuntuBusy && page.ubuntuReport.state === "ready"
+                        onClicked: confirmUbuntu.open()
+                    }
+                }
+                ReyOSProgressBar {
+                    Layout.fillWidth: true
+                    indeterminate: true
+                    visible: page.ubuntuBusy
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: !!page.ubuntuReport.message
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: page.ubuntuReport.message || ""
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: !!page.ubuntuReport.device
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: "EFI: " + (page.ubuntuReport.device || "") +
+                          " · Referenced GRUB filesystem: " + (page.ubuntuReport.rootDevice || "")
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: !!page.ubuntuReport.backup
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: "Menu backup: " + (page.ubuntuReport.backup || "")
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: page.ubuntuReport.state === "restored"
+                    wrapMode: Text.WordWrap
+                    text: "Save your work and restart normally. Select Ubuntu (existing EFI loader). If Ubuntu still fails, return to ReyOS and report the exact error."
+                }
+            }
         }
         Kirigami.AbstractCard {
             Layout.fillWidth: true
