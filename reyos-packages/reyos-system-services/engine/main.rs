@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 mod gpu;
+mod health;
 mod memory;
 mod updates;
 
@@ -54,6 +55,8 @@ fn run() -> io::Result<()> {
                 writeln!(out, "{message}")?;
             }
         }
+        ["gpu-inventory"] => writeln!(out, "{}", gpu::inventory(std::path::Path::new("/sys/bus/pci/devices"))?)?,
+        ["health"] => writeln!(out, "{}", health::snapshot())?,
         ["memory"] | ["memory", "--pss"] => {
             writeln!(out, "{}", memory::snapshot(args.len() == 2)?)?;
         }
@@ -72,7 +75,7 @@ fn run() -> io::Result<()> {
             }
         }
         ["--version"] => writeln!(out, "reyos-system-services {}", env!("CARGO_PKG_VERSION"))?,
-        _ => return Err(invalid("usage: reyos-system-services gpu [--json|--packages|--lib32-vulkan] | update-message | memory [--pss] | memory-watch SAMPLES SECONDS [--pss] | --version")),
+        _ => return Err(invalid("usage: reyos-system-services gpu [--json|--packages|--lib32-vulkan] | update-message | gpu-inventory | health | memory [--pss] | memory-watch SAMPLES SECONDS [--pss] | --version")),
     }
     out.flush()
 }
