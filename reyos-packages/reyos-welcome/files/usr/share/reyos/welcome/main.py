@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -123,22 +124,47 @@ def looks_info():
     return looks
 
 
-def _firstboot_driver_pending():
-    """The installer enables reyos-nvidia-firstboot.timer on NVIDIA-only
-    Turing+ machines; it installs the driver on its own a couple of minutes
-    after the first boot. Welcome must not start a second install then."""
+def _firstboot_state():
+    """reyos-nvidia-firstboot (enabled by the installer on NVIDIA-only
+    Turing+ machines) installs the driver on its own a couple of minutes after
+    the first boot. Returns "none", "pending" (timer still due) or "running".
+    Anything that can't be confirmed counts as pending: Welcome must never
+    start a second driver install next to it."""
     if NVIDIA_FIRSTBOOT_DONE.exists():
-        return False
+        return "none"
+    def state(*args):
+        r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip()
     try:
-        r = subprocess.run(["systemctl", "is-enabled", "reyos-nvidia-firstboot.timer"],
-                           capture_output=True, text=True, timeout=5)
-        if r.stdout.strip() == "enabled":
-            return True
-        r = subprocess.run(["systemctl", "is-active", "reyos-nvidia-firstboot.service"],
-                           capture_output=True, text=True, timeout=5)
-        return r.stdout.strip() in ("active", "activating")
+        service = state("is-active", "reyos-nvidia-firstboot.service")
+        if service in ("active", "activating", "deactivating", "reloading", "refreshing"):
+            return "running"
+        enabled = state("is-enabled", "reyos-nvidia-firstboot.timer")
+        timer = state("is-active", "reyos-nvidia-firstboot.timer")
     except (OSError, subprocess.SubprocessError):
-        return False
+        return "pending"
+    if service not in ("inactive", "failed"):
+        return "pending"
+    # A missing unit prints nothing on stdout for is-enabled ("not-found" on
+    # newer systemd) and "inactive" for is-active.
+    if enabled in ("disabled", "masked", "masked-runtime", "not-found", "") and timer in ("inactive", "failed"):
+        return "none"
+    return "pending"
+
+
+def _firstboot_driver_pending():
+    return _firstboot_state() != "none"
+
+
+def _installed_nvidia_lib32():
+    """The 32-bit NVIDIA library matching the installed NVIDIA userspace
+    driver, or None (same rule as Control Center's Steam install)."""
+    for nv, lib32 in (("nvidia-580xx-utils", "lib32-nvidia-580xx-utils"),
+                      ("nvidia-utils", "lib32-nvidia-utils")):
+        r = subprocess.run(["pacman", "-Qq", "--", nv], capture_output=True, text=True)
+        if r.stdout.split() == [nv]:
+            return lib32
+    return None
 
 
 def _gpu_diagnostics():
@@ -272,35 +298,51 @@ class InstallWorker(QThread):
             with LOG_FILE.open("a") as log:
                 log.write(f"\n=== ReyOS Welcome install run ===\n")
 
-            driver_pkgs = []
+            driver_pkgs, driver_note = [], ""
             if self.nvidia:
-                try:
-                    driver_pkgs = nvidia_install_plan()
-                except Exception as exc:
-                    self.progress.emit(f"NVIDIA driver skipped: {exc}")
-                    driver_pkgs = []
+                driver_pkgs, driver_note = self._driver_plan()
 
             if self.pacman_groups or driver_pkgs:
                 joined = " ".join(self.pacman_groups + driver_pkgs)
                 if "wine" in joined or "steam" in joined or "lib32-" in joined:
                     self._ensure_multilib()
                 pkgs = joined.split()
+                # Final driver check, after multilib is settled (the plan's
+                # 32-bit part depends on it) and right before the privileged
+                # transaction: the first-boot install may have started.
+                waited = self._wait_for_firstboot()
+                if driver_pkgs:
+                    pkgs = [p for p in pkgs if p not in driver_pkgs]
+                    driver_pkgs, driver_note = self._driver_plan()
+                    if waited and not driver_pkgs:
+                        driver_note = "background"  # it just installed the driver itself
+                    pkgs += driver_pkgs
                 if "steam" in pkgs:
                     # Steam needs a 32-bit Vulkan driver. Without one pacman
                     # picks a provider itself and has pulled in nvidia-utils
                     # on non-NVIDIA machines, so ask for the matching one.
                     vk = subprocess.run(["/usr/share/reyos/bin/reyos-gpu-detect", "--lib32-vulkan"],
                                         capture_output=True, text=True).stdout.strip()
-                    # The driver plan already holds the matching 32-bit
-                    # driver; a second, different one would conflict.
-                    if vk and not (driver_pkgs and vk.startswith("lib32-nvidia")):
+                    if vk.startswith("lib32-nvidia"):
+                        # NVIDIA's 32-bit library pulls in NVIDIA's userspace
+                        # driver, which switches nouveau off: only take it
+                        # with a driver that's installed or in this request,
+                        # and always from that driver's own family.
+                        installed = _installed_nvidia_lib32()
+                        if driver_pkgs:
+                            vk = ""  # the driver plan holds the matching one
+                        elif installed:
+                            vk = installed
+                        else:
+                            vk = "lib32-vulkan-nouveau"
+                    if vk:
                         pkgs.insert(0, vk)
                 # reyos-admin installs them together with the system's
                 # pending updates in one transaction. The old `pacman -Sy`
                 # followed by `pacman -S <app>` was a partial upgrade, which
                 # Arch doesn't support (the app could need newer libraries
                 # than the installed system had).
-                pkgs = list(dict.fromkeys(pkgs))  # driver plan and Steam may both add lib32-nvidia-utils
+                pkgs = list(dict.fromkeys(pkgs))
                 reyos_pkgs = [p for p in pkgs if p.startswith("reyos-")]
                 app_pkgs = [p for p in pkgs if not p.startswith("reyos-")]
                 self.progress.emit("Installing " + ", ".join(pkgs) + " with any waiting system updates...")
@@ -330,10 +372,34 @@ class InstallWorker(QThread):
 
             if driver_pkgs:
                 self.finished_ok.emit(True, "All done! Restart once so the NVIDIA driver takes over.")
-                return
-            self.finished_ok.emit(True, "All done!")
+            elif driver_note == "background":
+                self.finished_ok.emit(True, "All done! ReyOS is installing the NVIDIA driver in the background; restart when it's finished.")
+            elif driver_note:
+                done = "Your apps were installed, but the" if (self.pacman_groups or self.flatpak_ids) else "The"
+                self.finished_ok.emit(False, f"{done} NVIDIA driver was not installed: {driver_note}. You can install it from Control Center > Drivers.")
+            else:
+                self.finished_ok.emit(True, "All done!")
         except Exception as e:
             self.finished_ok.emit(False, str(e))
+
+    def _driver_plan(self):
+        if _firstboot_driver_pending():
+            return [], "background"
+        try:
+            return nvidia_install_plan(), ""
+        except Exception as exc:
+            return [], str(exc).rstrip(".")
+
+    def _wait_for_firstboot(self, timeout=1800):
+        """Both installs take pacman's lock; if the first-boot driver
+        install is running, let it finish instead of failing on the lock."""
+        waited = 0
+        while _firstboot_state() == "running" and waited < timeout:
+            if waited == 0:
+                self.progress.emit("Waiting for ReyOS to finish installing the NVIDIA driver...")
+            time.sleep(5)
+            waited += 5
+        return waited > 0
 
     def _ensure_multilib(self):
         conf = Path("/etc/pacman.conf").read_text()
@@ -368,6 +434,13 @@ class Backend(QObject):
         self._backup_worker = None
         self.branding_started = False
         self.chosen_look = ""
+
+    def shutdown(self):
+        # A QThread destroyed while running aborts the process (window closed
+        # or Skip finished while a probe was still going).
+        for worker in (self._driver_worker, self._backup_worker):
+            if worker is not None and worker.isRunning():
+                worker.wait(15000)
 
     @Slot(result="QVariantList")
     def looks(self):
@@ -563,6 +636,7 @@ def main():
     # Check-for-Updates path already starts branding itself (with progress
     # UI) before quitting; this is just the fallback for an abrupt close.
     app.aboutToQuit.connect(lambda: apply_branding_on_exit(backend))
+    app.aboutToQuit.connect(backend.shutdown)
 
     qml_file = APP_DIR / "qml" / "Main.qml"
     engine.load(QUrl.fromLocalFile(str(qml_file)))

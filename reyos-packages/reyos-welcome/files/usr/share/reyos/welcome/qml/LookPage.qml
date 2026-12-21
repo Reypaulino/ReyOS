@@ -17,14 +17,20 @@ WizardPage {
         }
     }
 
-    onNextClicked: {
-        backend.chooseLook(applicationWindow().chosenLook)
-        backend.setPanelEditing(applicationWindow().allowPanelEditing)
-        applicationWindow().pageStack.push(Qt.resolvedUrl("SoftwarePage.qml"))
-    }
+    // Look and panel choices are only committed on the last step (Install/
+    // Finish), so going Back and choosing Skip doesn't apply them.
+    onNextClicked: applicationWindow().pageStack.push(Qt.resolvedUrl("SoftwarePage.qml"))
 
-    GridLayout {
+    // Scrolls when the window is small or fonts are large; the panel
+    // setting and the Back/Next row stay in view.
+    Controls.ScrollView {
+        id: lookScroller
         Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        contentWidth: availableWidth
+    GridLayout {
+        width: lookScroller.availableWidth - Kirigami.Units.largeSpacing
         columns: page.width > 820 ? 3 : 2
         columnSpacing: Kirigami.Units.largeSpacing
         rowSpacing: Kirigami.Units.largeSpacing
@@ -89,13 +95,13 @@ WizardPage {
         }
     }
 
+    }
+
     Controls.Label {
         visible: page.looks.length === 0
         text: "No Looks are installed. ReyOS will use its Copper default."
         color: ReyOSStyle.muted
     }
-
-    Item { Layout.fillHeight: true }
 
     // Was a bare checkbox on the app list; it's about the desktop, so it lives here.
     Rectangle {

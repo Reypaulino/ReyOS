@@ -158,29 +158,40 @@ class DriverStatusTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Already installed"):
                 W.nvidia_install_plan()
 
-    def test_firstboot_pending_detection(self):
-        def runner(states):
-            def run(argv, **kw):
-                return types.SimpleNamespace(stdout=states[argv[1]] + "\n")
-            return run
+    def firstboot(self, states, done=False, error=None):
+        def run(argv, **kw):
+            if error:
+                raise error
+            return types.SimpleNamespace(stdout=states.get((argv[1], argv[2].rsplit(".", 1)[1]), "") + "\n")
         with tempfile.TemporaryDirectory() as d:
-            done = Path(d) / "done"
-            with mock.patch.object(W, "NVIDIA_FIRSTBOOT_DONE", done):
-                with mock.patch.object(W.subprocess, "run", runner({"is-enabled": "enabled", "is-active": "inactive"})):
-                    self.assertTrue(W._firstboot_driver_pending())
-                with mock.patch.object(W.subprocess, "run", runner({"is-enabled": "disabled", "is-active": "activating"})):
-                    self.assertTrue(W._firstboot_driver_pending())
-                with mock.patch.object(W.subprocess, "run", runner({"is-enabled": "disabled", "is-active": "inactive"})):
-                    self.assertFalse(W._firstboot_driver_pending())
-                done.touch()
-                with mock.patch.object(W.subprocess, "run", runner({"is-enabled": "enabled", "is-active": "active"})):
-                    self.assertFalse(W._firstboot_driver_pending())
+            marker = Path(d) / "done"
+            if done:
+                marker.touch()
+            with mock.patch.object(W, "NVIDIA_FIRSTBOOT_DONE", marker), \
+                 mock.patch.object(W.subprocess, "run", side_effect=run):
+                return W._firstboot_state()
+
+    def test_firstboot_states(self):
+        idle = {("is-active", "service"): "inactive", ("is-enabled", "timer"): "disabled", ("is-active", "timer"): "inactive"}
+        self.assertEqual(self.firstboot(idle), "none")
+        self.assertEqual(self.firstboot({**idle, ("is-enabled", "timer"): ""}), "none")        # unit not installed
+        self.assertEqual(self.firstboot({**idle, ("is-enabled", "timer"): "enabled"}), "pending")
+        self.assertEqual(self.firstboot({**idle, ("is-enabled", "timer"): "enabled-runtime"}), "pending")
+        self.assertEqual(self.firstboot({**idle, ("is-active", "timer"): "active"}), "pending")  # disabled but armed
+        self.assertEqual(self.firstboot({**idle, ("is-active", "service"): "activating"}), "running")
+        self.assertEqual(self.firstboot({**idle, ("is-active", "service"): "weird"}), "pending")
+        self.assertEqual(self.firstboot({**idle, ("is-enabled", "timer"): "enabled"}, done=True), "none")
+
+    def test_firstboot_fails_closed(self):
+        self.assertEqual(self.firstboot({}, error=subprocess.TimeoutExpired("systemctl", 5)), "pending")
+        self.assertEqual(self.firstboot({}, error=OSError("no systemctl")), "pending")
 
 
 class InstallPlanTest(unittest.TestCase):
     """Driver packages join the app transaction; no duplicate or second 32-bit driver."""
 
-    def run_worker(self, groups, nvidia, plan=None, vk="lib32-vulkan-radeon", plan_error=None):
+    def run_worker(self, groups, nvidia, plan=None, vk="lib32-vulkan-radeon", plan_error=None,
+                   pending=False, installed_lib32=None):
         worker = W.InstallWorker(groups, "", nvidia)
         calls, messages = [], []
         worker._run = lambda cmd: calls.append(cmd) or 0
@@ -191,7 +202,11 @@ class InstallPlanTest(unittest.TestCase):
                                     side_effect=plan_error) if plan_error else \
             mock.patch.object(W, "nvidia_install_plan", return_value=list(plan or []))
         gpu = types.SimpleNamespace(stdout=vk + "\n")
-        with planner, mock.patch.object(W.InstallWorker, "_ensure_multilib"), \
+        pending_mock = mock.patch.object(W, "_firstboot_driver_pending",
+                                         side_effect=pending if callable(pending) else (lambda: pending))
+        with planner, pending_mock, mock.patch.object(W.InstallWorker, "_ensure_multilib"), \
+             mock.patch.object(W.InstallWorker, "_wait_for_firstboot", return_value=False), \
+             mock.patch.object(W, "_installed_nvidia_lib32", return_value=installed_lib32), \
              mock.patch.object(W.subprocess, "run", return_value=gpu):
             worker.run()
         return calls, results, messages
@@ -222,11 +237,38 @@ class InstallPlanTest(unittest.TestCase):
         calls, _, _ = self.run_worker(["steam"], False)
         self.assertEqual(calls[0][4:], ["lib32-vulkan-radeon", "steam"])
 
-    def test_plan_error_skips_driver_but_installs_apps(self):
-        calls, results, messages = self.run_worker(["btop"], True, plan_error=ValueError("installing in background"))
+    def test_plan_error_installs_apps_and_reports_driver_failure(self):
+        calls, results, _ = self.run_worker(["btop"], True, plan_error=ValueError("Different NVIDIA packages"))
         self.assertEqual(calls[0][4:], ["btop"])
-        self.assertTrue(any("NVIDIA driver skipped" in m for m in messages))
-        self.assertEqual(results, [(True, "All done!")])
+        ok, msg = results[0]
+        self.assertFalse(ok)
+        self.assertIn("apps were installed", msg)
+        self.assertIn("Different NVIDIA packages", msg)
+
+    def test_driver_only_rejected_is_not_success(self):
+        calls, results, _ = self.run_worker([], True, plan_error=ValueError("No supported missing NVIDIA driver"))
+        self.assertEqual(calls, [])
+        self.assertFalse(results[0][0])
+
+    def test_firstboot_starting_late_drops_driver(self):
+        # Not pending at the first check, pending at the final one.
+        answers = iter([False, True, True])
+        calls, results, _ = self.run_worker(["steam"], True, ["nvidia-open-dkms", "nvidia-utils", "lib32-nvidia-utils"],
+                                            vk="lib32-nvidia-utils", pending=lambda: next(answers))
+        pkgs = calls[0][4:]
+        self.assertFalse(any(p.startswith(("nvidia", "lib32-nvidia")) for p in pkgs), pkgs)
+        self.assertIn("lib32-vulkan-nouveau", pkgs)
+        self.assertTrue(results[0][0])
+        self.assertIn("background", results[0][1])
+
+    def test_steam_on_nvidia_without_driver_uses_nouveau(self):
+        calls, _, _ = self.run_worker(["steam"], False, vk="lib32-nvidia-utils")
+        self.assertEqual(calls[0][4:], ["lib32-vulkan-nouveau", "steam"])
+
+    def test_steam_matches_installed_legacy_family(self):
+        calls, _, _ = self.run_worker(["steam"], False, vk="lib32-nvidia-utils",
+                                      installed_lib32="lib32-nvidia-580xx-utils")
+        self.assertEqual(calls[0][4:], ["lib32-nvidia-580xx-utils", "steam"])
 
     def test_start_install_with_only_driver_starts_worker(self):
         backend = W.Backend()

@@ -20,7 +20,11 @@ WizardPage {
     }
 
     nextText: hasWork ? "Install" : "Finish"
-    onNextClicked: applicationWindow().pageStack.push(Qt.resolvedUrl("InstallPage.qml"), { selectedApps: selectedApps, installNvidia: nvidia })
+    onNextClicked: {
+        backend.chooseLook(applicationWindow().chosenLook)
+        backend.setPanelEditing(applicationWindow().allowPanelEditing)
+        applicationWindow().pageStack.push(Qt.resolvedUrl("InstallPage.qml"), { selectedApps: selectedApps, installNvidia: nvidia })
+    }
 
     component SummaryRow: RowLayout {
         property string iconName: ""

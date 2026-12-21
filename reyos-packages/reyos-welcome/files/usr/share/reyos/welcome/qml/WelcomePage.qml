@@ -64,7 +64,10 @@ Kirigami.Page {
             kind: "link"
             text: "Skip setup for now"
             Layout.alignment: Qt.AlignHCenter
-            onClicked: applicationWindow().pageStack.push(Qt.resolvedUrl("ApplyingPage.qml"), { openUpdatesAfter: false })
+            onClicked: {
+                backend.chooseLook("")   // nothing picked: keep the current Look
+                applicationWindow().pageStack.push(Qt.resolvedUrl("ApplyingPage.qml"), { openUpdatesAfter: false })
+            }
         }
     }
 
