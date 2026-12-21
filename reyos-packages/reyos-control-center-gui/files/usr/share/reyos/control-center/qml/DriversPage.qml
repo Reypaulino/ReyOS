@@ -110,7 +110,7 @@ Kirigami.ScrollablePage {
                 RowLayout {
                     Layout.fillWidth: true
                     Kirigami.Icon { source: "dialog-warning"; Layout.preferredWidth: Kirigami.Units.iconSizes.medium; Layout.preferredHeight: Kirigami.Units.iconSizes.medium }
-                    Kirigami.Heading { text: "NVIDIA driver not installed"; level: 3 }
+                    Kirigami.Heading { text: driverState === "partial" ? "NVIDIA driver installation incomplete" : "NVIDIA driver not installed"; level: 3 }
                 }
                 Controls.Label {
                     Layout.fillWidth: true
@@ -156,7 +156,7 @@ Kirigami.ScrollablePage {
                 }
                 Controls.Label {
                     visible: gpuModel.length === 0 && !busy
-                    text: "No graphics hardware detected."
+                    text: driverState === "unknown" ? "Graphics detection unavailable. Refresh to try again." : "No PCI graphics hardware detected."
                     opacity: 0.7
                 }
             }
