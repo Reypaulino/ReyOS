@@ -189,3 +189,53 @@ def apply(wanted):
     if changed == 0:
         return True, f"All {total} Steam game(s) already use {what}."
     return True, f"Steam games now start with {what} ({changed} of {total} updated). Start Steam again."
+
+
+GPU_DETECT = "/usr/share/reyos/bin/reyos-gpu-detect"
+
+
+def installed_nvidia_lib32(run=subprocess.run):
+    """The 32-bit NVIDIA library matching the installed NVIDIA userspace
+    driver ("lib32-nvidia-utils" / "lib32-nvidia-580xx-utils"), or None.
+    pacman -Qq: the real package, not one that only provides the name."""
+    for nv, lib32 in (("nvidia-580xx-utils", "lib32-nvidia-580xx-utils"),
+                      ("nvidia-utils", "lib32-nvidia-utils")):
+        try:
+            out = run(["pacman", "-Qq", "--", nv], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if out.split() == [nv]:
+            return lib32
+    return None
+
+
+def detected_lib32_vulkan(run=subprocess.run):
+    """reyos-gpu-detect's 32-bit Vulkan driver for this hardware, or "" when
+    it can't tell (unknown GPU, or the detector failed)."""
+    try:
+        r = run([GPU_DETECT, "--lib32-vulkan"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def vulkan_packages(detected, installed_lib32):
+    """The 32-bit Vulkan packages to install with Steam (it needs one, and
+    with none named pacman picks a provider itself -- that has pulled in
+    nvidia-utils on non-NVIDIA machines).
+
+    - NVIDIA's 32-bit library only next to an installed NVIDIA driver, and
+      from that driver's family: on its own it pulls in nvidia-utils, which
+      switches nouveau off with no NVIDIA kernel module to take over.
+    - An NVIDIA card without the driver gets nouveau's Vulkan driver; the
+      Drivers page installs the NVIDIA one (with its 32-bit library).
+    - Unknown hardware gets software Vulkan, so a provider is always named.
+    """
+    if installed_lib32:
+        keep = [detected] if detected and not detected.startswith("lib32-nvidia") else []
+        return [installed_lib32] + keep
+    if not detected:
+        return ["lib32-vulkan-swrast"]
+    if detected.startswith("lib32-nvidia"):
+        return ["lib32-vulkan-nouveau"]
+    return [detected]
