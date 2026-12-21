@@ -192,8 +192,14 @@
             }
             // The page's handlers may also have changed the user name: the
             // password must still belong to the account now in the form.
-            if (credentialForForm(credentials, findUsernameInput(form, passwordInput)) !== credential) {
-                return;
+            var currentUser = findUsernameInput(form, passwordInput);
+            if (usernameInput) {
+                // A user-name field was there: it must still hold this account.
+                if (currentUser !== usernameInput || usernameInput.value.trim() !== credential.username) {
+                    return;
+                }
+            } else if (currentUser) {
+                return;  // a user-name field appeared meanwhile: don't guess the account
             }
             passwordInput.value = credential.password;
             dispatchFilledEvents(passwordInput);

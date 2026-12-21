@@ -201,4 +201,16 @@ const credentials = [{username: "alice", password: "test-password"}];
     d.respond(credentials);
     assert.equal(f.password.value, "", "user name changed by a focus handler: alice's password withheld");
 }
-console.log("Autofill: 20 fixture scenarios passed");
+{
+    const f = form(), d = load([f]);
+    f.password.focus = () => { f.user.value = ""; };
+    d.respond([{username: "bob", password: "bob-pw"}, ...credentials]);
+    assert.equal(f.password.value, "", "user name cleared by a focus handler: no fallback to another account");
+}
+{
+    // Password-only form (no user-name field) keeps working.
+    const f = form(); f.elements = [f.password, f.button];
+    const d = load([f], credentials);
+    assert.equal(f.password.value, "test-password");
+}
+console.log("Autofill: 22 fixture scenarios passed");
