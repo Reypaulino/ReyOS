@@ -90,15 +90,25 @@ pub fn inventory(root: &Path) -> io::Result<String> {
         let device = hexadecimal(&path.join("device"))
             .filter(|v| *v <= 0xffff)
             .ok_or_else(|| crate::invalid("PCI device unavailable"))?;
-        let slot = path.file_name().and_then(|s| s.to_str())
-            .ok_or_else(|| crate::invalid("invalid PCI slot"))?.to_owned();
+        let slot = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| crate::invalid("invalid PCI slot"))?
+            .to_owned();
         let driver = match fs::read_link(path.join("driver")) {
-            Ok(link) => link.file_name().and_then(|s| s.to_str())
-                .ok_or_else(|| crate::invalid("invalid driver name"))?.to_owned(),
+            Ok(link) => link
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| crate::invalid("invalid driver name"))?
+                .to_owned(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e),
         };
-        let g = Gpu { vendor, device, slot };
+        let g = Gpu {
+            vendor,
+            device,
+            slot,
+        };
         rows.push(format!(
             "{{\"slot\":{},\"vendor\":{},\"vendorId\":\"{:04x}\",\"deviceId\":\"{:04x}\",\"driver\":{},\"nvidiaOpenSupported\":{},\"nvidiaLegacySupported\":{}}}",
             quoted(&g.slot), quoted(g.vendor_name()), g.vendor, g.device, quoted(&driver),
@@ -176,7 +186,10 @@ mod tests {
     #[test]
     fn strict_inventory_reports_bound_and_unbound_and_fails_on_partial_data() {
         use std::os::unix::fs::{symlink, DirBuilderExt};
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("reyos-gpu-{}-{nanos}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         let card = root.join("0000:01:00.0");

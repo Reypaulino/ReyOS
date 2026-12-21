@@ -33,7 +33,11 @@ fn mounts(text: &str) -> Vec<Mount<'_>> {
             }
             let kind = right.split_whitespace().next()?;
             let readonly = fields.get(5)?.split(',').any(|x| x == "ro")
-                || right.split_whitespace().nth(2)?.split(',').any(|x| x == "ro");
+                || right
+                    .split_whitespace()
+                    .nth(2)?
+                    .split(',')
+                    .any(|x| x == "ro");
             Some(Mount {
                 point,
                 kind,
@@ -55,7 +59,15 @@ fn parse_df(output: &str) -> Option<(u64, u64)> {
 
 fn root_space() -> Option<(u64, u64)> {
     let result = Command::new("/usr/bin/timeout")
-        .args(["--kill-after=1s", "3s", "/usr/bin/df", "-k", "--output=size,avail", "--", "/"])
+        .args([
+            "--kill-after=1s",
+            "3s",
+            "/usr/bin/df",
+            "-k",
+            "--output=size,avail",
+            "--",
+            "/",
+        ])
         .env("LC_ALL", "C")
         .output()
         .ok()?;
@@ -88,7 +100,11 @@ fn package_check() -> String {
         return check("packages", "unknown", "Package database path unavailable.");
     };
     if present(&lock) != Some(false) {
-        return check("packages", "review", "Package database may be busy. Wait for any update; no lock was removed.");
+        return check(
+            "packages",
+            "review",
+            "Package database may be busy. Wait for any update; no lock was removed.",
+        );
     }
     // -Dk checks local database consistency/dependencies; no sync or installs.
     // Discard raw output so paths and arbitrary package metadata never enter the report.
@@ -99,7 +115,11 @@ fn package_check() -> String {
         .stderr(Stdio::null())
         .status();
     if present(&lock) != Some(false) {
-        return check("packages", "unknown", "Package database changed or became busy during the scan; retry later.");
+        return check(
+            "packages",
+            "unknown",
+            "Package database changed or became busy during the scan; retry later.",
+        );
     }
     match result.ok().and_then(|status| status.code()) {
         Some(0) => check("packages", "ok", "Local package database consistency check passed (not a file hash audit)."),
@@ -118,8 +138,19 @@ fn mount_checks(info: Option<&str>, uefi: Option<bool>) -> Vec<String> {
     let entries = mounts(info);
     let roots: Vec<_> = entries.iter().filter(|m| m.point == "/").collect();
     let root = match roots.as_slice() {
-        [m] if m.readonly => check("root", "review", "Root filesystem is mounted read-only. Review Boot & Recovery; no repair attempted."),
-        [m] => check("root", "ok", &format!("Root filesystem: {} (read-write). This is not a filesystem integrity check.", m.kind)),
+        [m] if m.readonly => check(
+            "root",
+            "review",
+            "Root filesystem is mounted read-only. Review Boot & Recovery; no repair attempted.",
+        ),
+        [m] => check(
+            "root",
+            "ok",
+            &format!(
+                "Root filesystem: {} (read-write). This is not a filesystem integrity check.",
+                m.kind
+            ),
+        ),
         _ => check("root", "unknown", "Could not identify a single root mount."),
     };
     let boot = match uefi {
@@ -134,14 +165,20 @@ fn mount_checks(info: Option<&str>, uefi: Option<bool>) -> Vec<String> {
 
 fn kernel_check() -> String {
     let release = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
-    let Some(release) = release.as_deref().map(str::trim).filter(|s| {
-        !s.is_empty() && *s != "." && *s != ".." && !s.contains('/')
-    }) else {
+    let Some(release) = release
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "." && *s != ".." && !s.contains('/'))
+    else {
         return check("kernel", "unknown", "Running kernel version unavailable.");
     };
     let modules = Path::new("/usr/lib/modules");
     if !modules.is_dir() {
-        return check("kernel", "unknown", "Installed kernel module directory unavailable.");
+        return check(
+            "kernel",
+            "unknown",
+            "Installed kernel module directory unavailable.",
+        );
     }
     match present(&modules.join(release).join("modules.dep")) {
         Some(true) => check("kernel", "ok", &format!("Running kernel {release}: module dependency index present.")),
@@ -153,15 +190,36 @@ fn kernel_check() -> String {
 pub fn snapshot() -> String {
     let memory = crate::memory::snapshot(true).unwrap_or_else(|_| "null".to_owned());
     let mountinfo = fs::read_to_string("/proc/self/mountinfo").ok();
-    let mut checks = mount_checks(mountinfo.as_deref(), present(Path::new("/sys/firmware/efi")));
+    let mut checks = mount_checks(
+        mountinfo.as_deref(),
+        present(Path::new("/sys/firmware/efi")),
+    );
     checks.push(match root_space() {
-        Some((total, available)) => check("space", if available < 5 * 1024 * 1024 { "review" } else { "ok" },
-            &format!("{:.1} GiB available of {:.1} GiB on /. Updates may need additional space.", available as f64 / 1048576.0, total as f64 / 1048576.0)),
-        None => check("space", "unknown", "Root filesystem free space unavailable."),
+        Some((total, available)) => check(
+            "space",
+            if available < 5 * 1024 * 1024 {
+                "review"
+            } else {
+                "ok"
+            },
+            &format!(
+                "{:.1} GiB available of {:.1} GiB on /. Updates may need additional space.",
+                available as f64 / 1048576.0,
+                total as f64 / 1048576.0
+            ),
+        ),
+        None => check(
+            "space",
+            "unknown",
+            "Root filesystem free space unavailable.",
+        ),
     });
     checks.push(kernel_check());
     checks.push(package_check());
-    format!("{{\"schema\":1,\"memory\":{memory},\"checks\":[{}]}}", checks.join(","))
+    format!(
+        "{{\"schema\":1,\"memory\":{memory},\"checks\":[{}]}}",
+        checks.join(",")
+    )
 }
 
 #[cfg(test)]
@@ -179,12 +237,18 @@ mod tests {
         assert!(checks[1].contains("\"ok\""));
         assert!(mount_checks(Some(""), Some(true))[1].contains("\"review\""));
         assert!(mount_checks(None, None)[0].contains("\"unknown\""));
-        assert!(mount_checks(Some("35 1 8:2 / / rw - ext4 /dev/sda2 ro"), Some(false))[0].contains("\"review\""));
+        assert!(
+            mount_checks(Some("35 1 8:2 / / rw - ext4 /dev/sda2 ro"), Some(false))[0]
+                .contains("\"review\"")
+        );
     }
 
     #[test]
     fn df_output_is_validated() {
-        assert_eq!(parse_df("1K-blocks Avail\n 2000 1000\n"), Some((2000, 1000)));
+        assert_eq!(
+            parse_df("1K-blocks Avail\n 2000 1000\n"),
+            Some((2000, 1000))
+        );
         assert_eq!(parse_df("1K-blocks Avail\n 100 -5\n"), None);
         assert_eq!(parse_df("1K-blocks Avail\n 100 101\n"), None);
         assert_eq!(parse_df("1K-blocks Avail\n 0 0\n"), None);
