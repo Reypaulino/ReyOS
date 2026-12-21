@@ -40,6 +40,7 @@ import security_scan  # Qt-free: ReyOS Scan (ClamAV), reports and quarantine
 import flatpak_updates  # Qt-free: pending Flatpak updates, readable update errors
 import package_engine  # Optional Rust read-only package backend
 import rust_engine  # Optional read-only Rust monitoring backend
+import ubuntu_boot  # Authenticated Ubuntu menu recovery protocol
 import boot_recovery  # Read-only boot/partition diagnostics and guarded menu refresh
 import system_health  # Read-only native diagnostics
 import gpu_diagnostics  # Distinguish missing, unloaded and mismatched NVIDIA packages
@@ -940,6 +941,7 @@ class Backend(QObject):
     networkInfoReady = Signal("QVariantMap")
     diskInfoReady = Signal("QVariantMap")
     recoveryInfoReady = Signal("QVariantMap")
+    ubuntuRecoveryReady = Signal("QVariantMap")
     aboutInfoReady = Signal("QVariantMap")
     driverStatusReady = Signal("QVariantMap")
     systemHealthReady = Signal("QVariantMap")
@@ -2394,6 +2396,52 @@ class Backend(QObject):
         self._recovery_worker = InfoWorker(boot_recovery.diagnostics)
         self._recovery_worker.ready.connect(self.recoveryInfoReady.emit)
         self._recovery_worker.start()
+
+    @staticmethod
+    def _ubuntu_recovery(action, token=""):
+        try:
+            args = ["/usr/bin/pkexec", ubuntu_boot.TOOL, action]
+            if action == "restore":
+                args.append(token)
+            result = subprocess.run(args, capture_output=True, text=True, errors="replace")
+            if result.returncode in PKEXEC_DISMISSED:
+                return {"state": "review", "message": "Authentication cancelled or not authorized."}
+            if not result.stdout.strip():
+                return {"state": "review", "message": (result.stderr.strip() or "Ubuntu recovery helper produced no result.")[:500]}
+            data = json.loads(result.stdout)
+            if (not isinstance(data, dict) or data.get("state") not in ("ready", "present", "restored", "review")
+                    or not isinstance(data.get("message"), str)):
+                raise ValueError("Unexpected recovery response.")
+            if data["state"] == "ready" and not ubuntu_boot.TOKEN.fullmatch(str(data.get("token", ""))):
+                raise ValueError("Invalid recovery response token.")
+            if (result.returncode != 0) != (data["state"] == "review"):
+                raise ValueError("Recovery response status mismatch.")
+            return data
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {"state": "review", "message": "Ubuntu recovery unavailable: " + str(exc)[:300]}
+
+    def _start_ubuntu_recovery(self, action, token=""):
+        worker = getattr(self, "_ubuntu_recovery_worker", None)
+        if worker is not None and worker.isRunning():
+            return
+        other = getattr(self, "_action_worker", None)
+        if self.pkgActionRunning() or (other is not None and other.isRunning()):
+            self.ubuntuRecoveryReady.emit({"state": "review", "message": "Wait for the current system operation to finish."})
+            return
+        self._ubuntu_recovery_worker = InfoWorker(lambda: self._ubuntu_recovery(action, token))
+        self._ubuntu_recovery_worker.ready.connect(self.ubuntuRecoveryReady.emit)
+        self._ubuntu_recovery_worker.start()
+
+    @Slot()
+    def scanUbuntuRecovery(self):
+        self._start_ubuntu_recovery("scan")
+
+    @Slot(str)
+    def restoreUbuntuRecovery(self, token):
+        if not ubuntu_boot.TOKEN.fullmatch(token):
+            self.ubuntuRecoveryReady.emit({"state": "review", "message": "Scan Ubuntu first."})
+            return
+        self._start_ubuntu_recovery("restore", token)
 
     @Slot()
     def openRecoveryPartitionManager(self):
