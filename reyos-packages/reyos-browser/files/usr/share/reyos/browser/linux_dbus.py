@@ -182,8 +182,14 @@ def get_default_collection(session) -> Collection:
 
 
 def close_session(session):
-    if session and session != "/":
-        _call(session, "org.freedesktop.Secret.Session", "Close")
+    """Fire-and-forget: also runs while the service is in its no-answer
+    cooldown, so a timed-out read doesn't leave its session open."""
+    if not session or session == "/":
+        return
+    address = DBusAddress(session, bus_name=SS_BUS, interface="org.freedesktop.Secret.Session")
+    message = new_method_call(address, "Close")
+    message.header.flags |= MessageFlag.no_auto_start | MessageFlag.no_reply_expected
+    _bus().send(message)
 
 
 def notify(app_name: str, icon: str, title: str, message: str) -> None:

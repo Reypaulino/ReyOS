@@ -1161,14 +1161,19 @@ class BrowserBackend(QObject):
     @Slot()
     def resetPasswords(self) -> None:
         try:
-            origins = self._password_vault.list_all_origins()
-            for origin in origins:
-                for credential in self._password_vault.get_credentials(origin):
-                    username = credential.get("username", "")
-                    if username:
-                        self._password_vault.delete_credential(origin, username)
+            delete_all = getattr(self._password_vault, "delete_all", None)
+            if delete_all is not None:
+                delete_all()
+            else:
+                for origin in self._password_vault.list_all_origins():
+                    for credential in self._password_vault.get_credentials(origin):
+                        username = credential.get("username", "")
+                        if username:
+                            self._password_vault.delete_credential(origin, username)
         except Exception as error:
             self.notify("Passwords unavailable", str(error))
+            # Some entries may already be gone: show what is left.
+            self.passwordsChanged.emit()
             return
         self.passwordsChanged.emit()
 

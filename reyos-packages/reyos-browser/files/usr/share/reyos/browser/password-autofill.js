@@ -25,14 +25,70 @@
         if (!input || input.disabled || input.readOnly) {
             return false;
         }
-        if (input.offsetParent === null && getComputedStyle(input).position !== "fixed") {
+        var style = getComputedStyle(input);
+        if (input.offsetParent === null && style.position !== "fixed") {
             return false;
+        }
+        // Fields a page hides from the person must not receive a password.
+        if (style.visibility === "hidden" || style.visibility === "collapse") {
+            return false;
+        }
+        var opacity = parseFloat(style.opacity);
+        if (!isNaN(opacity) && opacity < 0.1) {
+            return false;
+        }
+        if (typeof input.getBoundingClientRect === "function") {
+            var box = input.getBoundingClientRect();
+            if (box.width < 2 || box.height < 2) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Where a form would send what's typed into it: the form's action, or a
+    // submit button's formaction. Saved passwords go only to forms that
+    // submit back to the page's own origin (or have no action at all).
+    function actionOrigin(value) {
+        if (!value) {
+            return window.location.origin;
+        }
+        try {
+            var url = new URL(value, document.baseURI || window.location.href);
+            if (url.protocol === "javascript:") {
+                return window.location.origin;
+            }
+            return url.origin;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    function submitsToSameOrigin(form) {
+        var origin = window.location.origin;
+        var action = form.getAttribute ? form.getAttribute("action") : null;
+        if (actionOrigin(action) !== origin) {
+            return false;
+        }
+        var buttons = form.querySelectorAll("button[formaction], input[formaction]");
+        for (var i = 0; i < buttons.length; ++i) {
+            if (actionOrigin(buttons[i].getAttribute("formaction")) !== origin) {
+                return false;
+            }
         }
         return true;
     }
 
     function formControls(form) {
         return Array.prototype.slice.call(form.querySelectorAll("input"));
+    }
+
+    // Filling: only visible fields of forms that submit to this origin.
+    function fillablePasswordInput(form) {
+        if (!submitsToSameOrigin(form)) {
+            return null;
+        }
+        return findPasswordInput(form);
     }
 
     function findPasswordInput(form) {
@@ -78,7 +134,7 @@
 
     function fillForms(credentials) {
         Array.prototype.forEach.call(document.forms, function(form) {
-            var passwordInput = findPasswordInput(form);
+            var passwordInput = fillablePasswordInput(form);
             if (!passwordInput || passwordInput.value || passwordInput.__reyosFilled) {
                 return;
             }
@@ -111,6 +167,10 @@
         var requests = 0;
         var timer = null;
         var observer = null;
+        // Hard limit on full-document scans, so a page that changes its DOM
+        // constantly can't keep this script busy for its whole lifetime.
+        var scans = 0;
+        var MAX_SCANS = 40;
         function stop() {
             stopped = true;
             if (observer) observer.disconnect();
@@ -119,7 +179,11 @@
         }
         function scan() {
             if (stopped || inFlight || requests >= 8) return;
-            var candidates = Array.prototype.map.call(document.forms, findPasswordInput)
+            if (++scans > MAX_SCANS) {
+                stop();
+                return;
+            }
+            var candidates = Array.prototype.map.call(document.forms, fillablePasswordInput)
                 .filter(function(input) {
                     return input && !input.value && !input.__reyosFilled && !attempted.has(input);
                 });
@@ -152,7 +216,25 @@
                 scan();
             }, 150);
         }
-        observer = new MutationObserver(schedule);
+        // Only added nodes that are or contain a form or password field matter;
+        // other DOM churn (ads, feeds, animations) doesn't trigger a scan.
+        function relevant(node) {
+            if (!node || node.nodeType !== 1) return false;
+            var tag = (node.tagName || "").toUpperCase();
+            if (tag === "FORM" || (tag === "INPUT" && (node.type || "").toLowerCase() === "password")) return true;
+            return typeof node.querySelector === "function" && node.querySelector("form, input[type=password]") !== null;
+        }
+        observer = new MutationObserver(function(records) {
+            for (var i = 0; i < records.length; ++i) {
+                var added = records[i].addedNodes || [];
+                for (var j = 0; j < added.length; ++j) {
+                    if (relevant(added[j])) {
+                        schedule();
+                        return;
+                    }
+                }
+            }
+        });
         observer.observe(document.documentElement, { childList: true, subtree: true });
         document.addEventListener("focusin", schedule, true);
         window.addEventListener("pagehide", stop, { once: true });
@@ -215,6 +297,13 @@
             whenReady(function() {
                 fillKnownLoginForms(bridge);
                 attachSubmitReporting(bridge);
+                // Back/forward cache: the page comes back without reloading, and
+                // its pagehide stopped the previous watcher. Start a new one.
+                window.addEventListener("pageshow", function(event) {
+                    if (event.persisted) {
+                        fillKnownLoginForms(bridge);
+                    }
+                });
             });
         });
     }

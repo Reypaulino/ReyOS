@@ -12,7 +12,7 @@ from wallet_access import LinuxPasswordVault
 
 class WalletPolicyTests(unittest.TestCase):
     def setUp(self):
-        self.bus = Mock()
+        self.bus = Mock(spec=["default_wallet_state", "close_session"])
         self.bus.default_wallet_state.return_value = ("/wallet", "unlocked")
         self.provider = Mock()
         self.provider.dbus_init.side_effect = lambda: Mock()
@@ -84,7 +84,7 @@ class WalletPolicyTests(unittest.TestCase):
 
     def test_new_alias_closes_old_connection(self):
         self.vault.get_credentials("https://example.test")
-        old = self.vault._connection
+        old = next(iter(self.vault._sessions.values()))[1]
         self.bus.default_wallet_state.return_value = ("/different", "unlocked")
         self.vault.get_credentials("https://example.test")
         old.close.assert_called_once()
@@ -98,12 +98,75 @@ class WalletPolicyTests(unittest.TestCase):
         self.provider.dbus_init.assert_not_called()
 
     def test_fallback_closes_session_not_shared_bus(self):
-        self.bus.dbus_init.return_value = "/session"
-        self.bus.get_collection_by_alias.return_value = self.collection
-        fallback = LinuxPasswordVault(self.bus, self.bus)
+        bus = Mock()
+        bus.default_wallet_state.return_value = ("/wallet", "unlocked")
+        bus.dbus_init.return_value = "/session"
+        bus.get_collection_by_alias.return_value = self.collection
+        fallback = LinuxPasswordVault(bus, bus)
         fallback.get_credentials("https://example.test")
+        fallback.save_credential("https://example.test", "alice", "test-password")
+        bus.dbus_init.assert_called_once()  # one shared session for both kinds of access
         fallback.close()
-        self.bus.close_session.assert_called_once_with("/session")
+        bus.close_session.assert_called_once_with("/session")
+
+    def test_cooldown_is_not_extended_by_passive_reads(self):
+        self.bus.default_wallet_state.return_value = ("/wallet", "locked")
+        with patch("wallet_access.time.monotonic", return_value=100.0):
+            self.assertEqual(self.vault.get_credentials("https://example.test"), [])
+        retry = self.vault._retry_at
+        with patch("wallet_access.time.monotonic", return_value=120.0):
+            for _ in range(5):
+                self.vault.get_credentials("https://example.test")
+                self.vault.list_all_origins()
+        self.assertEqual(self.vault._retry_at, retry, "reads during the cooldown must not push it back")
+
+    def test_unlocked_state_clears_cooldown(self):
+        self.bus.default_wallet_state.return_value = ("/wallet", "locked")
+        self.vault.list_all_origins()
+        self.assertGreater(self.vault._retry_at, 0)
+        self.bus.default_wallet_state.return_value = ("/wallet", "unlocked")
+        self.assertEqual(self.vault.wallet_state(), "unlocked")
+        item = Mock()
+        item.get_attributes.return_value = {"origin": "https://example.test", "username": "alice"}
+        self.collection.search_items.return_value = [item]
+        self.assertEqual(self.vault.list_all_origins(), ["https://example.test"])
+
+    def test_delete_all_unlocks_and_reports_leftovers(self):
+        self.bus.default_wallet_state.return_value = ("/wallet", "locked")
+        self.collection.is_locked.side_effect = [True, False]
+        item = Mock()
+        self.collection.search_items.side_effect = [[item], []]
+        self.vault.delete_all()
+        self.collection.unlock.assert_called_once()
+        item.delete.assert_called_once()
+        self.collection.search_items.side_effect = [[item], [item]]
+        self.collection.is_locked.side_effect = None
+        self.collection.is_locked.return_value = False
+        with self.assertRaises(RuntimeError):
+            self.vault.delete_all()
+
+    def test_delete_all_fails_loudly_when_wallet_unavailable(self):
+        self.bus.default_wallet_state.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.vault.delete_all()
+
+    def test_passive_reads_use_no_autostart_helper_not_secretstorage(self):
+        bus = Mock()
+        bus.default_wallet_state.return_value = ("/wallet", "unlocked")
+        bus.dbus_init.return_value = "/session"
+        bus_collection = bus.get_collection_by_alias.return_value
+        bus_collection.is_locked.return_value = False
+        bus_collection.search_items.return_value = []
+        vault = LinuxPasswordVault(self.provider, bus)
+        vault.get_credentials("https://example.test")
+        vault.list_all_origins()
+        self.provider.dbus_init.assert_not_called()
+        bus.dbus_init.assert_called_once()
+        vault.save_credential("https://example.test", "alice", "test-password")
+        self.provider.dbus_init.assert_called_once()
+        self.collection.create_item.assert_called_once()
+        vault.close()
+        bus.close_session.assert_called_once_with("/session")
 
 
 @unittest.skipUnless(importlib.util.find_spec("jeepney"), "Jeepney not installed outside target runtime")
@@ -124,6 +187,17 @@ class JeepneyTests(unittest.TestCase):
             self.dbus._call(self.dbus.SS_PATH, self.dbus.SS_SERVICE, "ReadAlias", "s", ("default",), allow_activation=True)
             explicit = connection.send_and_get_reply.call_args.args[0]
             self.assertFalse(explicit.header.flags & MessageFlag.no_auto_start)
+
+    def test_close_session_runs_during_stall_without_waiting(self):
+        from jeepney import MessageFlag
+        connection = Mock()
+        self.dbus._ss_stalled_until = 10**12
+        with patch.object(self.dbus, "_bus", return_value=connection):
+            self.dbus.close_session("/org/freedesktop/secrets/session/s1")
+        connection.send_and_get_reply.assert_not_called()
+        message = connection.send.call_args.args[0]
+        self.assertTrue(message.header.flags & MessageFlag.no_reply_expected)
+        self.assertTrue(message.header.flags & MessageFlag.no_auto_start)
 
     def test_missing_alias_no_session_or_create(self):
         with patch.object(self.dbus, "_call", return_value=("/",)) as call:
