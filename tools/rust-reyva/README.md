@@ -49,3 +49,13 @@ version has changed. The feature is opt-in with REYVA_RUST_SHIELDS=1.
   operations, ordinary launch, and Flatpak installation in a clean account.
 - Validate actual Flatpak runtime build/start and both opt-in and opt-out.
 - Do not merge or publish until Claude and the owner approve the results.
+
+## Follow-up: wallet and memory stability (2026-12-20)
+
+See [Claude's test and release handoff](../../docs/HANDOFF-REYVA-WALLET-MEMORY-2026-12-20.md).
+The separate stability branch includes non-activating passive wallet access,
+an explicit Unlock Wallet action, bounded autofill, and download/tab cleanup.
+Run `python3 tests/test_reyva_wallet.py` and `node tests/test_reyva_autofill.js`;
+the preview workflow also runs the Jeepney-specific tests using the same
+verified wheel as the Flatpak manifest. Real KDE and QtWebEngine behavior
+must still be tested before release.
