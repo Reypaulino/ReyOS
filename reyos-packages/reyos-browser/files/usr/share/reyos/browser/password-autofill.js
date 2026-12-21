@@ -33,9 +33,17 @@
         if (style.visibility === "hidden" || style.visibility === "collapse") {
             return false;
         }
-        var opacity = parseFloat(style.opacity);
-        if (!isNaN(opacity) && opacity < 0.1) {
-            return false;
+        // Opacity multiplies down the tree: a transparent container hides an
+        // input whose own opacity is still 1.
+        var opacity = 1;
+        for (var node = input, depth = 0; node && node.nodeType === 1 && depth < 64; node = node.parentElement, ++depth) {
+            var value = parseFloat(node === input ? style.opacity : getComputedStyle(node).opacity);
+            if (!isNaN(value)) {
+                opacity *= value;
+            }
+            if (opacity < 0.1) {
+                return false;
+            }
         }
         if (typeof input.getBoundingClientRect === "function") {
             var box = input.getBoundingClientRect();
@@ -64,23 +72,34 @@
         }
     }
 
+    // Every submitter the form owns, including buttons outside it that
+    // point at it with form="id" (form.elements lists those too).
     function submitsToSameOrigin(form) {
         var origin = window.location.origin;
         var action = form.getAttribute ? form.getAttribute("action") : null;
         if (actionOrigin(action) !== origin) {
             return false;
         }
-        var buttons = form.querySelectorAll("button[formaction], input[formaction]");
-        for (var i = 0; i < buttons.length; ++i) {
-            if (actionOrigin(buttons[i].getAttribute("formaction")) !== origin) {
+        var controls = formControls(form, true);
+        for (var i = 0; i < controls.length; ++i) {
+            var control = controls[i];
+            if (control.hasAttribute && control.hasAttribute("formaction")
+                    && actionOrigin(control.getAttribute("formaction")) !== origin) {
                 return false;
             }
         }
         return true;
     }
 
-    function formControls(form) {
-        return Array.prototype.slice.call(form.querySelectorAll("input"));
+    // The controls that really belong to the form (HTML form ownership):
+    // inputs nested in it but owned by another form via form="..." are left
+    // out, and inputs elsewhere that point at it are included.
+    function formControls(form, includeButtons) {
+        var elements = form.elements ? Array.prototype.slice.call(form.elements) : [];
+        return elements.filter(function(control) {
+            var tag = (control.tagName || "").toUpperCase();
+            return tag === "INPUT" || (includeButtons && tag === "BUTTON");
+        });
     }
 
     // Filling: only visible fields of forms that submit to this origin.
@@ -146,6 +165,12 @@
             passwordInput.__reyosFilled = true;
             if (usernameInput && !usernameInput.value) {
                 setInputValue(usernameInput, credential.username);
+            }
+            // Filling the user name fires the page's own input/change
+            // handlers, which can move the form elsewhere or swap the field:
+            // check again right before the password goes in.
+            if (fillablePasswordInput(form) !== passwordInput) {
+                return;
             }
             setInputValue(passwordInput, credential.password);
         });

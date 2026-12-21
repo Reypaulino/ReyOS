@@ -143,18 +143,19 @@ class LinuxPasswordVault:
 
     def delete_credential(self, origin, username):
         collection = self._get_collection(allow_unlock=True)
-        for item in collection.search_items(
+        for item in list(collection.search_items(
             {"application": "reyos-browser", "origin": origin, "username": username}
-        ):
+        )):
             item.delete()
 
     def delete_all(self):
         """Explicit: unlock an existing wallet, delete every Reyva entry, and
         raise if any is left, so the person isn't told it worked when it didn't."""
         collection = self._get_collection(allow_unlock=True)
-        for item in collection.search_items({"application": "reyos-browser"}):
+        # python-secretstorage returns a generator: take the full list first.
+        for item in list(collection.search_items({"application": "reyos-browser"})):
             item.delete()
-        left = len(collection.search_items({"application": "reyos-browser"}))
+        left = sum(1 for _ in collection.search_items({"application": "reyos-browser"}))
         if left:
             raise RuntimeError(f"{left} saved password(s) could not be deleted.")
 

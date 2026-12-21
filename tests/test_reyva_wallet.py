@@ -145,6 +145,16 @@ class WalletPolicyTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.vault.delete_all()
 
+    def test_delete_all_with_generator_results(self):
+        # python-secretstorage's search_items is a generator.
+        item = Mock()
+        self.collection.search_items.side_effect = [iter([item]), iter([])]
+        self.vault.delete_all()
+        item.delete.assert_called_once()
+        self.collection.search_items.side_effect = [iter([item]), iter([item])]
+        with self.assertRaises(RuntimeError):
+            self.vault.delete_all()
+
     def test_delete_all_fails_loudly_when_wallet_unavailable(self):
         self.bus.default_wallet_state.side_effect = TimeoutError
         with self.assertRaises(TimeoutError):

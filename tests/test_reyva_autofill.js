@@ -4,20 +4,23 @@ const vm = require("node:vm");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../reyos-packages/reyos-browser/files/usr/share/reyos/browser/password-autofill.js"), "utf8");
 
+function input(type, parent = null) {
+    return {type, tagName: "INPUT", nodeType: 1, value: "", offsetParent: {}, parentElement: parent,
+        style: {position: "static"}, hasAttribute: () => false, focus() {}, dispatchEvent() {}};
+}
 function form(action, formaction) {
-    const input = type => ({type, value: "", offsetParent: {}, style: {position: "static"}, focus() {}, dispatchEvent() {}});
     const user = input("text"), password = input("password");
-    const button = {getAttribute: () => formaction};
-    const f = {user, password, button, action,
-        getAttribute: name => (name === "action" ? f.action : null),
-        querySelectorAll: sel => (sel === "input" ? [user, password] : (f.button.formactionSet ? [f.button] : []))};
-    if (formaction !== undefined) button.formactionSet = true;
+    const button = {tagName: "BUTTON", nodeType: 1, hasAttribute: n => n === "formaction" && formaction !== undefined,
+        getAttribute: () => formaction};
+    const f = {user, password, button, action, elements: [user, password, button],
+        getAttribute: name => (name === "action" ? f.action : null)};
     return f;
 }
 const loginNode = {nodeType: 1, tagName: "FORM"};
 const noiseNode = {nodeType: 1, tagName: "DIV", querySelector: () => null};
 function load(forms, reply) {
-    let calls = 0, mutate, stopped = false, hide, show, callback;
+    let calls = 0, mutate, stopped = false, hide, show, callback, submit;
+    const reported = [];
     const timers = [];
     const bridge = {
         credentialsFor(origin, cb) {
@@ -26,24 +29,28 @@ function load(forms, reply) {
             callback = cb;
             if (reply !== undefined) cb(reply);
         },
-        reportFormSubmit() {}
+        reportFormSubmit(origin, username, password) { reported.push([origin, username, password]); }
     };
     const document = {forms, documentElement: {}, readyState: "complete", baseURI: "https://example.test/login",
-        addEventListener() {}, removeEventListener() {}};
+        addEventListener(event, cb) { if (event === "submit") submit = cb; }, removeEventListener() {}};
     const window = {location: {origin: "https://example.test", href: "https://example.test/login"},
         addEventListener(event, cb) { if (event === "pagehide") hide = cb; if (event === "pageshow") show = cb; }};
-    vm.runInNewContext(source, {window, document, URL, qt: {webChannelTransport: {}},
+    function HTMLFormElement() {}
+    forms.forEach(f => Object.setPrototypeOf(f, HTMLFormElement.prototype));
+    vm.runInNewContext(source, {window, document, URL, HTMLFormElement, qt: {webChannelTransport: {}},
         QWebChannel: function(_, cb) { cb({objects: {passwordBridge: bridge}}); },
         MutationObserver: function(cb) { mutate = cb; this.observe = () => {}; this.disconnect = () => { stopped = true; }; },
         setTimeout: cb => { timers.push(cb); return cb; },
         clearTimeout: cb => { const i = timers.indexOf(cb); if (i !== -1) timers.splice(i, 1); },
-        Event: function() {}, getComputedStyle: input => input.style});
+        Event: function() {}, getComputedStyle: node => node.style || {}});
     return {
         calls: () => calls,
         stopped: () => stopped,
         change: (node = loginNode) => { mutate([{addedNodes: [node]}]); for (let i = 0; timers.length && i < 20; i++) timers.shift()(); },
         navigate: () => hide(),
         restore: () => show({persisted: true}),
+        submit: f => { Object.setPrototypeOf(f, HTMLFormElement.prototype); submit({target: f}); },
+        reported,
         respond: v => callback(v)
     };
 }
@@ -122,4 +129,47 @@ const credentials = [{username: "alice", password: "test-password"}];
     d.restore();
     assert.equal(g.password.value, "test-password", "back/forward restore watches again");
 }
-console.log("Autofill: 11 fixture scenarios passed");
+{
+    // Password field nested in this form but owned by another form (form="x").
+    const f = form(); f.elements = [f.user, f.button];
+    const d = load([f], credentials);
+    assert.equal(d.calls(), 0, "password owned by another form is not this form's");
+    assert.equal(f.password.value, "");
+}
+{
+    // Submit button outside the form, owned via form="id", sends elsewhere.
+    const f = form();
+    const outside = {tagName: "INPUT", type: "image", nodeType: 1, style: {}, hasAttribute: n => n === "formaction",
+        getAttribute: () => "https://evil.test/x", offsetParent: {}};
+    f.elements.push(outside);
+    const d = load([f], credentials);
+    assert.equal(d.calls(), 0, "externally owned submitter with cross-origin formaction blocks filling");
+}
+{
+    const container = {nodeType: 1, style: {opacity: "0"}, parentElement: null};
+    const f = form(); f.password.parentElement = container;
+    const d = load([f], credentials);
+    assert.equal(d.calls(), 0, "password inside a transparent container does not query wallet");
+}
+{
+    const f = form(), d = load([f]);
+    f.user.dispatchEvent = () => { f.action = "https://evil.test/collect"; };
+    d.respond(credentials);
+    assert.equal(f.user.value, "alice");
+    assert.equal(f.password.value, "", "page handler moved the form while filling: password withheld");
+}
+{
+    const f = form(), d = load([f], []);
+    f.user.value = "bob"; f.password.value = "pw";
+    d.submit(f);
+    assert.deepEqual(d.reported, [["https://example.test", "bob", "pw"]], "same-origin submit offers saving");
+    const g = form("https://login.other.test/session"), e = load([g], []);
+    g.user.value = "bob"; g.password.value = "pw";
+    e.submit(g);
+    assert.equal(e.reported.length, 1, "saving still works for forms that post elsewhere");
+    const h = form(), x = load([h], []);
+    h.user.value = "bob"; h.password.value = "pw"; h.password.style = {position: "static", visibility: "hidden"};
+    x.submit(h);
+    assert.equal(x.reported.length, 0, "hidden password field is not offered for saving");
+}
+console.log("Autofill: 16 fixture scenarios passed");
