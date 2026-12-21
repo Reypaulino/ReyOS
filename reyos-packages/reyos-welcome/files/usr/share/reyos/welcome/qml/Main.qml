@@ -4,10 +4,18 @@ import org.kde.kirigami as Kirigami
 Kirigami.ApplicationWindow {
     id: appWindow
     title: "ReyOS Welcome"
-    width: 780
-    height: 560
-    minimumWidth: 620
-    minimumHeight: 460
+    width: 900
+    height: 660
+    minimumWidth: 720
+    minimumHeight: 560
+    color: ReyOSStyle.bg
+
+    // Choices collected across the steps, read by the Summary/Install pages.
+    property string chosenLook: ""   // set to the current Look when the Look step opens
+    property bool allowPanelEditing: false
+    property bool installNvidia: false
+    property var driverStatus: null
+    property var backupStatus: null
 
     pageStack.initialPage: Qt.resolvedUrl("WelcomePage.qml")
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
@@ -16,4 +24,16 @@ Kirigami.ApplicationWindow {
     // multi-column behavior, meant for browser-style apps) -- this is a linear
     // wizard, each step should fully replace the previous one.
     pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
+
+    // Probed once at start, in the background, so the Drivers and Backup
+    // steps are ready by the time someone reaches them.
+    Connections {
+        target: backend
+        function onDriverStatusReady(status) { appWindow.driverStatus = status; appWindow.installNvidia = status.offer }
+        function onBackupStatusReady(status) { appWindow.backupStatus = status }
+    }
+    Component.onCompleted: {
+        backend.refreshDriverStatus()
+        backend.refreshBackupStatus()
+    }
 }

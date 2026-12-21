@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
+import configparser
+import json
 import os
+import re
 import sys
 import subprocess
 from datetime import datetime
@@ -12,6 +15,10 @@ from PySide6.QtQml import QQmlApplicationEngine
 APP_DIR = Path(__file__).resolve().parent
 LOG_FILE = Path.home() / ".cache" / "reyos-welcome.log"
 REYOS_ADMIN = "/usr/share/reyos/bin/reyos-admin"  # from reyos-control-center-gui
+CONTROL_CENTER = Path("/usr/share/reyos/control-center")
+LOOKS_DIR = Path("/usr/share/reyos/looks")
+LOOK_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+NVIDIA_FIRSTBOOT_DONE = Path("/var/lib/reyos/nvidia-firstboot.done")
 LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
@@ -71,6 +78,149 @@ APP_FLATPAK = {
 }
 
 
+def _rgb_hex(value, fallback):
+    try:
+        r, g, b = (int(x) for x in value.split(",")[:3])
+        return f"#{r:02x}{g:02x}{b:02x}"
+    except (ValueError, AttributeError):
+        return fallback
+
+
+def _current_look_id():
+    try:
+        out = subprocess.run(["kreadconfig6", "--file", "kdeglobals", "--group", "ReyOS", "--key", "Look"],
+                             capture_output=True, text=True, timeout=2).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    return out if LOOK_ID_RE.fullmatch(out) and (LOOKS_DIR / out / "colors.colors").is_file() else "copper"
+
+
+def looks_info():
+    """The Looks ReyOS ships (reyos-looks), for the Look step's swatches."""
+    looks = []
+    if not LOOKS_DIR.is_dir():
+        return looks
+    current = _current_look_id()
+    for look_dir in sorted(LOOKS_DIR.iterdir()):
+        colors = look_dir / "colors.colors"
+        if not LOOK_ID_RE.fullmatch(look_dir.name) or not colors.is_file():
+            continue
+        parser = configparser.ConfigParser(strict=False, interpolation=None)
+        try:
+            parser.read(colors)
+        except configparser.Error:
+            continue
+        name = parser.get("General", "Name", fallback=look_dir.name.capitalize())
+        looks.append({
+            "id": look_dir.name,
+            "name": name.removeprefix("ReyOS ").strip() or look_dir.name.capitalize(),
+            "accent": _rgb_hex(parser.get("Colors:Button", "DecorationFocus", fallback=""), "#c97932"),
+            "background": _rgb_hex(parser.get("Colors:Window", "BackgroundNormal", fallback=""), "#15110e"),
+            "current": look_dir.name == current,
+        })
+    # Copper (the ReyOS default) first, the rest alphabetical.
+    looks.sort(key=lambda l: (l["id"] != "copper", l["id"]))
+    return looks
+
+
+def _firstboot_driver_pending():
+    """The installer enables reyos-nvidia-firstboot.timer on NVIDIA-only
+    Turing+ machines; it installs the driver on its own a couple of minutes
+    after the first boot. Welcome must not start a second install then."""
+    if NVIDIA_FIRSTBOOT_DONE.exists():
+        return False
+    try:
+        r = subprocess.run(["systemctl", "is-enabled", "reyos-nvidia-firstboot.timer"],
+                           capture_output=True, text=True, timeout=5)
+        if r.stdout.strip() == "enabled":
+            return True
+        r = subprocess.run(["systemctl", "is-active", "reyos-nvidia-firstboot.service"],
+                           capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() in ("active", "activating")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _gpu_diagnostics():
+    # Control Center's read-only driver classifier (reyos-control-center-gui,
+    # a dependency): the same rules its Drivers page uses.
+    if str(CONTROL_CENTER) not in sys.path:
+        sys.path.append(str(CONTROL_CENTER))
+    import gpu_diagnostics
+    return gpu_diagnostics
+
+
+def driver_status():
+    """What the Drivers step shows. offer=True only when Control Center's
+    Drivers page would offer the same install."""
+    try:
+        gd = _gpu_diagnostics()
+        info = gd.probe()
+    except Exception as exc:  # missing/older Control Center: show, don't offer
+        return {"state": "unknown", "offer": False, "gpus": [], "detail": f"Graphics detection is unavailable ({exc.__class__.__name__}). Use Control Center > Drivers later."}
+    gpus = []
+    for g in info.get("gpus", []):
+        vendor = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel"}.get(g.get("vendor"), "Other")
+        model = g.get("model") or ""
+        gpus.append({"vendor": vendor, "model": model})
+    state = info.get("nvidiaDriverState", "none")
+    offer = bool(info.get("needsNvidiaDriver"))
+    if offer and _firstboot_driver_pending():
+        return {"state": "auto", "offer": False, "gpus": gpus, "hybrid": bool(info.get("hybrid")),
+                "detail": "ReyOS is installing the NVIDIA driver for you in the background. It is used after your next restart."}
+    return {"state": state, "offer": offer, "gpus": gpus, "hybrid": bool(info.get("hybrid")),
+            "detail": info.get("nvidiaDriverDetail", "")}
+
+
+def nvidia_install_plan():
+    """Package list for the NVIDIA driver, re-checked at install time."""
+    gd = _gpu_diagnostics()
+    info = gd.probe()
+    if not info.get("needsNvidiaDriver"):
+        raise ValueError(info.get("nvidiaDriverDetail") or "No supported missing NVIDIA driver detected.")
+    if _firstboot_driver_pending():
+        raise ValueError("ReyOS is already installing the NVIDIA driver in the background.")
+    return list(gd.install_plan(info))
+
+
+def backup_status():
+    """Automatic snapshots (reyos-base's reyos-snapshots) and the root
+    filesystem: btrfs installs get them automatically, ext4 needs Timeshift."""
+    fstype = ""
+    try:
+        fstype = subprocess.run(["findmnt", "-no", "FSTYPE", "/"], capture_output=True,
+                                text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    status = {}
+    try:
+        out = subprocess.run(["/usr/share/reyos/bin/reyos-snapshots", "status"],
+                             capture_output=True, text=True, timeout=10).stdout
+        status = json.loads(out.strip().splitlines()[-1])
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        status = {}
+    # Timeshift set up by hand (rsync mode, e.g. an ext4 install): snapshots
+    # still happen before updates, just not the automatic btrfs kind.
+    timeshift = False
+    try:
+        timeshift = bool(json.loads(Path("/etc/timeshift/timeshift.json").read_text()).get("backup_device_uuid"))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"on": bool(status.get("on")), "keep": int(status.get("keep", 0) or 0),
+            "btrfs": fstype == "btrfs", "fstype": fstype, "timeshift": timeshift}
+
+
+class InfoWorker(QThread):
+    ready = Signal("QVariantMap")
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def run(self):
+        self.ready.emit(self.fn())
+
+
 class BrandingWorker(QThread):
     """Runs the same branding command apply_branding_on_exit used to fire
     detached — but synchronously, so the UI can show real progress instead
@@ -99,10 +249,11 @@ class InstallWorker(QThread):
     progress = Signal(str)
     finished_ok = Signal(bool, str)
 
-    def __init__(self, pacman_groups, flatpak_ids):
+    def __init__(self, pacman_groups, flatpak_ids, nvidia=False):
         super().__init__()
         self.pacman_groups = pacman_groups
         self.flatpak_ids = flatpak_ids
+        self.nvidia = nvidia
 
     def _run(self, cmd):
         self.progress.emit("$ " + " ".join(cmd))
@@ -121,8 +272,16 @@ class InstallWorker(QThread):
             with LOG_FILE.open("a") as log:
                 log.write(f"\n=== ReyOS Welcome install run ===\n")
 
-            if self.pacman_groups:
-                joined = " ".join(self.pacman_groups)
+            driver_pkgs = []
+            if self.nvidia:
+                try:
+                    driver_pkgs = nvidia_install_plan()
+                except Exception as exc:
+                    self.progress.emit(f"NVIDIA driver skipped: {exc}")
+                    driver_pkgs = []
+
+            if self.pacman_groups or driver_pkgs:
+                joined = " ".join(self.pacman_groups + driver_pkgs)
                 if "wine" in joined or "steam" in joined or "lib32-" in joined:
                     self._ensure_multilib()
                 pkgs = joined.split()
@@ -132,13 +291,16 @@ class InstallWorker(QThread):
                     # on non-NVIDIA machines, so ask for the matching one.
                     vk = subprocess.run(["/usr/share/reyos/bin/reyos-gpu-detect", "--lib32-vulkan"],
                                         capture_output=True, text=True).stdout.strip()
-                    if vk:
+                    # The driver plan already holds the matching 32-bit
+                    # driver; a second, different one would conflict.
+                    if vk and not (driver_pkgs and vk.startswith("lib32-nvidia")):
                         pkgs.insert(0, vk)
                 # reyos-admin installs them together with the system's
                 # pending updates in one transaction. The old `pacman -Sy`
                 # followed by `pacman -S <app>` was a partial upgrade, which
                 # Arch doesn't support (the app could need newer libraries
                 # than the installed system had).
+                pkgs = list(dict.fromkeys(pkgs))  # driver plan and Steam may both add lib32-nvidia-utils
                 reyos_pkgs = [p for p in pkgs if p.startswith("reyos-")]
                 app_pkgs = [p for p in pkgs if not p.startswith("reyos-")]
                 self.progress.emit("Installing " + ", ".join(pkgs) + " with any waiting system updates...")
@@ -166,6 +328,9 @@ class InstallWorker(QThread):
                     self.finished_ok.emit(False, "Flatpak install failed — see log.")
                     return
 
+            if driver_pkgs:
+                self.finished_ok.emit(True, "All done! Restart once so the NVIDIA driver takes over.")
+                return
             self.finished_ok.emit(True, "All done!")
         except Exception as e:
             self.finished_ok.emit(False, str(e))
@@ -192,12 +357,66 @@ class Backend(QObject):
     progressLine = Signal(str)
     installFinished = Signal(bool, str)
     brandingFinished = Signal(bool, str)
+    driverStatusReady = Signal("QVariantMap")
+    backupStatusReady = Signal("QVariantMap")
 
     def __init__(self):
         super().__init__()
         self._worker = None
         self._branding_worker = None
+        self._driver_worker = None
+        self._backup_worker = None
         self.branding_started = False
+        self.chosen_look = ""
+
+    @Slot(result="QVariantList")
+    def looks(self):
+        return looks_info()
+
+    @Slot(str)
+    def chooseLook(self, look_id):
+        # Applied after branding (which resets the color scheme to Copper),
+        # by Control Center's own Look code -- see applyChosenLook().
+        self.chosen_look = look_id if LOOK_ID_RE.fullmatch(look_id or "") else ""
+
+    def applyChosenLook(self):
+        # Branding sets the Copper color scheme, so a non-Copper Look must be
+        # re-applied even when nothing was picked (Skip, or Welcome reopened).
+        current = _current_look_id()
+        look = self.chosen_look or current
+        if (look == "copper" and current == "copper") or not (LOOKS_DIR / look / "colors.colors").is_file():
+            return
+        log_path = Path.home() / ".cache" / "reyos" / "welcome-branding.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a") as log:
+            log.write(f"=== applying Look {look} ===\n")
+            log.flush()
+            subprocess.Popen(["/usr/bin/python3", str(CONTROL_CENTER / "main.py"), "--apply-look", look],
+                             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+
+    @Slot()
+    def refreshDriverStatus(self):
+        if self._driver_worker is not None and self._driver_worker.isRunning():
+            return
+        self._driver_worker = InfoWorker(driver_status)
+        self._driver_worker.ready.connect(self.driverStatusReady.emit)
+        self._driver_worker.start()
+
+    @Slot()
+    def refreshBackupStatus(self):
+        if self._backup_worker is not None and self._backup_worker.isRunning():
+            return
+        self._backup_worker = InfoWorker(backup_status)
+        self._backup_worker.ready.connect(self.backupStatusReady.emit)
+        self._backup_worker.start()
+
+    @Slot()
+    def openTimeshift(self):
+        try:
+            subprocess.Popen(["setsid", "timeshift-launcher"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
 
     @Slot()
     def startBranding(self):
@@ -209,6 +428,9 @@ class Backend(QObject):
             return
         self.branding_started = True
         self._branding_worker = BrandingWorker()
+        # Branding resets the color scheme to Copper, so the Look picked in
+        # the Look step is applied after it (detached; Welcome quits next).
+        self._branding_worker.finished_ok.connect(lambda _ok, _msg: self.applyChosenLook())
         self._branding_worker.finished_ok.connect(self.brandingFinished.emit)
         self._branding_worker.start()
 
@@ -247,8 +469,8 @@ class Backend(QObject):
         else:
             request.unlink(missing_ok=True)
 
-    @Slot("QVariantList")
-    def startInstall(self, appIds):
+    @Slot("QVariantList", bool)
+    def startInstall(self, appIds, installNvidia=False):
         # Kept as one group per selected app (not joined into a single
         # combined pacman call) so each `pacman -S` invocation's argv
         # matches one of the fixed, individually-listed NOPASSWD sudoers
@@ -258,11 +480,11 @@ class Backend(QObject):
         pacman_groups = [APP_PACMAN[a] for a in appIds if a in APP_PACMAN]
         flatpak_ids = " ".join(APP_FLATPAK[a] for a in appIds if a in APP_FLATPAK)
 
-        if not pacman_groups and not flatpak_ids:
+        if not pacman_groups and not flatpak_ids and not installNvidia:
             self.installFinished.emit(True, "Nothing selected — skipped.")
             return
 
-        self._worker = InstallWorker(pacman_groups, flatpak_ids)
+        self._worker = InstallWorker(pacman_groups, flatpak_ids, bool(installNvidia))
         self._worker.progress.connect(self.progressLine.emit)
         self._worker.finished_ok.connect(self.installFinished.emit)
         self._worker.start()

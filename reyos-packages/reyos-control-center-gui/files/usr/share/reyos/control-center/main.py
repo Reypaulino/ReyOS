@@ -1920,81 +1920,7 @@ class Backend(QObject):
     @Slot(str)
     def applyLook(self, look_id):
         def task(emit):
-            look_dir = LOOKS_DIR / look_id
-            colors_file = look_dir / "colors.colors"
-            if not colors_file.is_file():
-                return False, f"Unknown look: {look_id}"
-
-            # plasma-apply-colorscheme only resolves a registered scheme name
-            # (looked up under /usr/share/color-schemes or the user's local
-            # copy) -- a full path is accepted but silently reduced to its
-            # last path component, which fails to resolve. Every look's
-            # ColorScheme id is shipped there too for exactly this reason.
-            parser = configparser.ConfigParser(strict=False)
-            parser.read(colors_file)
-            if not parser.get("General", "ColorScheme", fallback=None):
-                return False, f"Look '{look_id}' has no ColorScheme id."
-            # Stay in whichever Light/Dark mode is active -- applying the
-            # Look's own (always dark) scheme here is what used to flip a
-            # Light desktop back to dark panels.
-            _kwrite("kdeglobals", "ReyOS", "Look", look_id)
-            rc = subprocess.run(["plasma-apply-colorscheme", _scheme_for(look_id, _is_light_mode())]).returncode
-
-            # Per-Look mouse pointer (reyos-looks ships a prebuilt XCursor
-            # theme per Look, ReyOS-Copper/-Crimson/-etc -- see assets/cursor/
-            # build-cursors.sh; everything but the pointer's own accent rim
-            # inherits from breeze_cursors, so this is the one "compact"
-            # cursor asset, not a full cursor-set redesign). kcminputrc is a
-            # per-user file (unlike the icons/decoration patches below), so
-            # this needs no /tmp staging or sudo helper -- same reasoning as
-            # plasma-apply-colorscheme/-wallpaperimage above.
-            cursor_theme = f"ReyOS-{look_id.capitalize()}"
-            if Path(f"/usr/share/icons/{cursor_theme}").is_dir():
-                subprocess.run(["plasma-apply-cursortheme", cursor_theme], capture_output=True)
-
-            # Accent-baked icons/window border/browser/terminal files.
-            _recolor_look_assets(look_id)
-
-            wallpaper_dir = look_dir / "wallpaper"
-            if wallpaper_dir.is_dir():
-                subprocess.run([
-                    "qdbus6", "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript",
-                    'var d = desktops();'
-                    'for (i = 0; i < d.length; i++) {'
-                    '    d[i].wallpaperPlugin = "org.kde.slideshow";'
-                    '    d[i].currentConfigGroup = ["Wallpaper", "org.kde.slideshow", "General"];'
-                    f'    d[i].writeConfig("SlidePaths", ["{wallpaper_dir}/"]);'
-                    '    d[i].writeConfig("SlideInterval", 1800);'
-                    '}'
-                ], capture_output=True)
-
-            # Every Look shares the same ReyOS keybinding scheme (SUPER-based
-            # workspace/window shortcuts) -- only the palette/wallpaper differ
-            # per look, so this file lives at LOOKS_DIR root, not per-look.
-            shortcuts_file = LOOKS_DIR / "shortcuts.conf"
-            if shortcuts_file.is_file():
-                for line in shortcuts_file.read_text().splitlines():
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    key_part, value = line.split("=", 1)
-                    component, _, action = key_part.partition(".")
-                    subprocess.run(["kwriteconfig6", "--file", "kglobalshortcutsrc",
-                                     "--group", component, "--key", action, value])
-                # Reloads kwin's own component only -- confirmed the same way
-                # apply_virtual_desktops() in reyos-apply-branding.sh notes
-                # config-file re-reads behave inconsistently for KWin, but this
-                # specific call is KWin's documented way to re-read
-                # kglobalshortcutsrc for its own global shortcuts.
-                subprocess.run(["qdbus6", "org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"], capture_output=True)
-
-            # Same lesson as applyLookAndFeel() above: plasmashell doesn't
-            # repaint panel/systray icons on its own just because kdeglobals
-            # changed underneath it -- a full restart is the only thing that
-            # reliably refreshed them in testing.
-            _write_panel_theme()
-            _restart_plasmashell_and_wait()
-            return rc == 0, (f"{look_id.capitalize()} applied." if rc == 0 else "Failed to apply color scheme.")
+            return apply_look_now(look_id)
 
         worker = ActionWorker(task)
         worker.finished_ok.connect(self.actionFinished.emit)
@@ -4738,6 +4664,89 @@ class Backend(QObject):
         self._run_action(task)
 
 
+def apply_look_now(look_id):
+    """Applies a Look (colors, cursor, accent-baked assets, wallpaper,
+    shortcuts, bar theme) for the current user. Shared by the Looks page
+    and `main.py --apply-look ID` (ReyOS Welcome's Look step)."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", look_id or ""):
+        return False, f"Unknown look: {look_id!r}"
+    look_dir = LOOKS_DIR / look_id
+    colors_file = look_dir / "colors.colors"
+    if not colors_file.is_file():
+        return False, f"Unknown look: {look_id}"
+
+    # plasma-apply-colorscheme only resolves a registered scheme name
+    # (looked up under /usr/share/color-schemes or the user's local
+    # copy) -- a full path is accepted but silently reduced to its
+    # last path component, which fails to resolve. Every look's
+    # ColorScheme id is shipped there too for exactly this reason.
+    parser = configparser.ConfigParser(strict=False)
+    parser.read(colors_file)
+    if not parser.get("General", "ColorScheme", fallback=None):
+        return False, f"Look '{look_id}' has no ColorScheme id."
+    # Stay in whichever Light/Dark mode is active -- applying the
+    # Look's own (always dark) scheme here is what used to flip a
+    # Light desktop back to dark panels.
+    _kwrite("kdeglobals", "ReyOS", "Look", look_id)
+    rc = subprocess.run(["plasma-apply-colorscheme", _scheme_for(look_id, _is_light_mode())]).returncode
+
+    # Per-Look mouse pointer (reyos-looks ships a prebuilt XCursor
+    # theme per Look, ReyOS-Copper/-Crimson/-etc -- see assets/cursor/
+    # build-cursors.sh; everything but the pointer's own accent rim
+    # inherits from breeze_cursors, so this is the one "compact"
+    # cursor asset, not a full cursor-set redesign). kcminputrc is a
+    # per-user file (unlike the icons/decoration patches below), so
+    # this needs no /tmp staging or sudo helper -- same reasoning as
+    # plasma-apply-colorscheme/-wallpaperimage above.
+    cursor_theme = f"ReyOS-{look_id.capitalize()}"
+    if Path(f"/usr/share/icons/{cursor_theme}").is_dir():
+        subprocess.run(["plasma-apply-cursortheme", cursor_theme], capture_output=True)
+
+    # Accent-baked icons/window border/browser/terminal files.
+    _recolor_look_assets(look_id)
+
+    wallpaper_dir = look_dir / "wallpaper"
+    if wallpaper_dir.is_dir():
+        subprocess.run([
+            "qdbus6", "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript",
+            'var d = desktops();'
+            'for (i = 0; i < d.length; i++) {'
+            '    d[i].wallpaperPlugin = "org.kde.slideshow";'
+            '    d[i].currentConfigGroup = ["Wallpaper", "org.kde.slideshow", "General"];'
+            f'    d[i].writeConfig("SlidePaths", ["{wallpaper_dir}/"]);'
+            '    d[i].writeConfig("SlideInterval", 1800);'
+            '}'
+        ], capture_output=True)
+
+    # Every Look shares the same ReyOS keybinding scheme (SUPER-based
+    # workspace/window shortcuts) -- only the palette/wallpaper differ
+    # per look, so this file lives at LOOKS_DIR root, not per-look.
+    shortcuts_file = LOOKS_DIR / "shortcuts.conf"
+    if shortcuts_file.is_file():
+        for line in shortcuts_file.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key_part, value = line.split("=", 1)
+            component, _, action = key_part.partition(".")
+            subprocess.run(["kwriteconfig6", "--file", "kglobalshortcutsrc",
+                             "--group", component, "--key", action, value])
+        # Reloads kwin's own component only -- confirmed the same way
+        # apply_virtual_desktops() in reyos-apply-branding.sh notes
+        # config-file re-reads behave inconsistently for KWin, but this
+        # specific call is KWin's documented way to re-read
+        # kglobalshortcutsrc for its own global shortcuts.
+        subprocess.run(["qdbus6", "org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"], capture_output=True)
+
+    # Same lesson as applyLookAndFeel() above: plasmashell doesn't
+    # repaint panel/systray icons on its own just because kdeglobals
+    # changed underneath it -- a full restart is the only thing that
+    # reliably refreshed them in testing.
+    _write_panel_theme()
+    _restart_plasmashell_and_wait()
+    return rc == 0, (f"{look_id.capitalize()} applied." if rc == 0 else "Failed to apply color scheme.")
+
+
 def main():
     # Kept for anything still calling main.py --reapply-look; the login
     # script itself runs the Qt-free looks.py directly.
@@ -4745,6 +4754,12 @@ def main():
         import looks
         looks.main()
         return
+    # ReyOS Welcome applies the Look picked during first-login setup after
+    # its branding step, without opening this window.
+    if len(sys.argv) == 3 and sys.argv[1] == "--apply-look":
+        ok, message = apply_look_now(sys.argv[2])
+        print(message, file=sys.stdout if ok else sys.stderr)
+        sys.exit(0 if ok else 1)
     if setproctitle is not None:
         setproctitle.setproctitle("reyos-control-center")
     app = QGuiApplication(sys.argv)

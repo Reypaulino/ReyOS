@@ -11,7 +11,7 @@ Kirigami.Page {
     ColumnLayout {
         anchors.centerIn: parent
         spacing: Kirigami.Units.largeSpacing * 2
-        width: parent.width * 0.7
+        width: Math.min(parent.width * 0.8, 560)
 
         Image {
             source: Qt.resolvedUrl("../assets/reyos-r-penguin-hq.png")
@@ -19,48 +19,61 @@ Kirigami.Page {
             smooth: true
             mipmap: true
             Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: 112
-            Layout.preferredHeight: 112
+            Layout.preferredWidth: 128
+            Layout.preferredHeight: 128
+            Accessible.ignored: true
         }
 
-        Controls.Label {
-            text: "ReyOS"
-            font.pointSize: 24
-            font.bold: true
-            color: ReyOSStyle.text
+        ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
             Layout.alignment: Qt.AlignHCenter
+            Controls.Label {
+                text: "Welcome to ReyOS"
+                font.pointSize: 26
+                font.bold: true
+                color: ReyOSStyle.text
+                Layout.alignment: Qt.AlignHCenter
+            }
+            Controls.Label {
+                text: "SIMPLE · SAFE · READY TO PLAY"
+                font.letterSpacing: 3
+                color: ReyOSStyle.accent
+                Layout.alignment: Qt.AlignHCenter
+            }
         }
 
         Controls.Label {
-            text: "SIMPLE · SAFE · READY TO PLAY"
-            font.letterSpacing: 2
-            color: ReyOSStyle.accent
-            Layout.alignment: Qt.AlignHCenter
-        }
-
-        Controls.Label {
-            text: "Let's pick the software you want — takes about a minute."
-            color: ReyOSStyle.text
-            opacity: 0.8
+            text: "Let's set up your computer: pick a look, choose your apps, and check your graphics driver and backups. It takes about two minutes."
+            color: ReyOSStyle.muted
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            Layout.alignment: Qt.AlignHCenter
             Layout.fillWidth: true
         }
 
-        Controls.Button {
+        ReyButton {
+            kind: "primary"
             text: "Get Started"
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Kirigami.Units.largeSpacing
-            highlighted: true
-            onClicked: applicationWindow().pageStack.push(Qt.resolvedUrl("SoftwarePage.qml"))
+            Layout.preferredWidth: 200
+            focus: true
+            onClicked: applicationWindow().pageStack.push(Qt.resolvedUrl("LookPage.qml"))
         }
 
-        Controls.Button {
-            text: "Skip for now"
-            flat: true
+        ReyButton {
+            kind: "link"
+            text: "Skip setup for now"
             Layout.alignment: Qt.AlignHCenter
             onClicked: applicationWindow().pageStack.push(Qt.resolvedUrl("ApplyingPage.qml"), { openUpdatesAfter: false })
         }
+    }
+
+    Controls.Label {
+        anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottomMargin: Kirigami.Units.largeSpacing
+        text: "You can open this again anytime from the app menu: ReyOS Welcome."
+        color: ReyOSStyle.muted
+        font.pointSize: 9
     }
 }

@@ -42,11 +42,21 @@ Kirigami.Page {
         spacing: Kirigami.Units.largeSpacing * 2
         width: parent.width * 0.7
 
-        Controls.BusyIndicator {
-            running: true
+        Image {
+            source: Qt.resolvedUrl("../assets/reyos-r-penguin-hq.png")
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
             Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: 64
-            Layout.preferredHeight: 64
+            Layout.preferredWidth: 96
+            Layout.preferredHeight: 96
+            Accessible.ignored: true
+        }
+
+        ReyOSProgressBar {
+            indeterminate: true
+            Layout.alignment: Qt.AlignHCenter
+            Layout.preferredWidth: 240
         }
 
         Controls.Label {
@@ -58,9 +68,11 @@ Kirigami.Page {
         }
 
         Controls.Label {
-            text: "This only takes a moment."
-            color: ReyOSStyle.text
-            opacity: 0.8
+            text: "Building your panels and applying your look. The screen may flicker once."
+            color: ReyOSStyle.muted
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+            Layout.fillWidth: true
             Layout.alignment: Qt.AlignHCenter
         }
     }

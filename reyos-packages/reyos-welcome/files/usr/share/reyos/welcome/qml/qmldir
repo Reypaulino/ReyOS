@@ -1,9 +1,16 @@
 module ReyOSWelcome
 singleton ReyOSStyle 1.0 ReyOSStyle.qml
 WelcomePage 1.0 WelcomePage.qml
-TimeRegionPage 1.0 TimeRegionPage.qml
+LookPage 1.0 LookPage.qml
 SoftwarePage 1.0 SoftwarePage.qml
+DriversPage 1.0 DriversPage.qml
+BackupPage 1.0 BackupPage.qml
 SummaryPage 1.0 SummaryPage.qml
 InstallPage 1.0 InstallPage.qml
 DonePage 1.0 DonePage.qml
+ApplyingPage 1.0 ApplyingPage.qml
 ReyOSProgressBar 1.0 ReyOSProgressBar.qml
+ReyButton 1.0 ReyButton.qml
+StepHeader 1.0 StepHeader.qml
+AppCard 1.0 AppCard.qml
+WizardPage 1.0 WizardPage.qml
