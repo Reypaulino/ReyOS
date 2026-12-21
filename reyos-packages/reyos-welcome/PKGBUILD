@@ -1,11 +1,11 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-welcome
 pkgver=3.3.3
-pkgrel=36
+pkgrel=37
 pkgdesc="ReyOS Welcome first-login setup wizard (Kirigami/QML) — post-install software picker"
 arch=('any')
 license=('MIT')
-depends=('pyside6' 'kirigami' 'discover' 'reyos-control-center-gui>=1.0.0-162')
+depends=('pyside6' 'kirigami' 'discover' 'reyos-control-center-gui>=1.0.0-163')
 source=()
 sha256sums=()
 install=reyos-welcome.install

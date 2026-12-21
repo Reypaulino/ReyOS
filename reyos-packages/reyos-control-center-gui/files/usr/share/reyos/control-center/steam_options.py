@@ -194,17 +194,30 @@ def apply(wanted):
 GPU_DETECT = "/usr/share/reyos/bin/reyos-gpu-detect"
 
 
+# Kernel-module packages per userspace family (the same pairing reyos-admin
+# install-apps enforces).
+_NVIDIA_FAMILIES = (
+    ("nvidia-580xx-utils", "lib32-nvidia-580xx-utils", {"nvidia-580xx-dkms"}),
+    ("nvidia-utils", "lib32-nvidia-utils",
+     {"nvidia-open-dkms", "nvidia-open", "nvidia-open-lts", "nvidia", "nvidia-lts", "nvidia-dkms"}),
+)
+
+
 def installed_nvidia_lib32(run=subprocess.run):
-    """The 32-bit NVIDIA library matching the installed NVIDIA userspace
-    driver ("lib32-nvidia-utils" / "lib32-nvidia-580xx-utils"), or None.
-    pacman -Qq: the real package, not one that only provides the name."""
-    for nv, lib32 in (("nvidia-580xx-utils", "lib32-nvidia-580xx-utils"),
-                      ("nvidia-utils", "lib32-nvidia-utils")):
-        try:
-            out = run(["pacman", "-Qq", "--", nv], capture_output=True, text=True, timeout=10).stdout
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if out.split() == [nv]:
+    """The 32-bit NVIDIA library matching the installed NVIDIA driver
+    ("lib32-nvidia-utils" / "lib32-nvidia-580xx-utils"), or None. Needs the
+    userspace package *and* a kernel module of the same family: leftover
+    nvidia-utils without a module doesn't count. Real package names only
+    (pacman -Qq lists installed packages, not names they provide)."""
+    try:
+        r = run(["pacman", "-Qq"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    installed = set(r.stdout.split())
+    for utils, lib32, modules in _NVIDIA_FAMILIES:
+        if utils in installed and installed & modules:
             return lib32
     return None
 

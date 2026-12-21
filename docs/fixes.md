@@ -2,11 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
-## 2026-12-21 — Steam no longer installs NVIDIA's 32-bit library without the NVIDIA driver (Control Center 1.0.0-163)
+## 2026-12-21 — Steam no longer installs NVIDIA's 32-bit library without the NVIDIA driver (Control Center 1.0.0-163, Welcome 3.3.3-37)
 
 - **Bug:** on an NVIDIA computer (Turing or newer) without the NVIDIA driver, Control Center > Gaming's Steam install added `lib32-nvidia-utils`, because `reyos-gpu-detect --lib32-vulkan` names it from the hardware alone. That pulls in `nvidia-utils`, which turns nouveau off while no NVIDIA kernel module is installed. When detection failed or the GPU was unknown, nothing was named and pacman picked a Vulkan provider itself.
 - **Fix:** `steam_options.vulkan_packages()`: NVIDIA's 32-bit library only next to an installed NVIDIA driver, from that driver's family; an NVIDIA card without the driver gets `lib32-vulkan-nouveau`; unknown hardware gets `lib32-vulkan-swrast` (allowed in `reyos-admin` since 162). Welcome 3.3.3-36 already follows the same rule.
-- **Tested:** `tests/test_steam_vulkan.py` (10).
+- "Driver installed" means the NVIDIA userspace package **and** a kernel module of the same family (leftover `nvidia-utils` alone doesn't count). `reyos-admin install-apps` enforces the same: NVIDIA libraries without a matching kernel-module package are refused. Welcome 3.3.3-37 uses Control Center's rule instead of its own copy.
+- **Tested:** `tests/test_steam_vulkan.py`, `tests/test_nvidia_install.py` (rewritten: it still tested the `pacman -Rdd` removal that install-apps no longer does), `tests/test_welcome_setup.py`: 68 pass.
 
 ## 2026-12-21 — Redesigned Welcome (reyos-welcome 3.3.3-36, Control Center 1.0.0-162)
 

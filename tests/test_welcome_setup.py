@@ -27,6 +27,17 @@ def load_welcome():
 
 W = load_welcome()
 
+_so_spec = importlib.util.spec_from_file_location("steam_options", ROOT / "reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/steam_options.py")
+STEAM_OPTIONS = importlib.util.module_from_spec(_so_spec)
+_so_spec.loader.exec_module(STEAM_OPTIONS)
+
+
+def fake_steam_options(detected, installed_lib32):
+    """Control Center's real vulkan_packages rule with faked detection."""
+    return types.SimpleNamespace(detected_lib32_vulkan=lambda: detected,
+                                 installed_nvidia_lib32=lambda: installed_lib32,
+                                 vulkan_packages=STEAM_OPTIONS.vulkan_packages)
+
 
 def write_look(root, look_id, name, accent, window="20,16,13"):
     d = root / look_id
@@ -249,7 +260,7 @@ class InstallPlanTest(unittest.TestCase):
                                          side_effect=pending if callable(pending) else (lambda: pending))
         with planner, pending_mock, mock.patch.object(W.InstallWorker, "_ensure_multilib"), \
              mock.patch.object(W.InstallWorker, "_wait_for_firstboot", return_value=wait), \
-             mock.patch.object(W, "_installed_nvidia_lib32", return_value=installed_lib32), \
+             mock.patch.object(W, "_steam_options", return_value=fake_steam_options(vk, installed_lib32)), \
              mock.patch.object(W.subprocess, "run", return_value=gpu):
             worker.run()
         return calls, results, messages

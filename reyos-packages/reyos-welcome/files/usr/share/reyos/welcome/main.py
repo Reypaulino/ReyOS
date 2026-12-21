@@ -160,15 +160,12 @@ def _firstboot_driver_pending():
     return _firstboot_state() != "none"
 
 
-def _installed_nvidia_lib32():
-    """The 32-bit NVIDIA library matching the installed NVIDIA userspace
-    driver, or None (same rule as Control Center's Steam install)."""
-    for nv, lib32 in (("nvidia-580xx-utils", "lib32-nvidia-580xx-utils"),
-                      ("nvidia-utils", "lib32-nvidia-utils")):
-        r = subprocess.run(["pacman", "-Qq", "--", nv], capture_output=True, text=True)
-        if r.stdout.split() == [nv]:
-            return lib32
-    return None
+def _steam_options():
+    # Control Center's Qt-free Steam helpers (reyos-control-center-gui >= 163).
+    if str(CONTROL_CENTER) not in sys.path:
+        sys.path.append(str(CONTROL_CENTER))
+    import steam_options
+    return steam_options
 
 
 def _gpu_diagnostics():
@@ -358,33 +355,19 @@ class InstallWorker(QThread):
                     driver_pkgs, driver_note = self._driver_plan(after_wait=waited == "done")
                     pkgs += driver_pkgs
                 if "steam" in pkgs:
-                    # Steam needs a 32-bit Vulkan driver. Without one pacman
-                    # picks a provider itself and has pulled in nvidia-utils
-                    # on non-NVIDIA machines, so ask for the matching one.
-                    try:
-                        detect = subprocess.run(["/usr/share/reyos/bin/reyos-gpu-detect", "--lib32-vulkan"],
-                                                capture_output=True, text=True, timeout=30)
-                        vk = detect.stdout.strip() if detect.returncode == 0 else ""
-                    except (OSError, subprocess.SubprocessError):
-                        vk = ""
-                    if not vk:
-                        # Unknown GPU or detection failed: name a provider
-                        # anyway (software Vulkan) so pacman never picks one.
-                        vk = "lib32-vulkan-swrast"
-                    elif vk.startswith("lib32-nvidia"):
-                        # NVIDIA's 32-bit library pulls in NVIDIA's userspace
-                        # driver, which switches nouveau off: only take it
-                        # with a driver that's installed or in this request,
-                        # and always from that driver's own family.
-                        installed = _installed_nvidia_lib32()
-                        if driver_pkgs:
-                            vk = ""  # the driver plan holds the matching one
-                        elif installed:
-                            vk = installed
-                        else:
-                            vk = "lib32-vulkan-nouveau"
-                    if vk:
-                        pkgs.insert(0, vk)
+                    # Steam's 32-bit Vulkan driver, by Control Center's rule
+                    # (steam_options): NVIDIA's library only next to an
+                    # installed NVIDIA driver of its family, nouveau for an
+                    # NVIDIA card without one, software Vulkan when unknown.
+                    so = _steam_options()
+                    detected = so.detected_lib32_vulkan()
+                    if driver_pkgs:
+                        # The driver plan holds NVIDIA's matching 32-bit
+                        # library; keep a hybrid's Intel/AMD one as well.
+                        vks = [detected] if detected and not detected.startswith("lib32-nvidia") else []
+                    else:
+                        vks = so.vulkan_packages(detected, so.installed_nvidia_lib32())
+                    pkgs = vks + pkgs
                 # reyos-admin installs them together with the system's
                 # pending updates in one transaction. The old `pacman -Sy`
                 # followed by `pacman -S <app>` was a partial upgrade, which

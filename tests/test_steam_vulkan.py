@@ -53,13 +53,21 @@ class DetectionTest(unittest.TestCase):
         self.assertEqual(S.detected_lib32_vulkan(boom), "")
         self.assertEqual(S.detected_lib32_vulkan(lambda *a, **k: types.SimpleNamespace(stdout="lib32-vulkan-radeon\n", returncode=0)), "lib32-vulkan-radeon")
 
+    def lookup(self, installed, rc=0):
+        return S.installed_nvidia_lib32(lambda argv, **k: types.SimpleNamespace(stdout="\n".join(installed), returncode=rc))
+
     def test_installed_family_lookup(self):
-        def run(argv, **k):
-            return types.SimpleNamespace(stdout="nvidia-utils\n" if argv[-1] == "nvidia-utils" else "")
-        self.assertEqual(S.installed_nvidia_lib32(run), "lib32-nvidia-utils")
-        def provides_only(argv, **k):  # another package that only provides the name
-            return types.SimpleNamespace(stdout="nvidia-open-beta-utils\n" if argv[-1] == "nvidia-utils" else "")
-        self.assertIsNone(S.installed_nvidia_lib32(provides_only))
+        self.assertEqual(self.lookup(["nvidia-utils", "nvidia-open-dkms"]), "lib32-nvidia-utils")
+        self.assertEqual(self.lookup(["nvidia-utils", "nvidia-lts"]), "lib32-nvidia-utils")
+        self.assertEqual(self.lookup(["nvidia-580xx-utils", "nvidia-580xx-dkms"]), "lib32-nvidia-580xx-utils")
+
+    def test_userspace_without_kernel_module_is_not_a_driver(self):
+        self.assertIsNone(self.lookup(["nvidia-utils"]))
+        self.assertIsNone(self.lookup(["nvidia-580xx-utils", "nvidia-open-dkms"]))  # families don't pair
+        self.assertIsNone(self.lookup([]))
+
+    def test_lookup_failure_is_no_driver(self):
+        self.assertIsNone(self.lookup(["nvidia-utils", "nvidia-open-dkms"], rc=1))
         self.assertIsNone(S.installed_nvidia_lib32(lambda *a, **k: (_ for _ in ()).throw(OSError())))
 
 

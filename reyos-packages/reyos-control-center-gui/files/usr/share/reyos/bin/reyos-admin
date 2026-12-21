@@ -211,6 +211,10 @@ def install_apps(args):
                                "nvidia", "nvidia-lts", "nvidia-dkms"}
                               if requested & modern else {"nvidia-580xx-dkms"})
             conflicts = existing & (opposite | (other - same_userspace))
+            # And only next to that kernel module: NVIDIA's userspace on its
+            # own (nvidia-utils) switches nouveau off with nothing to replace it.
+            need(existing & same_userspace, "NVIDIA's libraries need the matching NVIDIA driver installed "
+                 "first (Control Center > Drivers); no changes made")
         need(not conflicts, "different NVIDIA driver packages installed (" + ", ".join(sorted(conflicts))
              + "); review Drivers before a full transaction. No packages removed.")
     # The additional signed standard kernel headers are permitted only with
