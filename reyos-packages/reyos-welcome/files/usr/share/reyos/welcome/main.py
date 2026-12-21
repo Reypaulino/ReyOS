@@ -296,13 +296,16 @@ class BrandingWorker(QThread):
         self.look = look
 
     def run(self):
-        command = _branding_command(self.look)
-        log_path = Path.home() / ".cache" / "reyos" / "welcome-branding.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("a") as log:
-            log.write(f"\n=== branding requested {datetime.now().isoformat(timespec='seconds')} ===\n")
-            log.flush()
-            rc = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
+        try:
+            command = _branding_command(self.look)
+            log_path = Path.home() / ".cache" / "reyos" / "welcome-branding.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("a") as log:
+                log.write(f"\n=== branding requested {datetime.now().isoformat(timespec='seconds')} ===\n")
+                log.flush()
+                rc = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
+        except OSError:
+            rc = -1  # couldn't start or log: show the warning, don't hang
         self.finished_ok.emit(rc == 0, "" if rc == 0 else "Desktop setup finished with warnings.")
 
 
