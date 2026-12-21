@@ -124,14 +124,20 @@ def looks_info():
     return looks
 
 
+FIRSTBOOT_UNITS = ("reyos-nvidia-firstboot.timer", "reyos-nvidia-firstboot.service")
+SYSTEMD_UNIT_DIRS = (Path("/etc/systemd/system"), Path("/run/systemd/system"), Path("/usr/lib/systemd/system"))
+
+
 def _firstboot_state():
     """reyos-nvidia-firstboot (enabled by the installer on NVIDIA-only
     Turing+ machines) installs the driver on its own a couple of minutes after
     the first boot. Returns "none", "pending" (timer still due) or "running".
-    Anything that can't be confirmed counts as pending: Welcome must never
-    start a second driver install next to it."""
+    Only a confirmed answer counts as "none": Welcome must never start a
+    second driver install next to it."""
     if NVIDIA_FIRSTBOOT_DONE.exists():
         return "none"
+    if not any((d / unit).exists() for d in SYSTEMD_UNIT_DIRS for unit in FIRSTBOOT_UNITS):
+        return "none"  # not installed on this system at all
     def state(*args):
         r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=5)
         return r.stdout.strip()
@@ -143,11 +149,9 @@ def _firstboot_state():
         timer = state("is-active", "reyos-nvidia-firstboot.timer")
     except (OSError, subprocess.SubprocessError):
         return "pending"
-    if service not in ("inactive", "failed"):
-        return "pending"
-    # A missing unit prints nothing on stdout for is-enabled ("not-found" on
-    # newer systemd) and "inactive" for is-active.
-    if enabled in ("disabled", "masked", "masked-runtime", "not-found", "") and timer in ("inactive", "failed"):
+    # Units present: only an explicit "not enabled and not armed" is safe.
+    if (service in ("inactive", "failed") and enabled in ("disabled", "masked", "masked-runtime")
+            and timer in ("inactive", "failed")):
         return "none"
     return "pending"
 
@@ -247,6 +251,39 @@ class InfoWorker(QThread):
         self.ready.emit(self.fn())
 
 
+def _look_to_apply(chosen):
+    """The Look to re-apply after branding, or "". Branding sets the Copper
+    color scheme, so a non-Copper Look must be re-applied even when nothing
+    was picked (Skip, or Welcome reopened)."""
+    current = _current_look_id()
+    look = chosen if LOOK_ID_RE.fullmatch(chosen or "") else current
+    if (look == "copper" and current == "copper") or not (LOOKS_DIR / look / "colors.colors").is_file():
+        return ""
+    return look
+
+
+def _branding_command(look):
+    """Branding, the optional KDE customization, then the Look through
+    Control Center's own code -- one sequence, so nothing that runs after
+    it (Check for Updates) can race the Look."""
+    branding = "/usr/share/reyos/bin/reyos-apply-branding.sh"
+    custom = (Path.home() / ".config" / "reyos-kde-customization-requested").exists()
+    if not custom and not look:
+        return [branding]
+    chain = branding
+    if custom:
+        chain += (" && /usr/share/reyos/kde/reyos-apply-customization.sh"
+                  " && rm -f ~/.config/reyos-kde-customization-requested")
+    if not look:
+        return ["/bin/bash", "-c", chain]
+    # The Look id travels as a positional argument ($1), never inside the script.
+    script = ("{ " + chain + "; }; rc=$?; "
+              "echo \"=== applying Look $1 ===\"; "
+              f"/usr/bin/python3 {CONTROL_CENTER / 'main.py'} --apply-look \"$1\"; "
+              "exit $rc")
+    return ["/bin/bash", "-c", script, "reyos-welcome-branding", look]
+
+
 class BrandingWorker(QThread):
     """Runs the same branding command apply_branding_on_exit used to fire
     detached — but synchronously, so the UI can show real progress instead
@@ -254,14 +291,12 @@ class BrandingWorker(QThread):
     desktop for up to ~90s with no indication anything is happening."""
     finished_ok = Signal(bool, str)
 
+    def __init__(self, look=""):
+        super().__init__()
+        self.look = look
+
     def run(self):
-        customization_request = Path.home() / ".config" / "reyos-kde-customization-requested"
-        command = ["/usr/share/reyos/bin/reyos-apply-branding.sh"]
-        if customization_request.exists():
-            command = ["/bin/bash", "-c",
-                       "/usr/share/reyos/bin/reyos-apply-branding.sh && "
-                       "/usr/share/reyos/kde/reyos-apply-customization.sh && "
-                       "rm -f ~/.config/reyos-kde-customization-requested"]
+        command = _branding_command(self.look)
         log_path = Path.home() / ".cache" / "reyos" / "welcome-branding.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a") as log:
@@ -311,19 +346,28 @@ class InstallWorker(QThread):
                 # 32-bit part depends on it) and right before the privileged
                 # transaction: the first-boot install may have started.
                 waited = self._wait_for_firstboot()
+                if waited == "timeout":
+                    self.finished_ok.emit(False, "ReyOS's automatic NVIDIA driver install is still running, so nothing was installed. Restart later and open ReyOS Welcome again.")
+                    return
                 if driver_pkgs:
                     pkgs = [p for p in pkgs if p not in driver_pkgs]
-                    driver_pkgs, driver_note = self._driver_plan()
-                    if waited and not driver_pkgs:
-                        driver_note = "background"  # it just installed the driver itself
+                    driver_pkgs, driver_note = self._driver_plan(after_wait=waited == "done")
                     pkgs += driver_pkgs
                 if "steam" in pkgs:
                     # Steam needs a 32-bit Vulkan driver. Without one pacman
                     # picks a provider itself and has pulled in nvidia-utils
                     # on non-NVIDIA machines, so ask for the matching one.
-                    vk = subprocess.run(["/usr/share/reyos/bin/reyos-gpu-detect", "--lib32-vulkan"],
-                                        capture_output=True, text=True).stdout.strip()
-                    if vk.startswith("lib32-nvidia"):
+                    try:
+                        detect = subprocess.run(["/usr/share/reyos/bin/reyos-gpu-detect", "--lib32-vulkan"],
+                                                capture_output=True, text=True, timeout=30)
+                        vk = detect.stdout.strip() if detect.returncode == 0 else ""
+                    except (OSError, subprocess.SubprocessError):
+                        vk = ""
+                    if not vk:
+                        # Unknown GPU or detection failed: name a provider
+                        # anyway (software Vulkan) so pacman never picks one.
+                        vk = "lib32-vulkan-swrast"
+                    elif vk.startswith("lib32-nvidia"):
                         # NVIDIA's 32-bit library pulls in NVIDIA's userspace
                         # driver, which switches nouveau off: only take it
                         # with a driver that's installed or in this request,
@@ -372,8 +416,11 @@ class InstallWorker(QThread):
 
             if driver_pkgs:
                 self.finished_ok.emit(True, "All done! Restart once so the NVIDIA driver takes over.")
+            elif driver_note == "installed-by-firstboot":
+                self.finished_ok.emit(True, "All done! ReyOS installed the NVIDIA driver automatically. Restart once so it takes over.")
             elif driver_note == "background":
-                self.finished_ok.emit(True, "All done! ReyOS is installing the NVIDIA driver in the background; restart when it's finished.")
+                done = "Your apps are installed. " if (self.pacman_groups or self.flatpak_ids) else ""
+                self.finished_ok.emit(True, done + "ReyOS's automatic NVIDIA driver setup hasn't finished yet, so Welcome left the driver to it. Restart later; if Control Center > Drivers still shows it missing, install it there.")
             elif driver_note:
                 done = "Your apps were installed, but the" if (self.pacman_groups or self.flatpak_ids) else "The"
                 self.finished_ok.emit(False, f"{done} NVIDIA driver was not installed: {driver_note}. You can install it from Control Center > Drivers.")
@@ -382,24 +429,38 @@ class InstallWorker(QThread):
         except Exception as e:
             self.finished_ok.emit(False, str(e))
 
-    def _driver_plan(self):
+    def _driver_plan(self, after_wait=False):
         if _firstboot_driver_pending():
             return [], "background"
         try:
             return nvidia_install_plan(), ""
         except Exception as exc:
+            # Right after the first-boot service finished, "nothing missing"
+            # means it installed the driver; any other refusal stays an error.
+            if after_wait:
+                try:
+                    if _gpu_diagnostics().probe().get("expectedPackagesPresent"):
+                        return [], "installed-by-firstboot"
+                except Exception:
+                    pass
             return [], str(exc).rstrip(".")
 
-    def _wait_for_firstboot(self, timeout=1800):
+    # reyos-nvidia-firstboot.service allows itself 3 hours.
+    FIRSTBOOT_WAIT = 3 * 3600 + 600
+
+    def _wait_for_firstboot(self):
         """Both installs take pacman's lock; if the first-boot driver
-        install is running, let it finish instead of failing on the lock."""
+        install is running, let it finish instead of failing on the lock.
+        Returns "none" (wasn't running), "done" or "timeout"."""
         waited = 0
-        while _firstboot_state() == "running" and waited < timeout:
+        while _firstboot_state() == "running":
+            if waited >= self.FIRSTBOOT_WAIT:
+                return "timeout"
             if waited == 0:
                 self.progress.emit("Waiting for ReyOS to finish installing the NVIDIA driver...")
             time.sleep(5)
             waited += 5
-        return waited > 0
+        return "done" if waited else "none"
 
     def _ensure_multilib(self):
         conf = Path("/etc/pacman.conf").read_text()
@@ -436,11 +497,17 @@ class Backend(QObject):
         self.chosen_look = ""
 
     def shutdown(self):
-        # A QThread destroyed while running aborts the process (window closed
-        # or Skip finished while a probe was still going).
-        for worker in (self._driver_worker, self._backup_worker):
+        # A QThread destroyed while running aborts the process. Every worker
+        # ends on its own (probes have subprocess timeouts; install and
+        # branding run to completion), so wait for them after the window is
+        # gone rather than cut them off.
+        for worker in (self._driver_worker, self._backup_worker, self._worker, self._branding_worker):
             if worker is not None and worker.isRunning():
-                worker.wait(15000)
+                worker.wait()
+
+    @Slot(result=bool)
+    def installing(self):
+        return self._worker is not None and self._worker.isRunning()
 
     @Slot(result="QVariantList")
     def looks(self):
@@ -451,22 +518,6 @@ class Backend(QObject):
         # Applied after branding (which resets the color scheme to Copper),
         # by Control Center's own Look code -- see applyChosenLook().
         self.chosen_look = look_id if LOOK_ID_RE.fullmatch(look_id or "") else ""
-
-    def applyChosenLook(self):
-        # Branding sets the Copper color scheme, so a non-Copper Look must be
-        # re-applied even when nothing was picked (Skip, or Welcome reopened).
-        current = _current_look_id()
-        look = self.chosen_look or current
-        if (look == "copper" and current == "copper") or not (LOOKS_DIR / look / "colors.colors").is_file():
-            return
-        log_path = Path.home() / ".cache" / "reyos" / "welcome-branding.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("a") as log:
-            log.write(f"=== applying Look {look} ===\n")
-            log.flush()
-            subprocess.Popen(["/usr/bin/python3", str(CONTROL_CENTER / "main.py"), "--apply-look", look],
-                             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             start_new_session=True)
 
     @Slot()
     def refreshDriverStatus(self):
@@ -500,10 +551,7 @@ class Backend(QObject):
         if self.branding_started:
             return
         self.branding_started = True
-        self._branding_worker = BrandingWorker()
-        # Branding resets the color scheme to Copper, so the Look picked in
-        # the Look step is applied after it (detached; Welcome quits next).
-        self._branding_worker.finished_ok.connect(lambda _ok, _msg: self.applyChosenLook())
+        self._branding_worker = BrandingWorker(_look_to_apply(self.chosen_look))
         self._branding_worker.finished_ok.connect(self.brandingFinished.emit)
         self._branding_worker.start()
 
@@ -516,7 +564,9 @@ class Backend(QObject):
         env = os.environ.copy()
         env["REYOS_CC_INITIAL_PAGE"] = "UpdatesPage.qml"
         # Avoid presenting a stale Control Center window when this action is used repeatedly.
-        subprocess.run(["pkill", "-f", "python3 /usr/share/reyos/control-center/main.py"],
+        # Anchored: only a plain Control Center window, never a running
+        # `main.py --apply-look`.
+        subprocess.run(["pkill", "-f", "^python3 /usr/share/reyos/control-center/main.py$"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.Popen(
             ["setsid", "python3", "/usr/share/reyos/control-center/main.py"],
@@ -587,10 +637,7 @@ def apply_branding_on_exit(backend):
     if backend.branding_started:
         return
     backend.branding_started = True
-    customization_request = Path.home() / ".config" / "reyos-kde-customization-requested"
-    command = ["/usr/share/reyos/bin/reyos-apply-branding.sh"]
-    if customization_request.exists():
-        command = ["/bin/bash", "-c", "/usr/share/reyos/bin/reyos-apply-branding.sh && /usr/share/reyos/kde/reyos-apply-customization.sh && rm -f ~/.config/reyos-kde-customization-requested"]
+    command = _branding_command(_look_to_apply(backend.chosen_look))
     log_path = Path.home() / ".cache" / "reyos" / "welcome-branding.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a") as log:

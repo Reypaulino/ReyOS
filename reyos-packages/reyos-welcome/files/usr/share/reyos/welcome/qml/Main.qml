@@ -32,6 +32,14 @@ Kirigami.ApplicationWindow {
         function onDriverStatusReady(status) { appWindow.driverStatus = status; appWindow.installNvidia = status.offer }
         function onBackupStatusReady(status) { appWindow.backupStatus = status }
     }
+    // Closing mid-install would leave the install running unseen.
+    onClosing: (close) => {
+        if (backend.installing()) {
+            close.accepted = false
+            showPassiveNotification("Please wait: ReyOS is still installing. This window closes on its own when you press Finish.")
+        }
+    }
+
     Component.onCompleted: {
         backend.refreshDriverStatus()
         backend.refreshBackupStatus()

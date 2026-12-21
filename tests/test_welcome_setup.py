@@ -75,45 +75,74 @@ class LooksTest(unittest.TestCase):
 
 
 class ApplyLookTest(unittest.TestCase):
-    """Branding resets the color scheme to Copper; the Look must follow it."""
+    """Branding resets the color scheme to Copper; the Look must follow it,
+    inside the same command sequence."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.looks = Path(self.tmp.name)
+        self.looks = Path(self.tmp.name) / "looks"
         for i in ("copper", "crimson", "forest"):
             write_look(self.looks, i, i, "1,1,1")
+        self.home = Path(self.tmp.name) / "home"
+        (self.home / ".config").mkdir(parents=True)
         self.addCleanup(self.tmp.cleanup)
 
-    def applied(self, chosen, current):
-        backend = W.Backend()
-        backend.chooseLook(chosen)
+    def look(self, chosen, current):
         with mock.patch.object(W, "LOOKS_DIR", self.looks), \
-             mock.patch.object(W, "_current_look_id", return_value=current), \
-             mock.patch.object(W.subprocess, "Popen") as popen, \
-             mock.patch.object(W.Path, "home", return_value=Path(self.tmp.name)):
-            backend.applyChosenLook()
-        if not popen.called:
-            return None
-        argv = popen.call_args.args[0]
-        self.assertEqual(argv[:3], ["/usr/bin/python3", str(W.CONTROL_CENTER / "main.py"), "--apply-look"])
-        return argv[3]
+             mock.patch.object(W, "_current_look_id", return_value=current):
+            return W._look_to_apply(chosen)
 
     def test_picked_look_is_applied(self):
-        self.assertEqual(self.applied("forest", "copper"), "forest")
+        self.assertEqual(self.look("forest", "copper"), "forest")
 
     def test_copper_on_copper_does_nothing(self):
-        self.assertIsNone(self.applied("copper", "copper"))
-        self.assertIsNone(self.applied("", "copper"))
+        self.assertEqual(self.look("copper", "copper"), "")
+        self.assertEqual(self.look("", "copper"), "")
 
     def test_back_to_copper_from_another_look(self):
-        self.assertEqual(self.applied("copper", "crimson"), "copper")
+        self.assertEqual(self.look("copper", "crimson"), "copper")
 
     def test_skip_keeps_existing_look(self):
-        self.assertEqual(self.applied("", "crimson"), "crimson")
+        self.assertEqual(self.look("", "crimson"), "crimson")
 
-    def test_invalid_choice_is_ignored(self):
-        self.assertIsNone(self.applied("../evil", "copper"))
-        self.assertIsNone(self.applied("missing", "copper"))
+    def test_invalid_choice_falls_back_to_current(self):
+        self.assertEqual(self.look("../evil", "copper"), "")
+        self.assertEqual(self.look("missing", "copper"), "")
+        self.assertEqual(self.look("$(rm -rf ~)", "crimson"), "crimson")
+
+    def command(self, look, custom=False):
+        if custom:
+            (self.home / ".config" / "reyos-kde-customization-requested").touch()
+        with mock.patch.object(W.Path, "home", return_value=self.home):
+            return W._branding_command(look)
+
+    def test_branding_only(self):
+        self.assertEqual(self.command(""), ["/usr/share/reyos/bin/reyos-apply-branding.sh"])
+
+    def test_look_runs_after_branding_as_argument(self):
+        cmd = self.command("forest")
+        self.assertEqual(cmd[:2], ["/bin/bash", "-c"])
+        self.assertEqual(cmd[3:], ["reyos-welcome-branding", "forest"])
+        script = cmd[2]
+        self.assertNotIn("forest", script)
+        self.assertLess(script.index("reyos-apply-branding.sh"), script.index("--apply-look"))
+        self.assertIn('--apply-look "$1"', script)
+
+    def test_look_after_customization(self):
+        script = self.command("crimson", custom=True)[2]
+        self.assertLess(script.index("reyos-apply-customization.sh"), script.index("--apply-look"))
+
+    def test_branding_and_look_run_for_real(self):
+        # Run the generated script with stand-in tools: order and exit code.
+        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir.mkdir()
+        log = Path(self.tmp.name) / "order"
+        cmd = self.command("forest")
+        script = cmd[2].replace("/usr/share/reyos/bin/reyos-apply-branding.sh", f"echo branding >> {log}; false") \
+                       .replace(f"/usr/bin/python3 {W.CONTROL_CENTER / 'main.py'}", f"echo look >> {log}; echo")
+        rc = subprocess.run(["/bin/bash", "-c", script, cmd[3], cmd[4]], capture_output=True, text=True)
+        self.assertEqual(log.read_text().split(), ["branding", "look"])
+        self.assertEqual(rc.returncode, 1)  # branding's warning still reported
 
 
 class DriverStatusTest(unittest.TestCase):
@@ -158,7 +187,7 @@ class DriverStatusTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Already installed"):
                 W.nvidia_install_plan()
 
-    def firstboot(self, states, done=False, error=None):
+    def firstboot(self, states, done=False, error=None, installed=True):
         def run(argv, **kw):
             if error:
                 raise error
@@ -167,14 +196,20 @@ class DriverStatusTest(unittest.TestCase):
             marker = Path(d) / "done"
             if done:
                 marker.touch()
+            units = Path(d) / "units"
+            units.mkdir()
+            if installed:
+                (units / "reyos-nvidia-firstboot.timer").touch()
             with mock.patch.object(W, "NVIDIA_FIRSTBOOT_DONE", marker), \
+                 mock.patch.object(W, "SYSTEMD_UNIT_DIRS", (units,)), \
                  mock.patch.object(W.subprocess, "run", side_effect=run):
                 return W._firstboot_state()
 
     def test_firstboot_states(self):
         idle = {("is-active", "service"): "inactive", ("is-enabled", "timer"): "disabled", ("is-active", "timer"): "inactive"}
         self.assertEqual(self.firstboot(idle), "none")
-        self.assertEqual(self.firstboot({**idle, ("is-enabled", "timer"): ""}), "none")        # unit not installed
+        self.assertEqual(self.firstboot({**idle, ("is-enabled", "timer"): ""}), "pending")     # unit there, no answer
+        self.assertEqual(self.firstboot({}, installed=False), "none")                          # not installed at all
         self.assertEqual(self.firstboot({**idle, ("is-enabled", "timer"): "enabled"}), "pending")
         self.assertEqual(self.firstboot({**idle, ("is-enabled", "timer"): "enabled-runtime"}), "pending")
         self.assertEqual(self.firstboot({**idle, ("is-active", "timer"): "active"}), "pending")  # disabled but armed
@@ -191,7 +226,7 @@ class InstallPlanTest(unittest.TestCase):
     """Driver packages join the app transaction; no duplicate or second 32-bit driver."""
 
     def run_worker(self, groups, nvidia, plan=None, vk="lib32-vulkan-radeon", plan_error=None,
-                   pending=False, installed_lib32=None):
+                   pending=False, installed_lib32=None, wait="none"):
         worker = W.InstallWorker(groups, "", nvidia)
         calls, messages = [], []
         worker._run = lambda cmd: calls.append(cmd) or 0
@@ -201,11 +236,11 @@ class InstallPlanTest(unittest.TestCase):
         planner = mock.patch.object(W, "nvidia_install_plan",
                                     side_effect=plan_error) if plan_error else \
             mock.patch.object(W, "nvidia_install_plan", return_value=list(plan or []))
-        gpu = types.SimpleNamespace(stdout=vk + "\n")
+        gpu = types.SimpleNamespace(stdout=vk + "\n", returncode=0)
         pending_mock = mock.patch.object(W, "_firstboot_driver_pending",
                                          side_effect=pending if callable(pending) else (lambda: pending))
         with planner, pending_mock, mock.patch.object(W.InstallWorker, "_ensure_multilib"), \
-             mock.patch.object(W.InstallWorker, "_wait_for_firstboot", return_value=False), \
+             mock.patch.object(W.InstallWorker, "_wait_for_firstboot", return_value=wait), \
              mock.patch.object(W, "_installed_nvidia_lib32", return_value=installed_lib32), \
              mock.patch.object(W.subprocess, "run", return_value=gpu):
             worker.run()
@@ -259,7 +294,7 @@ class InstallPlanTest(unittest.TestCase):
         self.assertFalse(any(p.startswith(("nvidia", "lib32-nvidia")) for p in pkgs), pkgs)
         self.assertIn("lib32-vulkan-nouveau", pkgs)
         self.assertTrue(results[0][0])
-        self.assertIn("background", results[0][1])
+        self.assertIn("hasn't finished", results[0][1])
 
     def test_steam_on_nvidia_without_driver_uses_nouveau(self):
         calls, _, _ = self.run_worker(["steam"], False, vk="lib32-nvidia-utils")
@@ -281,6 +316,33 @@ class InstallPlanTest(unittest.TestCase):
             backend.startInstall([], False)
         worker.assert_not_called()
         self.assertEqual(len(done), 1)
+
+
+class InstallEdgeTest(InstallPlanTest):
+    def test_unknown_gpu_names_software_vulkan(self):
+        calls, _, _ = self.run_worker(["steam"], False, vk="")
+        self.assertEqual(calls[0][4:], ["lib32-vulkan-swrast", "steam"])
+
+    def test_waiting_timeout_installs_nothing(self):
+        calls, results, _ = self.run_worker(["btop"], True, ["nvidia-open-dkms", "nvidia-utils"], wait="timeout")
+        self.assertEqual(calls, [])
+        self.assertFalse(results[0][0])
+
+    def test_after_wait_driver_present_is_success(self):
+        gd = types.SimpleNamespace(probe=lambda: {"expectedPackagesPresent": True})
+        with mock.patch.object(W, "_gpu_diagnostics", return_value=gd):
+            # Planned before the wait; after it, nothing is missing any more.
+            calls, results, _ = self.run_worker([], True, plan_error=[["nvidia-open-dkms", "nvidia-utils"], ValueError("No supported missing NVIDIA driver")], wait="done")
+        self.assertEqual(calls, [])
+        self.assertTrue(results[0][0])
+        self.assertIn("installed the NVIDIA driver automatically", results[0][1])
+
+    def test_after_wait_real_error_stays_error(self):
+        gd = types.SimpleNamespace(probe=lambda: {"expectedPackagesPresent": False})
+        with mock.patch.object(W, "_gpu_diagnostics", return_value=gd):
+            calls, results, _ = self.run_worker([], True, plan_error=[["nvidia-open-dkms", "nvidia-utils"], ValueError("Different NVIDIA packages")], wait="done")
+        self.assertFalse(results[0][0])
+        self.assertIn("Different NVIDIA packages", results[0][1])
 
 
 class BackupStatusTest(unittest.TestCase):

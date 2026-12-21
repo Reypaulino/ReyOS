@@ -146,7 +146,7 @@ APP_PACKAGES = {
     "umu-launcher", "python-pefile",
     # ReyOS Scan (Control Center > Security, ReyOS Games): on-demand malware scans.
     "clamav",
-    "lib32-vulkan-intel", "lib32-vulkan-radeon", "lib32-vulkan-nouveau",
+    "lib32-vulkan-intel", "lib32-vulkan-radeon", "lib32-vulkan-nouveau", "lib32-vulkan-swrast",
     # The NVIDIA driver is built per kernel; the LTS backup kernel (reyos-boot) needs its headers.
     "linux-lts-headers", "linux-headers",
     # Remote Play (Gaming page, ReyOS Games): Sunshine from ReyOS's repo, vainfo
