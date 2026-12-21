@@ -37,6 +37,9 @@ PROTECTED_PKGS = {
 
 
 PKG_CACHE = Path("/var/cache/pacman/pkg")
+# 32-bit Vulkan drivers ReyOS installs for Steam (steam_options.vulkan_packages).
+LIB32_VULKAN = {"lib32-vulkan-intel", "lib32-vulkan-radeon", "lib32-vulkan-nouveau",
+                "lib32-vulkan-swrast", "lib32-nvidia-utils", "lib32-nvidia-580xx-utils"}
 
 
 def is_system_package(pkg):
@@ -217,6 +220,17 @@ def install_apps(args):
                  "first (Control Center > Drivers); no changes made")
         need(not conflicts, "different NVIDIA driver packages installed (" + ", ".join(sorted(conflicts))
              + "); review Drivers before a full transaction. No packages removed.")
+    # Steam needs a 32-bit Vulkan driver. Named in the request, or already
+    # installed; otherwise pacman would pick a provider itself (it has pulled
+    # in nvidia-utils on non-NVIDIA machines).
+    if "steam" in requested and not requested & LIB32_VULKAN:
+        try:
+            inventory = subprocess.run(["/usr/bin/pacman", "-Qq"], capture_output=True,
+                                       text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            raise Refused("could not check for a 32-bit Vulkan driver; no changes made")
+        need(inventory.returncode == 0 and set(inventory.stdout.split()) & LIB32_VULKAN,
+             "Steam needs its 32-bit Vulkan driver named in the same request; no changes made")
     # The additional signed standard kernel headers are permitted only with
     # a complete supported DKMS family, not as a general new admin action.
     if "linux-headers" in requested:

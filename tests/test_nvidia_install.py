@@ -82,5 +82,35 @@ class NvidiaGuard(unittest.TestCase):
             self.assertEqual(admin.install_apps(["lib32-vulkan-swrast", "steam"]), 0)
 
 
+class SteamProviderGuard(unittest.TestCase):
+    def install(self, request, installed, rc=0):
+        calls = []
+        def run(cmd, **kw):
+            assert cmd == ["/usr/bin/pacman", "-Qq"], cmd
+            return subprocess.CompletedProcess(cmd, rc, stdout="".join(p + "\n" for p in installed), stderr="")
+        with mock.patch.object(admin.subprocess, "run", run), \
+             mock.patch.object(admin, "install_with_updates", lambda p: calls.append(tuple(p)) or 0):
+            try:
+                return admin.install_apps(request), calls
+            except admin.Refused as e:
+                return str(e), calls
+
+    def test_bare_steam_refused_on_clean_system(self):
+        msg, calls = self.install(["steam", "gamemode"], set())
+        self.assertIn("32-bit Vulkan driver", msg)
+        self.assertEqual(calls, [])
+
+    def test_bare_steam_refused_when_inventory_fails(self):
+        msg, calls = self.install(["steam"], {"lib32-vulkan-intel"}, rc=1)
+        self.assertIn("32-bit Vulkan driver", msg)
+
+    def test_bare_steam_ok_with_installed_provider(self):
+        self.assertEqual(self.install(["steam"], {"lib32-vulkan-radeon"})[0], 0)
+
+    def test_named_provider_ok(self):
+        for vk in ("lib32-vulkan-swrast", "lib32-vulkan-nouveau", "lib32-vulkan-intel"):
+            self.assertEqual(self.install([vk, "steam"], set())[0], 0, vk)
+
+
 if __name__ == "__main__":
     unittest.main()
