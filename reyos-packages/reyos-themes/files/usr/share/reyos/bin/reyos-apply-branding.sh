@@ -166,6 +166,11 @@ apply_panel_opacity() {
   local id
   for id in $(awk '/^\[Containments\]\[[0-9]+\]$/{gsub(/[^0-9]/,"",$0); id=$0} /^location=[34]$/{print id}' "$CONFIG_FILE"); do
     kwriteconfig6 --file plasma-org.kde.plasma.desktop-appletsrc --group Containments --group "$id" --group General --key opacityMode Translucent
+    # Flat bars, edge to edge: Plasma 6 ignores panel.floating=false from the
+    # layout script (the dock still came up floating, smaller and inset --
+    # seen in the VM 2026-12-21), so write it where Plasma keeps it, before
+    # the plasmashell restart at the end.
+    kwriteconfig6 --file plasmashellrc --group PlasmaViews --group "Panel $id" --key floating 0
   done
 }
 
