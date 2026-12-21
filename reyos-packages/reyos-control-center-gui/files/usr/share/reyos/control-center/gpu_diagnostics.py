@@ -180,7 +180,29 @@ def classify(gpus, query=_query, kernel=None):
     return info
 
 
-def install_plan(info, query=_query):
+KERNEL_RELEASE = {"linux": re.compile(r"^\d+\.\d+(\.\d+)?-arch\d+-\d+$"),
+                  "linux-lts": re.compile(r"^\d+\.\d+(\.\d+)?-\d+-lts$")}
+
+
+def running_kernel_package(query=_query, release=None):
+    """The package that provides the running kernel: "linux", "linux-lts",
+    something else, or None if it can't be told."""
+    release = release or os.uname().release
+    if not re.fullmatch(r"[0-9A-Za-z._+-]{1,64}", release) or release in (".", ".."):
+        return None
+    owner = query(["/usr/bin/pacman", "-Qqo", "/usr/lib/modules/" + release + "/vmlinuz"])
+    if owner is not None and owner.returncode == 0 and owner.stdout.strip():
+        return owner.stdout.split()[0]
+    # Kernel updated but not restarted yet: its module folder is gone. Arch's
+    # own release naming tells the standard and LTS kernels apart.
+    if owner is not None and not Path("/usr/lib/modules/" + release).exists():
+        for name, pattern in KERNEL_RELEASE.items():
+            if pattern.match(release):
+                return name
+    return None
+
+
+def install_plan(info, query=_query, release=None):
     """Only existing supported package families; use effective repo/kernel data."""
     if not info.get("needsNvidiaDriver"):
         raise ValueError(info.get("nvidiaDriverDetail") or "No supported missing NVIDIA driver detected.")
@@ -192,6 +214,11 @@ def install_plan(info, query=_query):
     kernels = [name for name in ("linux", "linux-lts") if name in names]
     if not kernels:
         raise ValueError("No supported ReyOS standard/LTS kernel package found; review kernel headers before installing NVIDIA.")
+    running = running_kernel_package(query, release)
+    if running not in kernels:
+        raise ValueError("The running kernel (" + (release or os.uname().release)
+                         + ") is not ReyOS's standard or LTS kernel, so a driver module for it can't be "
+                         "guaranteed. Start ReyOS with the standard or LTS kernel, then install; no installation started.")
     legacy = info["nvidiaLegacy"]
     pkgs = list(LEGACY if legacy else OPEN)
     if "multilib" in repos.stdout.split():
