@@ -141,7 +141,7 @@ shortcuts_still_bound() {
 apply_panel_layout() {
   # Use Plasma's stable scripting API; saved containment IDs vary per user and
   # caused fresh installs to restore the legacy panel template.
-  qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'var e=panels(); for(var p=e.length-1;p>=0;--p){e[p].remove();} '"$(cat /usr/share/reyos/panels/top-panel.js)"' var b=new Panel; b.location="bottom"; b.height=40; b.floating=false; b.immutability=3; var l=b.addWidget("org.kde.plasma.kickoff"); l.currentConfigGroup=["General"]; l.writeConfig("icon","reyos-launcher"); var it=b.addWidget("org.kde.plasma.icontasks"); it.currentConfigGroup=["General"]; it.writeConfig("launchers","applications:systemsettings.desktop,applications:org.kde.discover.desktop,applications:reyos-control-center.desktop,applications:org.kde.dolphin.desktop,applications:reyos-browser.desktop");' >/dev/null 2>&1
+  qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript 'var e=panels(); for(var p=e.length-1;p>=0;--p){e[p].remove();} '"$(cat /usr/share/reyos/panels/top-panel.js)"' var b=new Panel; b.location="bottom"; b.height=40; b.floating=false; b.immutability=3; var l=b.addWidget("org.kde.plasma.kickoff"); l.currentConfigGroup=["General"]; l.writeConfig("icon","reyos-launcher"); var it=b.addWidget("org.kde.plasma.icontasks"); it.currentConfigGroup=["General"]; it.writeConfig("launchers","applications:systemsettings.desktop,applications:org.kde.discover.desktop,applications:reyos-control-center.desktop,applications:reyos-browser.desktop,applications:com.reyos.FileExplorer.desktop,applications:com.reyos.Terminal.desktop"); b.addWidget("org.reyos.workspacedots");' >/dev/null 2>&1
 }
 
 apply_panel_opacity() {

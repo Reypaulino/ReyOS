@@ -27,7 +27,6 @@ top.location = "top";
 top.height = 30;
 top.floating = false;
 top.immutability = 1;
-top.addWidget("org.reyos.workspacedots");
 top.addWidget("org.kde.plasma.panelspacer");
 var clock = top.addWidget("org.kde.plasma.digitalclock");
 clock.currentConfigGroup = ["Appearance"];
@@ -50,6 +49,7 @@ launcher.currentConfigGroup = ["General"];
 launcher.writeConfig("icon", "reyos-launcher");
 var iconTasks = bottom.addWidget("org.kde.plasma.icontasks");
 iconTasks.currentConfigGroup = ["General"];
-iconTasks.writeConfig("launchers", "applications:systemsettings.desktop,applications:org.kde.discover.desktop,applications:reyos-control-center.desktop,applications:org.kde.dolphin.desktop,applications:reyos-browser.desktop");
+iconTasks.writeConfig("launchers", "applications:systemsettings.desktop,applications:org.kde.discover.desktop,applications:reyos-control-center.desktop,applications:reyos-browser.desktop,applications:com.reyos.FileExplorer.desktop,applications:com.reyos.Terminal.desktop");
+bottom.addWidget("org.reyos.workspacedots");
 '
 touch "$HOME/.config/reyos-kde-customization-applied"

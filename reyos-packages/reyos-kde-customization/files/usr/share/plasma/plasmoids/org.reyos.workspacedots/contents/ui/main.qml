@@ -25,7 +25,9 @@ PlasmoidItem {
         id: grid
         anchors.centerIn : parent
         // padding: 3
-        columnSpacing: plasmoid.configuration.spacingHorizontal/2
+        columnSpacing: plasmoid.configuration.indicatorType === 2
+            ? Math.max(plasmoid.configuration.spacingHorizontal, 6)
+            : plasmoid.configuration.spacingHorizontal/2
         rowSpacing: plasmoid.configuration.spacingVertical/2
         visible: pagerModel.count+addDesktop>1 || !hideSingleWorkspace || (Plasmoid.containment.corona?.editMode ? true : false)
         columns: {
@@ -54,7 +56,9 @@ PlasmoidItem {
 
     anchors.centerIn: parent
     anchors.fill: parent
+    // Pills get breathing room on both sides, so they never touch the screen edge
     Layout.minimumWidth: grid.implicitWidth + plasmoid.configuration.spacingHorizontal
+        + (plasmoid.configuration.indicatorType === 2 ? 16 : 0)
     Layout.minimumHeight: grid.implicitHeight + plasmoid.configuration.spacingVertical
 
     TaskManager.VirtualDesktopInfo {

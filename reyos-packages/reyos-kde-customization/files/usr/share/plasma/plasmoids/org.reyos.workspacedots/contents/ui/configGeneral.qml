@@ -170,7 +170,8 @@ QtLayouts.ColumnLayout {
                 id: indicatorType
                 model: [
                     i18n("Custom"),
-                    i18n("Workspace Numbers")
+                    i18n("Workspace Numbers"),
+                    i18n("Pills")
                 ]
             }
 

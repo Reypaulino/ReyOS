@@ -1,6 +1,7 @@
 // ReyOS top bar, macOS-style (shared by reyos-apply-branding.sh and
 // reyos-apply-top-panel.sh). Left: ReyOS system menu, active app icon + name,
-// the app's global menu. Centre: workspace dots and date/time. Right: tray.
+// the app's global menu. Centre: date/time. Right: tray.
+// The workspace dots live on the bottom bar, after the pinned apps.
 var t = new Panel;
 t.location = "top";
 t.height = 30;
@@ -16,7 +17,6 @@ title.writeConfig("windowTitleMarginsLeft", "6");
 title.writeConfig("windowTitleMarginsRight", "4");
 t.addWidget("org.kde.plasma.appmenu");
 t.addWidget("org.kde.plasma.panelspacer");
-t.addWidget("org.reyos.workspacedots");
 var clock = t.addWidget("org.kde.plasma.digitalclock");
 clock.currentConfigGroup = ["Appearance"];
 clock.writeConfig("showDate", "true");
