@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import csv
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -29,6 +30,7 @@ except ModuleNotFoundError:
     secretstorage = None
 
 import reyva_core
+from wallet_access import LinuxPasswordVault
 
 try:
     import linux_dbus
@@ -120,7 +122,6 @@ SHIELDS_RECHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 # durable number to show instead of nothing. The in-memory per-session
 # count (blockedRequestCount) was never written anywhere before this.
 SHIELDS_STATS_PATH = SHIELDS_STATE_DIR / "shields-stats.json"
-_HOSTS_LINE_RE = re.compile(r"^(?:0\.0\.0\.0|127\.0\.0\.1)\s+([a-z0-9.-]+)\s*$", re.IGNORECASE)
 PASSWORD_IMPORT_MAX_BYTES = 5 * 1024 * 1024
 _PASSWORD_CSV_ORIGIN_HEADERS = {"origin", "url", "website", "loginuri", "hostname", "formactionorigin"}
 _PASSWORD_CSV_USERNAME_HEADERS = {"username", "usernamevalue", "user", "email", "loginusername"}
@@ -283,89 +284,9 @@ class ShieldsInterceptor(QWebEngineUrlRequestInterceptor):
             info.redirect(target_url)
 
 
-class _LinuxPasswordVault:
-    def __init__(self) -> None:
-        self._connection = None
-        self._collection = None
-
-    def _get_collection(self, allow_unlock: bool = False):
-        if secretstorage is None:
-            raise RuntimeError("python-secretstorage is not installed.")
-        if self._connection is None:
-            self._connection = secretstorage.dbus_init()
-        if not secretstorage.check_service_availability(self._connection):
-            raise RuntimeError("No Secret Service provider is available in this session.")
-        if self._collection is None:
-            self._collection = secretstorage.get_default_collection(self._connection)
-        if self._collection.is_locked():
-            if not allow_unlock:
-                raise RuntimeError("Password wallet is locked.")
-            self._collection.unlock()
-        return self._collection
-
-    def wallet_missing(self) -> bool:
-        # No default collection: secretstorage and linux_dbus both end up
-        # asking for /org/freedesktop/secrets/aliases/default, which doesn't
-        # exist. A locked wallet is not "missing" -- it just prompts.
-        try:
-            self._get_collection()
-        except Exception as error:
-            self._collection = None
-            text = str(error)
-            return "aliases/default" in text or "No such object" in text
-        return False
-
-    def save_credential(self, origin: str, username: str, password: str) -> None:
-        collection = self._get_collection(allow_unlock=True)
-        collection.create_item(
-            f"Reyva: {origin} ({username})",
-            {
-                "application": "reyos-browser",
-                "origin": origin,
-                "username": username,
-            },
-            password.encode("utf-8"),
-            replace=True,
-        )
-
-    def get_credentials(self, origin: str) -> list[dict]:
-        try:
-            collection = self._get_collection(allow_unlock=False)
-        except RuntimeError:
-            return []
-        credentials = []
-        for item in collection.search_items({"application": "reyos-browser", "origin": origin}):
-            attributes = item.get_attributes()
-            username = attributes.get("username", "").strip()
-            if not username:
-                continue
-            credentials.append(
-                {
-                    "origin": origin,
-                    "username": username,
-                    "password": item.get_secret().decode("utf-8", errors="replace"),
-                }
-            )
-        credentials.sort(key=lambda entry: entry["username"].lower())
-        return credentials
-
-    def delete_credential(self, origin: str, username: str) -> None:
-        collection = self._get_collection(allow_unlock=True)
-        for item in collection.search_items(
-            {"application": "reyos-browser", "origin": origin, "username": username}
-        ):
-            item.delete()
-
-    def list_all_origins(self) -> list[str]:
-        try:
-            collection = self._get_collection(allow_unlock=False)
-        except RuntimeError:
-            return []
-        origins = {
-            item.get_attributes().get("origin", "").strip()
-            for item in collection.search_items({"application": "reyos-browser"})
-        }
-        return sorted(origin for origin in origins if origin)
+class _LinuxPasswordVault(LinuxPasswordVault):
+    def __init__(self):
+        super().__init__(secretstorage, linux_dbus)
 
 
 class _WindowsPasswordVault:
@@ -1163,6 +1084,22 @@ class BrowserBackend(QObject):
         return bool(check and check())
 
     @Slot(result=str)
+    def passwordWalletState(self) -> str:
+        state = getattr(self._password_vault, "wallet_state", None)
+        return state() if state is not None else "unlocked"
+
+    @Slot(result=bool)
+    def unlockPasswordWallet(self) -> bool:
+        unlock = getattr(self._password_vault, "unlock_existing", None)
+        try:
+            if unlock is not None:
+                unlock()
+            return True
+        except Exception as error:
+            self.notify("Passwords unavailable", WALLET_SETUP_NOTE if self.passwordWalletMissing() else str(error))
+            return False
+
+    @Slot(result=str)
     def passwordWalletSetupNote(self) -> str:
         return WALLET_SETUP_NOTE
 
@@ -1193,6 +1130,8 @@ class BrowserBackend(QObject):
     # when the person clicks, never kept in the dialog's list.
     @Slot(str, str, result=str)
     def savedPassword(self, origin: str, username: str) -> str:
+        if not self.unlockPasswordWallet():
+            return ""
         for entry in self.getPasswordsForOrigin(origin):
             if entry.get("username") == username:
                 return entry.get("password", "")
@@ -1222,14 +1161,19 @@ class BrowserBackend(QObject):
     @Slot()
     def resetPasswords(self) -> None:
         try:
-            origins = self._password_vault.list_all_origins()
-            for origin in origins:
-                for credential in self._password_vault.get_credentials(origin):
-                    username = credential.get("username", "")
-                    if username:
-                        self._password_vault.delete_credential(origin, username)
+            delete_all = getattr(self._password_vault, "delete_all", None)
+            if delete_all is not None:
+                delete_all()
+            else:
+                for origin in self._password_vault.list_all_origins():
+                    for credential in self._password_vault.get_credentials(origin):
+                        username = credential.get("username", "")
+                        if username:
+                            self._password_vault.delete_credential(origin, username)
         except Exception as error:
             self.notify("Passwords unavailable", str(error))
+            # Some entries may already be gone: show what is left.
+            self.passwordsChanged.emit()
             return
         self.passwordsChanged.emit()
 
@@ -2373,20 +2317,10 @@ class BrowserBackend(QObject):
         return False
 
 
-def _parse_domain_lines(text: str) -> set[str]:
-    domains = set()
-    for line in text.splitlines():
-        # Hosts files put comments after the entry too ("0.0.0.0 a.com # note");
-        # kept whole, such a line never matched any request.
-        line = line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        hosts_match = _HOSTS_LINE_RE.match(line)
-        domain = hosts_match.group(1) if hosts_match else line
-        domain = domain.lower().rstrip(".")
-        if domain and " " not in domain and "\t" not in domain and domain not in ("localhost", "localhost.localdomain", "local", "broadcasthost"):
-            domains.add(domain)
-    return domains
+def _parse_domain_lines(text: str, allow_native: bool = False) -> set[str]:
+    # Native parsing only off the UI thread (the update worker): a stalled
+    # helper must never hold up browser startup or a window.
+    return reyva_core.parse_domain_lines(text, allow_native=allow_native)
 
 
 def load_blocked_domains() -> set[str]:
@@ -2705,13 +2639,18 @@ class ShieldsUpdateWorker(QThread):
             try:
                 request = urllib.request.Request(url, headers={"User-Agent": "ReyOS-Browser-Shields"})
                 with urllib.request.urlopen(request, timeout=20) as response:
-                    raw = response.read().decode("utf-8", errors="replace")
-            except (urllib.error.URLError, OSError, TimeoutError):
+                    payload = reyva_core.read_complete(response, reyva_core.SHIELDS_MAX_BYTES)
+                    if payload is None:
+                        # Too big or cut short: never replace a working list with it.
+                        continue
+                    raw = payload.decode("utf-8", errors="replace")
+                    del payload
+            except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException):
                 # One source being unreachable shouldn't sink the whole
                 # update -- merge whatever else succeeds, report only if
                 # every source fails.
                 continue
-            parsed = _parse_domain_lines(raw)
+            parsed = _parse_domain_lines(raw, allow_native=True)
             if len(parsed) < 500:
                 # A genuine fetch of any of these lists is thousands of
                 # domains -- a short/empty result means something upstream
@@ -2846,7 +2785,10 @@ def main():
         setproctitle.setproctitle(f"reyos-browser: {app_title}" if app_title else "reyos-browser")
 
     interceptor = ShieldsInterceptor(load_blocked_domains())
-    backend = BrowserBackend(interceptor, PasswordVault(), load_password_script_source())
+    password_vault = PasswordVault()
+    backend = BrowserBackend(interceptor, password_vault, load_password_script_source())
+    if not IS_WINDOWS:
+        app.aboutToQuit.connect(password_vault.close)
     engine = QQmlApplicationEngine()
     backend.print_preview_images = PrintPreviewImages()
     app.aboutToQuit.connect(backend.removePrintFiles)

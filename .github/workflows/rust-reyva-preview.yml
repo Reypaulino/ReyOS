@@ -1,0 +1,44 @@
+name: Rust Reyva preview
+on:
+  push:
+    branches: [feature/rust-reyva, feature/rust-reyva-stability]
+    paths:
+      - 'tools/rust-reyva/**'
+      - 'reyos-packages/reyos-browser/files/usr/share/reyos/browser/**'
+      - 'flatpak/prepare-rust-preview.py'
+      - 'tests/test_rust_reyva.py'
+      - 'tests/test_reyva_core.py'
+      - 'tests/test_reyva_wallet.py'
+      - 'tests/test_reyva_autofill.js'
+      - '.github/workflows/rust-reyva-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test offline native engine
+        run: |
+          cd tools/rust-reyva
+          cargo test --locked --offline
+          cargo build --release --locked --offline
+          cargo clippy --locked --offline --all-targets -- -D warnings
+      - name: Legacy and native parity including 150000 domains
+        env:
+          REYVA_TEST_ENGINE: ${{ github.workspace }}/tools/rust-reyva/target/release/reyva-shields-engine
+        run: |
+          python3 tests/test_reyva_core.py
+          python3 tests/test_rust_reyva.py
+          python3 -m py_compile reyos-packages/reyos-browser/files/usr/share/reyos/browser/{main,reyva_core,linux_dbus,wallet_access}.py flatpak/prepare-rust-preview.py
+          python3 flatpak/prepare-rust-preview.py
+      - name: Verify wallet access and autofill policy
+        run: |
+          curl -fsSLo /tmp/jeepney-0.9.0-py3-none-any.whl https://files.pythonhosted.org/packages/b2/a3/e137168c9c44d18eff0376253da9f1e9234d0239e0ee230d2fee6cea8e55/jeepney-0.9.0-py3-none-any.whl
+          echo "97e5714520c16fc0a45695e5365a2e11b81ea79bba796e26f9f1d178cb182683  /tmp/jeepney-0.9.0-py3-none-any.whl" | sha256sum -c -
+          python3 -m venv /tmp/reyva-wallet-tests
+          /tmp/reyva-wallet-tests/bin/pip install --no-index /tmp/jeepney-0.9.0-py3-none-any.whl
+          /tmp/reyva-wallet-tests/bin/python tests/test_reyva_wallet.py
+          node tests/test_reyva_autofill.js

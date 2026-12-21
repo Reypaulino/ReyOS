@@ -13,7 +13,7 @@ launchers to the host's app menu.
 import os
 import time
 
-from jeepney import DBusAddress, MatchRule, message_bus, new_method_call
+from jeepney import DBusAddress, MatchRule, MessageFlag, message_bus, new_method_call
 from jeepney.io.blocking import Proxy, open_dbus_connection
 from jeepney.wrappers import DBusErrorResponse, unwrap_msg
 
@@ -46,13 +46,17 @@ SS_RETRY_AFTER = 60
 _ss_stalled_until = 0.0
 
 
-def _call(path: str, interface: str, method: str, signature: str = "", body: tuple = ()):
+def _call(path: str, interface: str, method: str, signature: str = "", body: tuple = (),
+          *, allow_activation: bool = False):
     global _ss_stalled_until
     if time.monotonic() < _ss_stalled_until:
         raise TimeoutError("The password wallet didn't answer; not asking again yet.")
     address = DBusAddress(path, bus_name=SS_BUS, interface=interface)
     try:
-        reply = _bus().send_and_get_reply(new_method_call(address, method, signature, body), timeout=SS_CALL_TIMEOUT)
+        message = new_method_call(address, method, signature, body)
+        if not allow_activation:
+            message.header.flags |= MessageFlag.no_auto_start
+        reply = _bus().send_and_get_reply(message, timeout=SS_CALL_TIMEOUT)
     except TimeoutError:
         _ss_stalled_until = time.monotonic() + SS_RETRY_AFTER
         raise
@@ -69,11 +73,20 @@ def _run_prompt(prompt_path: str) -> bool:
         return True
     connection = _bus()
     rule = MatchRule(type="signal", interface=SS_PROMPT, member="Completed", path=prompt_path)
-    Proxy(message_bus, connection).AddMatch(rule)
-    with connection.filter(rule) as queue:
-        _call(prompt_path, SS_PROMPT, "Prompt", "s", ("",))
-        dismissed, _result = connection.recv_until_filtered(queue, timeout=PROMPT_TIMEOUT).body
-    return not dismissed
+    # A shared session connection must not accumulate match rules after
+    # repeated password prompts (success, cancel, error or timeout).
+    unwrap_msg(connection.send_and_get_reply(message_bus.AddMatch(rule), timeout=SS_CALL_TIMEOUT))
+    try:
+        with connection.filter(rule) as queue:
+            _call(prompt_path, SS_PROMPT, "Prompt", "s", ("",))
+            dismissed, _result = connection.recv_until_filtered(queue, timeout=PROMPT_TIMEOUT).body
+        return not dismissed
+    finally:
+        try:
+            unwrap_msg(connection.send_and_get_reply(message_bus.RemoveMatch(rule), timeout=SS_CALL_TIMEOUT))
+        except (DBusErrorResponse, OSError, TimeoutError):
+            pass
+
 
 
 class Item:
@@ -138,11 +151,45 @@ def check_service_availability(session) -> bool:
     return bool(session)
 
 
-def get_default_collection(session) -> Collection:
-    path = _call(SS_PATH, SS_SERVICE, "ReadAlias", "s", ("default",))[0]
+def _alias_path(alias="default", *, allow_activation=False):
+    path = _call(SS_PATH, SS_SERVICE, "ReadAlias", "s", (alias,),
+                 allow_activation=allow_activation)[0]
     if path == "/":
-        path = f"{SS_PATH}/aliases/default"
+        return None
+    if not isinstance(path, str) or not path.startswith(SS_PATH + "/"):
+        raise RuntimeError("Invalid password wallet alias.")
+    return path
+
+
+def default_wallet_state(*, allow_activation=False):
+    """Inspect the existing wallet only; never create or unlock it."""
+    path = _alias_path(allow_activation=allow_activation)
+    if path is None:
+        return None, "missing"
+    return path, ("locked" if _get_property(path, SS_COLLECTION, "Locked") else "unlocked")
+
+
+def get_collection_by_alias(session, alias) -> Collection:
+    path = _alias_path(alias)
+    if path is None:
+        raise RuntimeError("No wallet at /org/freedesktop/secrets/aliases/default.")
     return Collection(session, path)
+
+
+def get_default_collection(session) -> Collection:
+    # Compatibility with callers of the old helper, but never create.
+    return get_collection_by_alias(session, "default")
+
+
+def close_session(session):
+    """Fire-and-forget: also runs while the service is in its no-answer
+    cooldown, so a timed-out read doesn't leave its session open."""
+    if not session or session == "/":
+        return
+    address = DBusAddress(session, bus_name=SS_BUS, interface="org.freedesktop.Secret.Session")
+    message = new_method_call(address, "Close")
+    message.header.flags |= MessageFlag.no_auto_start | MessageFlag.no_reply_expected
+    _bus().send(message)
 
 
 def notify(app_name: str, icon: str, title: str, message: str) -> None:
@@ -293,6 +340,9 @@ def launcher_exists(desktop_file_id: str) -> bool:
 __all__ = [
     "DBusErrorResponse",
     "check_service_availability",
+    "close_session",
+    "default_wallet_state",
+    "get_collection_by_alias",
     "dbus_init",
     "dynamic_launcher_version",
     "get_default_collection",
