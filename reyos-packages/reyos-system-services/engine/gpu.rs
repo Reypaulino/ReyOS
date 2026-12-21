@@ -70,6 +70,45 @@ pub fn detect(root: &Path) -> io::Result<Vec<Gpu>> {
     Ok(gpus)
 }
 
+// Strict inventory for driver decisions, separate from the legacy installer
+// parity API. A partially unreadable PCI inventory is not an empty one.
+pub fn inventory(root: &Path) -> io::Result<String> {
+    let mut paths = fs::read_dir(root)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    paths.sort();
+    let mut rows = Vec::new();
+    for path in paths {
+        let class = hexadecimal(&path.join("class"))
+            .ok_or_else(|| crate::invalid("PCI class unavailable"))?;
+        if class >> 16 != 3 {
+            continue;
+        }
+        let vendor = hexadecimal(&path.join("vendor"))
+            .filter(|v| *v <= 0xffff)
+            .ok_or_else(|| crate::invalid("PCI vendor unavailable"))?;
+        let device = hexadecimal(&path.join("device"))
+            .filter(|v| *v <= 0xffff)
+            .ok_or_else(|| crate::invalid("PCI device unavailable"))?;
+        let slot = path.file_name().and_then(|s| s.to_str())
+            .ok_or_else(|| crate::invalid("invalid PCI slot"))?.to_owned();
+        let driver = match fs::read_link(path.join("driver")) {
+            Ok(link) => link.file_name().and_then(|s| s.to_str())
+                .ok_or_else(|| crate::invalid("invalid driver name"))?.to_owned(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let g = Gpu { vendor, device, slot };
+        rows.push(format!(
+            "{{\"slot\":{},\"vendor\":{},\"vendorId\":\"{:04x}\",\"deviceId\":\"{:04x}\",\"driver\":{},\"nvidiaOpenSupported\":{},\"nvidiaLegacySupported\":{}}}",
+            quoted(&g.slot), quoted(g.vendor_name()), g.vendor, g.device, quoted(&driver),
+            g.vendor == 0x10de && g.open_supported(),
+            g.vendor == 0x10de && g.legacy_supported()
+        ));
+    }
+    Ok(format!("{{\"schema\":1,\"gpus\":[{}]}}", rows.join(",")))
+}
+
 pub fn packages(gpus: &[Gpu]) -> &'static str {
     let mut nvidia = gpus.iter().filter(|g| g.vendor == 0x10de).peekable();
     if nvidia.peek().is_some()
@@ -132,6 +171,28 @@ mod tests {
             device,
             slot: "0000:01:00.0".into(),
         }
+    }
+
+    #[test]
+    fn strict_inventory_reports_bound_and_unbound_and_fails_on_partial_data() {
+        use std::os::unix::fs::{symlink, DirBuilderExt};
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("reyos-gpu-{}-{nanos}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let card = root.join("0000:01:00.0");
+        fs::create_dir(&card).unwrap();
+        fs::write(card.join("class"), "0x030200").unwrap();
+        fs::write(card.join("vendor"), "0x10de").unwrap();
+        fs::write(card.join("device"), "0x134d").unwrap();
+        assert!(inventory(&root).unwrap().contains("\"driver\":\"\""));
+        symlink("/sys/bus/pci/drivers/nouveau", card.join("driver")).unwrap();
+        let result = inventory(&root).unwrap();
+        assert!(result.contains("\"driver\":\"nouveau\""));
+        assert!(result.contains("\"nvidiaLegacySupported\":true"));
+        assert!(result.contains("\"nvidiaOpenSupported\":false"));
+        fs::remove_file(card.join("device")).unwrap();
+        assert!(inventory(&root).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
