@@ -110,6 +110,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(ub.grub_target(f"search.fs_uuid {FSID} root hd0,gpt4\n{tail}".encode()), FSID)
         self.assertEqual(ub.grub_target(f"search.fs_uuid {FSID} root\n{tail}".encode()), FSID)
         self.assertEqual(ub.grub_target(f"search --no-floppy --fs-uuid --set=root {FSID}\n{tail}".encode()), FSID)
+        self.assertEqual(ub.grub_target(f"search.fs_uuid {FSID} root\n{tail}".replace("\n", "\r\n").encode()), FSID)
         # Btrfs @ subvolume and separate /boot partition prefixes.
         for prefix in ("'/@/boot/grub'", "'/grub'"):
             self.assertEqual(ub.grub_target(f"search.fs_uuid {FSID} root\nset prefix=($root){prefix}\nconfigfile $prefix/grub.cfg\n".encode()), FSID)
@@ -128,7 +129,13 @@ class ProbeTests(unittest.TestCase):
                      f"search.fs_uuid {FSID} root\nset prefix=($root)'/boot/grub'\nconfigfile \\$prefix/grub.cfg\n".encode(),
                      f"search.fs_uuid '{FSID}' root\n{tail}".encode(),
                      f"search.fs_uuid {FSID} root # x\n{tail}".encode(),
-                     b"\xff\n"):
+                     b"\xff\n",
+                     # Unicode/ASCII control whitespace Python strips but GRUB does not.
+                     f"search.fs_uuid\u00a0{FSID} root\n{tail}".encode(),
+                     f"search.fs_uuid {FSID} root\x0b\n{tail}".encode(),
+                     f"search.fs_uuid {FSID} root\u2028{tail}".encode(),
+                     f"search.fs_uuid {FSID} root\x1c{tail}".encode(),
+                     f"search.fs_uuid {FSID} root\r{tail}".encode()):
             with self.assertRaises(ub.Refused, msg=stub):
                 ub.grub_target(stub)
 
@@ -178,6 +185,9 @@ class ProbeTests(unittest.TestCase):
         inventory[1]["partuuid"] = ident.get("esp_part", PART)
         inventory[1]["uuid"] = ident.get("esp_uuid", "ABCD-1234")
         inventory[2]["uuid"] = ident.get("root_uuid", inventory[2]["uuid"])
+        inventory[2]["partuuid"] = ident.get("root_part", inventory[2]["partuuid"])
+        if "root_dev" in ident:
+            mapping["/dev/root"] = ident["root_dev"]
         subvol = ident.get("subvol", "/@")
         order = order if order is not None else []
 
@@ -244,7 +254,8 @@ class ProbeTests(unittest.TestCase):
             base = self._scan(root, conf)[0]["token"]
             self.assertEqual(self._scan(root, conf)[0]["token"], base)
             for ident in ({"esp_part": "e1234567-1234-5678-abcd-123456789abc"}, {"esp_uuid": "FFFF-0000"},
-                          {"root_uuid": "f1234567-1234-5678-abcd-123456789abc"}, {"subvol": "/@other"}):
+                          {"root_uuid": "f1234567-1234-5678-abcd-123456789abc"}, {"subvol": "/@other"},
+                          {"root_part": "e7654321-1234-5678-abcd-123456789abc"}, {"root_dev": 7}):
                 self.assertNotEqual(self._scan(root, conf, ident=ident)[0]["token"], base, ident)
 
     def test_private_view_never_mounts_without_namespace(self):

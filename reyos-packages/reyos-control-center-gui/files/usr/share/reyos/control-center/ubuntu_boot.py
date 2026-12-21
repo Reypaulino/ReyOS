@@ -88,7 +88,10 @@ def grub_target(data):
         text = data.decode("utf-8", errors="strict")
     except UnicodeDecodeError as exc:
         raise Refused(unsupported) from exc
-    lines = [line.strip() for line in text.splitlines()]
+    # Only printable ASCII, tabs and LF/CRLF line ends: no Unicode spaces or
+    # separators that Python would treat as whitespace and GRUB would not.
+    require(re.fullmatch(r"[\x20-\x7e\t\r\n]*", text) and "\r" not in text.replace("\r\n", ""), unsupported)
+    lines = [line.removesuffix("\r").strip(" \t") for line in text.split("\n")]
     commands = [line for line in lines if line and not line.startswith("#")]
     require(len(commands) == 3, unsupported)
     search, prefix, configfile = commands
@@ -334,7 +337,7 @@ def scan():
     destination = dict(destination, esp=_row_identity(rows, boot_mount.get("source")))
     require(PARTUUID.fullmatch(destination["esp"]["partuuid"]) and destination["esp"]["uuid"],
             "ReyOS EFI partition identity could not be verified.")
-    running = dict(_row_identity(rows, root_device), device=root_id, subvolume=subvolume.rstrip("]"))
+    running = dict(_row_identity(rows, root_device), device=root_id, subvolume=subvolume.removesuffix("]"))
     require(running["uuid"], "Running ReyOS root filesystem identity could not be verified.")
     candidates = []
     for row in esp_rows(rows):
@@ -371,6 +374,8 @@ def _rename_noreplace(dfd, source, target):
     libc = ctypes.CDLL(None, use_errno=True)
     function = getattr(libc, "renameat2", None)
     require(function is not None, "This system cannot rename without overwriting; no changes made.")
+    function.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    function.restype = ctypes.c_int
     if function(dfd, os.fsencode(source), dfd, os.fsencode(target), RENAME_NOREPLACE) != 0:
         error = ctypes.get_errno()
         if error == errno.EEXIST:
