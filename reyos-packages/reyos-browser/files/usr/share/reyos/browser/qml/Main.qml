@@ -250,13 +250,19 @@ ApplicationWindow {
         })
         downloadRequests[download.id] = download
         activeDownloadCount += 1
-        download.receivedBytesChanged.connect(function() { window.updateDownload(download) })
-        download.totalBytesChanged.connect(function() { window.updateDownload(download) })
-        download.isFinishedChanged.connect(function() {
-            if (download.isFinished) {
-                window.finishDownload(download)
-            }
-        })
+        function updateProgress() { window.updateDownload(download) }
+        function finished() {
+            if (!download.isFinished) return
+            download.receivedBytesChanged.disconnect(updateProgress)
+            download.totalBytesChanged.disconnect(updateProgress)
+            download.isFinishedChanged.disconnect(finished)
+            delete downloadRequests[download.id]
+            // Keep only plain history fields; the Qt profile owns the request.
+            window.finishDownload(download)
+        }
+        download.receivedBytesChanged.connect(updateProgress)
+        download.totalBytesChanged.connect(updateProgress)
+        download.isFinishedChanged.connect(finished)
         if (!browserBackend.askDownloadLocation) {
             download.accept()
             browserBackend.notify("Download started", download.downloadFileName + " is saving to Downloads")
@@ -1489,6 +1495,11 @@ ApplicationWindow {
         padding: 14
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onClosed: {
+            passwordPrompt.password = ""
+            passwordPrompt.username = ""
+            passwordPrompt.origin = ""
+        }
         background: Rectangle {
             color: accentSurfaceRaised
             border.color: accentBorder
@@ -1822,10 +1833,11 @@ ApplicationWindow {
         property var originsModel: []
         property var entries: []
         property string importMessage: ""
-        property bool walletMissing: false
+        property string walletState: "unavailable"
+        readonly property bool walletMissing: walletState === "missing"
         function refresh() {
-            walletMissing = browserBackend.passwordWalletMissing()
-            originsModel = browserBackend.passwordOrigins
+            walletState = browserBackend.passwordWalletState()
+            originsModel = walletState === "unlocked" ? browserBackend.passwordOrigins : []
             var list = []
             for (var i = 0; i < originsModel.length; i++) {
                 var accounts = browserBackend.getPasswordsForOrigin(originsModel[i])
@@ -1889,7 +1901,9 @@ ApplicationWindow {
                         spacing: 2
                         Label { text: "Passwords"; font.bold: true; font.pixelSize: 19; color: "#FFF3E6"; Layout.fillWidth: true }
                         Label {
-                            text: (passwordsDialog.entries.length === 1 ? "1 saved password" : passwordsDialog.entries.length + " saved passwords") + " · kept in your KDE Wallet"
+                            text: passwordsDialog.walletState === "unlocked"
+                                  ? (passwordsDialog.entries.length === 1 ? "1 saved password" : passwordsDialog.entries.length + " saved passwords") + " · kept in your system wallet"
+                                  : "Saved passwords are unavailable until the wallet is ready"
                             color: "#D7C1AA"; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true
                         }
                     }
@@ -1945,12 +1959,23 @@ ApplicationWindow {
                 spacing: 6
                 Label {
                     text: passwordsDialog.walletMissing ? "KDE Wallet isn't set up yet"
+                          : passwordsDialog.walletState === "locked" ? "Your password wallet is locked"
+                          : passwordsDialog.walletState === "unavailable" ? "Password wallet unavailable"
                           : passwordsDialog.entries.length === 0 ? "No saved passwords yet" : "No passwords match"
                     color: "#FFF3E6"; font.pixelSize: 14; Layout.alignment: Qt.AlignHCenter
                 }
                 WalletSetupNote { visible: passwordsDialog.walletMissing; Layout.fillWidth: true }
+                ThemedButton {
+                    text: "Unlock Wallet"
+                    visible: passwordsDialog.walletState === "locked" || passwordsDialog.walletState === "unavailable"
+                    Layout.alignment: Qt.AlignHCenter
+                    onClicked: {
+                        browserBackend.unlockPasswordWallet()
+                        passwordsDialog.refresh()
+                    }
+                }
                 Label {
-                    visible: passwordsDialog.entries.length === 0 && !passwordsDialog.walletMissing
+                    visible: passwordsDialog.entries.length === 0 && passwordsDialog.walletState === "unlocked"
                     text: "Reyva offers to save a password when you sign in to a site, and fills it in only on that same site. You can also Import… a CSV from another browser."
                     color: "#D7C1AA"; font.pixelSize: 12; wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true
@@ -3612,8 +3637,14 @@ ApplicationWindow {
                                 browserView.lifecycleState = WebEngineView.LifecycleState.Frozen
                             }
                             lifecycleTimer.restart()
-                        } else if (browserView.lifecycleState === WebEngineView.LifecycleState.Frozen && browserView.recommendedState === WebEngineView.LifecycleState.Discarded) {
-                            browserView.lifecycleState = WebEngineView.LifecycleState.Discarded
+                        } else if (browserView.lifecycleState === WebEngineView.LifecycleState.Frozen) {
+                            if (browserView.recommendedState === WebEngineView.LifecycleState.Discarded) {
+                                browserView.lifecycleState = WebEngineView.LifecycleState.Discarded
+                            } else {
+                                // A temporarily protected tab may become
+                                // discardable later; recheck Qt's recommendation.
+                                lifecycleTimer.restart()
+                            }
                         }
                     }
                 }
