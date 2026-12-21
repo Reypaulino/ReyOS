@@ -30,6 +30,7 @@ except ModuleNotFoundError:
     secretstorage = None
 
 import reyva_core
+from wallet_access import LinuxPasswordVault
 
 try:
     import linux_dbus
@@ -283,89 +284,9 @@ class ShieldsInterceptor(QWebEngineUrlRequestInterceptor):
             info.redirect(target_url)
 
 
-class _LinuxPasswordVault:
-    def __init__(self) -> None:
-        self._connection = None
-        self._collection = None
-
-    def _get_collection(self, allow_unlock: bool = False):
-        if secretstorage is None:
-            raise RuntimeError("python-secretstorage is not installed.")
-        if self._connection is None:
-            self._connection = secretstorage.dbus_init()
-        if not secretstorage.check_service_availability(self._connection):
-            raise RuntimeError("No Secret Service provider is available in this session.")
-        if self._collection is None:
-            self._collection = secretstorage.get_default_collection(self._connection)
-        if self._collection.is_locked():
-            if not allow_unlock:
-                raise RuntimeError("Password wallet is locked.")
-            self._collection.unlock()
-        return self._collection
-
-    def wallet_missing(self) -> bool:
-        # No default collection: secretstorage and linux_dbus both end up
-        # asking for /org/freedesktop/secrets/aliases/default, which doesn't
-        # exist. A locked wallet is not "missing" -- it just prompts.
-        try:
-            self._get_collection()
-        except Exception as error:
-            self._collection = None
-            text = str(error)
-            return "aliases/default" in text or "No such object" in text
-        return False
-
-    def save_credential(self, origin: str, username: str, password: str) -> None:
-        collection = self._get_collection(allow_unlock=True)
-        collection.create_item(
-            f"Reyva: {origin} ({username})",
-            {
-                "application": "reyos-browser",
-                "origin": origin,
-                "username": username,
-            },
-            password.encode("utf-8"),
-            replace=True,
-        )
-
-    def get_credentials(self, origin: str) -> list[dict]:
-        try:
-            collection = self._get_collection(allow_unlock=False)
-        except RuntimeError:
-            return []
-        credentials = []
-        for item in collection.search_items({"application": "reyos-browser", "origin": origin}):
-            attributes = item.get_attributes()
-            username = attributes.get("username", "").strip()
-            if not username:
-                continue
-            credentials.append(
-                {
-                    "origin": origin,
-                    "username": username,
-                    "password": item.get_secret().decode("utf-8", errors="replace"),
-                }
-            )
-        credentials.sort(key=lambda entry: entry["username"].lower())
-        return credentials
-
-    def delete_credential(self, origin: str, username: str) -> None:
-        collection = self._get_collection(allow_unlock=True)
-        for item in collection.search_items(
-            {"application": "reyos-browser", "origin": origin, "username": username}
-        ):
-            item.delete()
-
-    def list_all_origins(self) -> list[str]:
-        try:
-            collection = self._get_collection(allow_unlock=False)
-        except RuntimeError:
-            return []
-        origins = {
-            item.get_attributes().get("origin", "").strip()
-            for item in collection.search_items({"application": "reyos-browser"})
-        }
-        return sorted(origin for origin in origins if origin)
+class _LinuxPasswordVault(LinuxPasswordVault):
+    def __init__(self):
+        super().__init__(secretstorage, linux_dbus)
 
 
 class _WindowsPasswordVault:
@@ -1163,6 +1084,22 @@ class BrowserBackend(QObject):
         return bool(check and check())
 
     @Slot(result=str)
+    def passwordWalletState(self) -> str:
+        state = getattr(self._password_vault, "wallet_state", None)
+        return state() if state is not None else "unlocked"
+
+    @Slot(result=bool)
+    def unlockPasswordWallet(self) -> bool:
+        unlock = getattr(self._password_vault, "unlock_existing", None)
+        try:
+            if unlock is not None:
+                unlock()
+            return True
+        except Exception as error:
+            self.notify("Passwords unavailable", WALLET_SETUP_NOTE if self.passwordWalletMissing() else str(error))
+            return False
+
+    @Slot(result=str)
     def passwordWalletSetupNote(self) -> str:
         return WALLET_SETUP_NOTE
 
@@ -1193,6 +1130,8 @@ class BrowserBackend(QObject):
     # when the person clicks, never kept in the dialog's list.
     @Slot(str, str, result=str)
     def savedPassword(self, origin: str, username: str) -> str:
+        if not self.unlockPasswordWallet():
+            return ""
         for entry in self.getPasswordsForOrigin(origin):
             if entry.get("username") == username:
                 return entry.get("password", "")
@@ -2841,7 +2780,10 @@ def main():
         setproctitle.setproctitle(f"reyos-browser: {app_title}" if app_title else "reyos-browser")
 
     interceptor = ShieldsInterceptor(load_blocked_domains())
-    backend = BrowserBackend(interceptor, PasswordVault(), load_password_script_source())
+    password_vault = PasswordVault()
+    backend = BrowserBackend(interceptor, password_vault, load_password_script_source())
+    if not IS_WINDOWS:
+        app.aboutToQuit.connect(password_vault.close)
     engine = QQmlApplicationEngine()
     backend.print_preview_images = PrintPreviewImages()
     app.aboutToQuit.connect(backend.removePrintFiles)
