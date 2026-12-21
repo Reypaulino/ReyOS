@@ -67,25 +67,39 @@ def pe_digest(path):
     return hashlib.sha256(data).hexdigest()
 
 
+GRUB_PREFIX = re.compile(r"prefix=\(\$root\)/(?:@/)?(?:boot/)?grub")
+GRUB_HINT = re.compile(r"(?:hd|ahci|nvme)\d+,(?:gpt|msdos)\d+")
+
+
 def grub_target(data):
-    """Recognize Ubuntu's common EFI GRUB stub; do not execute or rewrite it."""
-    targets = set()
+    """Accept only the stub Ubuntu's grub-install writes: one filesystem
+    search, the prefix on that filesystem, configfile. Anything else (extra
+    commands, a second search, another prefix) means the UUID may not be the
+    filesystem GRUB really loads from: manual review. Not executed or rewritten."""
+    commands = []
     for line in data.decode("utf-8", errors="strict").splitlines():
         try:
             args = shlex.split(line, comments=True)
         except ValueError as exc:
             raise Refused("Ubuntu GRUB stub cannot be parsed safely.") from exc
-        if not args:
-            continue
-        if args[0] == "search.fs_uuid" and len(args) >= 2 and FSUUID.fullmatch(args[1]):
-            targets.add(args[1].lower())
-        elif args[0] == "search" and "--fs-uuid" in args:
-            # Common form: search --no-floppy --fs-uuid --set=root UUID.
-            ids = [arg.lower() for arg in args[1:] if FSUUID.fullmatch(arg)]
-            if len(ids) == 1:
-                targets.add(ids[0])
-    require(len(targets) == 1, "Could not identify one referenced filesystem UUID in Ubuntu's EFI GRUB stub.")
-    return next(iter(targets))
+        if args:
+            commands.append(args)
+    unsupported = "Unsupported Ubuntu GRUB stub; review it manually before restoring a menu entry."
+    require(len(commands) == 3, unsupported)
+    search, prefix, configfile = commands
+    if search[0] == "search.fs_uuid":
+        require(len(search) in (3, 4) and search[2] == "root" and
+                (len(search) == 3 or GRUB_HINT.fullmatch(search[3])), unsupported)
+        uuid = search[1]
+    else:
+        # search --no-floppy --fs-uuid --set=root UUID
+        require(search[0] == "search" and search[1:-1] in (["--no-floppy", "--fs-uuid", "--set=root"],
+                                                            ["--fs-uuid", "--set=root"]), unsupported)
+        uuid = search[-1]
+    require(FSUUID.fullmatch(uuid), unsupported)
+    require(prefix[0] == "set" and len(prefix) == 2 and GRUB_PREFIX.fullmatch(prefix[1]), unsupported)
+    require(configfile == ["configfile", "$prefix/grub.cfg"], unsupported)
+    return uuid.lower()
 
 
 def probe_loader(mount, row, all_rows, running_root_id, block_id=None):
@@ -133,7 +147,7 @@ def menu_plan(original, candidate):
     require(len(defaults) <= 1 and (not defaults or
             (defaults[0].isdigit() and 1 <= int(defaults[0]) <= len(entries))),
             "Unexpected Limine default entry; no automatic change.")
-    require(any(line.startswith("/ReyOS") for line in entries), "ReyOS entry not recognized.")
+    require(any(boot.REYOS_TOP.match(line) for line in entries), "ReyOS entry not recognized.")
     part = candidate["partuuid"]
     require(PARTUUID.fullmatch(part), "Invalid EFI partition identity.")
     line = "\r\n" if b"\r\n" in original else "\n"
@@ -214,16 +228,21 @@ def esp_view(row):
         info = boot._findmnt("--mountpoint", str(path))
         require(info.get("target") == str(path) and info.get("fstype") == "vfat" and
                 boot._block_id(info.get("source")) == device, "EFI mount identity changed.")
-        yield path
-        return
+        # Read it through a private read-only bind of that one mount: nothing
+        # read can touch the writable original (not even access times), and a
+        # non-recursive bind leaves out anything mounted below it.
+        command = ["/usr/bin/mount", "--internal-only", "--no-mtab", "--bind",
+                   "-o", "ro,nodev,nosuid,noexec", "--", str(path)]
+    else:
+        holders = Path("/sys/dev/block") / f"{os.major(device)}:{os.minor(device)}" / "holders"
+        require(holders.is_dir() and not any(holders.iterdir()), "EFI partition may be held by another device.")
+        command = ["/usr/bin/mount", "--internal-only", "--no-mtab", "-t", "vfat",
+                   "-o", "ro,nodev,nosuid,noexec,noatime", "--", name]
     require(_private_namespace(), "Refusing to mount outside the private recovery namespace.")
-    holders = Path("/sys/dev/block") / f"{os.major(device)}:{os.minor(device)}" / "holders"
-    require(holders.is_dir() and not any(holders.iterdir()), "EFI partition may be held by another device.")
     directory = Path(tempfile.mkdtemp(prefix="reyos-ubuntu-scan-", dir="/run"))
     mounted = False
     try:
-        result = boot._run(["/usr/bin/mount", "--internal-only", "--no-mtab", "-t", "vfat",
-                            "-o", "ro,nodev,nosuid,noexec", "--", name, str(directory)], timeout=8)
+        result = boot._run([*command, str(directory)], timeout=8)
         require(result is not None and result.returncode == 0, "Could not mount an internal EFI partition read-only.")
         mounted = True
         info = boot._findmnt("--mountpoint", str(directory))
@@ -232,6 +251,7 @@ def esp_view(row):
                 boot._block_id(info.get("source")) == device and
                 all(o in options for o in ("ro", "nodev", "nosuid", "noexec")),
                 "Temporary EFI mount could not be verified read-only.")
+        require(not _mounts_below(directory), "Unexpected mount inside the EFI view; review manually.")
         yield directory
     finally:
         if mounted:
@@ -242,6 +262,37 @@ def esp_view(row):
             directory.rmdir()
         except OSError:
             pass
+
+
+def _mount_points():
+    points = []
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split(" - ", 1)[0].split()
+        if len(fields) > 4:
+            # mountinfo escapes space, tab, newline and backslash as octal.
+            points.append(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4]))
+    return points
+
+
+def _mounts_below(directory):
+    prefix = str(directory).rstrip("/") + "/"
+    return [p for p in _mount_points() if p.startswith(prefix)]
+
+
+def destination_safe(conf=None):
+    """The menu is written only into a root-owned ESP directory nobody else
+    can write, with nothing mounted below it. On FAT, ownership and modes
+    come from the mount options, so this is what other users can really do."""
+    conf = conf or CONF
+    directory = conf.parent
+    info = os.lstat(directory)
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+            "The boot directory can be changed by non-administrators; review its mount options.")
+    entry = os.lstat(conf)
+    require(stat.S_ISREG(entry.st_mode) and entry.st_uid == 0 and not entry.st_mode & 0o022,
+            "limine.conf can be changed by non-administrators; review the boot partition.")
+    require(not _mounts_below(directory), "Something is mounted inside the boot directory; review manually.")
+    return {"bootDevice": info.st_dev, "bootInode": info.st_ino}
 
 
 def secure_boot_off():
@@ -262,6 +313,7 @@ def scan():
     for relative in ("EFI/BOOT/limine.conf", "EFI/limine/limine.conf", "EFI/ReyOS/limine.conf",
                      "boot/limine/limine.conf", "boot/limine.conf", "limine/limine.conf"):
         require(not (CONF.parent / relative).exists(), "Alternate Limine config detected; review the active boot menu manually.")
+    destination = destination_safe()
     original = read_small(CONF)
     root = boot._findmnt("--mountpoint", "/")
     root_id = boot._block_id(str(root.get("source") or "").split("[", 1)[0])
@@ -274,7 +326,8 @@ def scan():
             if candidate:
                 candidates.append(candidate)
     require(len(candidates) == 1, "Expected exactly one complete Ubuntu EFI loader with a matching GRUB filesystem. Found " + str(len(candidates)) + ".")
-    candidate = candidates[0]
+    candidate = dict(candidates[0], destination=destination, runningRoot=root_id,
+                     rootId=boot._block_id(candidates[0]["rootDevice"]))
     new = menu_plan(original, candidate)
     if new is None:
         return {"state": "present", "message": "An Ubuntu entry already exists in this Limine configuration. It was not replaced. Review why it is hidden or not booting.",
@@ -282,6 +335,14 @@ def scan():
     token = plan_token(original, candidate)
     return {"state": "ready", "message": "One existing Ubuntu EFI loader and its referenced GRUB filesystem were found. Restore a separate menu entry; Ubuntu bootability remains unverified.",
             "device": candidate["device"], "rootDevice": candidate["rootDevice"], "token": token}, original, new
+
+
+def _read_at(dfd, name, cap=MAX_CONFIG):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= cap, "Expected bounded regular file: " + name)
+        return stream.read(cap + 1)
 
 
 def _sync_dir(directory):
@@ -300,37 +361,73 @@ def publish(conf, before, after, token, verify):
     usage = os.statvfs(conf.parent)
     require(usage.f_bavail * usage.f_frsize >= RESERVE + len(before) + len(after),
             "Not enough EFI space to preserve the kernel-update reserve and backup.")
-    backup = conf.with_name("limine.conf.reyos-ubuntu-" + token[:16] + ".bak")
+    backup = "limine.conf.reyos-ubuntu-" + token[:16] + ".bak"
+    # Every name below is resolved relative to this one verified directory.
+    dfd = os.open(conf.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    staged = []
     try:
-        fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    except FileExistsError:
-        require(read_small(backup) == before, "Existing backup does not match; no overwrite.")
-    else:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(before)
-            stream.flush()
-            os.fsync(stream.fileno())
-    _sync_dir(conf.parent)
-    fd, tmp = tempfile.mkstemp(prefix=".reyos-ubuntu-menu-", dir=conf.parent)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(after)
-            stream.flush()
-            os.fsync(stream.fileno())
+        pinned = os.fstat(dfd)
+
+        def same_directory():
+            now = os.stat(conf.parent, follow_symlinks=False)
+            require((now.st_dev, now.st_ino) == (pinned.st_dev, pinned.st_ino), "Boot directory changed; scan again.")
+
+        def stage(data, prefix):
+            name = prefix + os.urandom(8).hex()
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+            staged.append(name)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            require(_read_at(dfd, name) == data, "Staged file could not be verified.")
+            return name
+
+        def existing(name):
+            try:
+                return _read_at(dfd, name)
+            except FileNotFoundError:
+                return None
+
+        # Backup: written and synced under a temporary name first, so an
+        # interrupted attempt never leaves a partial file with the final name.
+        current = existing(backup)
+        if current is None:
+            name = stage(before, ".reyos-ubuntu-backup-")
+            # Holding the Limine writer lock in a root-only directory: no
+            # other writer can create the backup name in between.
+            require(existing(backup) is None, "Backup appeared during recovery; no overwrite.")
+            os.rename(name, backup, src_dir_fd=dfd, dst_dir_fd=dfd)
+            staged.remove(name)
+        else:
+            require(current == before, "Existing backup does not match; no overwrite.")
+            fd = os.open(backup, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        os.fsync(dfd)
+        require(existing(backup) == before, "Backup could not be verified; no changes made.")
+        tmp = stage(after, ".reyos-ubuntu-menu-")
         verify()
-        require(read_small(conf) == before, "Limine menu changed before publication; scan again.")
-        os.replace(tmp, conf)
+        same_directory()
+        require(_read_at(dfd, conf.name) == before, "Limine menu changed before publication; scan again.")
+        require(_read_at(dfd, tmp) == after, "Staged menu changed; no changes made.")
+        os.replace(tmp, conf.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        staged.remove(tmp)
         try:
-            _sync_dir(conf.parent)
+            os.fsync(dfd)
         except OSError as exc:
             raise Refused("Menu entry was written, but EFI directory sync failed. Backup retained; review before reboot.") from exc
+        require(_read_at(dfd, conf.name) == after, "Menu write could not be verified; backup retained.")
     finally:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-    require(read_small(conf) == after, "Menu write could not be verified; backup retained.")
-    return backup.name
+        for name in staged:
+            try:
+                os.unlink(name, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+        os.close(dfd)
+    return backup
 
 
 def execute(action, token=None):
@@ -351,10 +448,12 @@ def execute(action, token=None):
         require(action == "restore" and report.get("state") == "ready" and report.get("token") == token,
                 "Ubuntu loader or Limine configuration changed; scan again before restoring.")
         def verify():
-            # Same installed ESP/root and current kernel validity immediately
-            # before replacing the menu. The token bound the inspected loader.
-            ok, reason = boot.repair_preflight()
-            require(ok and secure_boot_off(), reason if not ok else "Secure Boot state changed.")
+            # Immediately before replacing the menu: the whole scan again
+            # (installed ReyOS, Secure Boot, destination, Ubuntu loader files
+            # and filesystem identities). Any difference changes the token.
+            again, _before, again_after = scan()
+            require(again.get("state") == "ready" and again.get("token") == token and again_after == after,
+                    "Ubuntu loader, boot partition or Limine configuration changed; scan again.")
         backup = publish(CONF, before, after, token, verify)
         return {"state": "restored", "message": "Ubuntu menu entry added and verified in limine.conf. ReyOS default and all existing entries were preserved. Reboot manually and select Ubuntu; actual Ubuntu boot is not yet verified.",
                 "backup": "/boot/" + backup, "device": report["device"], "rootDevice": report["rootDevice"]}

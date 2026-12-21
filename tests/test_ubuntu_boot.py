@@ -104,12 +104,23 @@ class MenuTests(unittest.TestCase):
 
 class ProbeTests(unittest.TestCase):
     def test_supported_grub_stub_forms(self):
-        self.assertEqual(ub.grub_target(f"search.fs_uuid {FSID} root hd0,gpt4\n".encode()), FSID)
-        self.assertEqual(ub.grub_target(f"search --no-floppy --fs-uuid --set=root {FSID}\n".encode()), FSID)
-        with self.assertRaises(ub.Refused):
-            ub.grub_target(b"configfile /boot/grub/grub.cfg")
-        with self.assertRaises(ub.Refused):
-            ub.grub_target(f"search.fs_uuid {FSID} root\nsearch.fs_uuid {PART} root\n".encode())
+        tail = "set prefix=($root)'/boot/grub'\nconfigfile $prefix/grub.cfg\n"
+        self.assertEqual(ub.grub_target(f"search.fs_uuid {FSID} root hd0,gpt4\n{tail}".encode()), FSID)
+        self.assertEqual(ub.grub_target(f"search.fs_uuid {FSID} root\n{tail}".encode()), FSID)
+        self.assertEqual(ub.grub_target(f"search --no-floppy --fs-uuid --set=root {FSID}\n{tail}".encode()), FSID)
+        # Btrfs @ subvolume and separate /boot partition prefixes.
+        for prefix in ("'/@/boot/grub'", "'/grub'"):
+            self.assertEqual(ub.grub_target(f"search.fs_uuid {FSID} root\nset prefix=($root){prefix}\nconfigfile $prefix/grub.cfg\n".encode()), FSID)
+        for stub in (b"configfile /boot/grub/grub.cfg",
+                     f"search.fs_uuid {FSID} root\n".encode(),
+                     f"search.fs_uuid {FSID} root\nsearch.fs_uuid {PART} root\n{tail}".encode(),
+                     f"search.fs_uuid {FSID} root\n{tail}insmod part_gpt\n".encode(),
+                     f"search.fs_uuid {FSID} root\nset root=(hd1,gpt2)\nconfigfile $prefix/grub.cfg\n".encode(),
+                     f"search.fs_uuid {FSID} root\nset prefix=(hd1,gpt9)/boot/grub\nconfigfile $prefix/grub.cfg\n".encode(),
+                     f"search.fs_uuid {FSID} root\nset prefix=($root)'/boot/grub'\nconfigfile /other.cfg\n".encode(),
+                     f"search.fs_uuid {FSID} other\n{tail}".encode()):
+            with self.assertRaises(ub.Refused, msg=stub):
+                ub.grub_target(stub)
 
     def test_x64_efi_validation_hash_and_no_sym_links(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -155,7 +166,7 @@ class ProbeTests(unittest.TestCase):
             root = Path(tmp); create_loader(root)
             conf = root / "limine.conf"; conf.write_bytes(CONF)
             mapping = {"/dev/root": 2, "/dev/sda4": 4}
-            with patch.object(ub, "CONF", conf), patch.object(ub.boot, "repair_preflight", return_value=(True, "")), patch.object(ub, "secure_boot_off", return_value=True), patch.object(ub.boot, "_findmnt", return_value={"source": "/dev/root"}), patch.object(ub.boot, "_block_id", side_effect=mapping.get), patch.object(ub, "lsblk_rows", return_value=rows()), patch.object(ub, "esp_view", return_value=contextlib.nullcontext(root)):
+            with patch.object(ub, "CONF", conf), patch.object(ub.boot, "repair_preflight", return_value=(True, "")), patch.object(ub, "secure_boot_off", return_value=True), patch.object(ub.boot, "_findmnt", return_value={"source": "/dev/root"}), patch.object(ub.boot, "_block_id", side_effect=mapping.get), patch.object(ub, "lsblk_rows", return_value=rows()), patch.object(ub, "esp_view", return_value=contextlib.nullcontext(root)), patch.object(ub, "destination_safe", return_value={"bootDevice": 1, "bootInode": 2}):
                 report, before, after = ub.scan()
                 self.assertEqual(report["state"], "ready")
                 self.assertTrue(ub.TOKEN.fullmatch(report["token"]))
@@ -188,9 +199,49 @@ class ProbeTests(unittest.TestCase):
                         raise RuntimeError("fixture")
                 commands = [call.args[0] for call in run.call_args_list]
                 self.assertEqual(len(commands), 2)
-                self.assertIn("ro,nodev,nosuid,noexec", commands[0])
+                options = commands[0][commands[0].index("-o") + 1].split(",")
+                self.assertTrue({"ro", "nodev", "nosuid", "noexec"} <= set(options))
                 self.assertEqual(commands[0][0], "/usr/bin/mount")
                 self.assertEqual(commands[1][0], "/usr/bin/umount")
+
+    def test_mounted_esp_read_through_private_read_only_bind(self):
+        row = rows()[1]
+        device = os.makedev(8, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            view = Path(tmp) / "view"; view.mkdir()
+            def findmnt(_flag, target):
+                if target == "/boot":
+                    return {"target": "/boot", "source": "/dev/sda1", "fstype": "vfat", "options": "rw"}
+                return {"target": str(view), "source": "/dev/sda1", "fstype": "vfat", "options": "ro,nodev,nosuid,noexec"}
+            with patch.object(ub, "_private_namespace", return_value=True), patch.object(ub.boot, "_block_id", return_value=device), \
+                    patch.object(ub.tempfile, "mkdtemp", return_value=str(view)), patch.object(ub, "_mounts_below", return_value=[]), \
+                    patch.object(ub.boot, "_run", return_value=SimpleNamespace(returncode=0)) as run, patch.object(ub.boot, "_findmnt", side_effect=findmnt):
+                with ub.esp_view(row) as path:
+                    self.assertEqual(path, view, "never the writable /boot itself")
+                mount = run.call_args_list[0].args[0]
+                self.assertIn("--bind", mount)
+                self.assertNotIn("--rbind", mount)
+                self.assertEqual(mount[-2:], ["/boot", str(view)])
+                self.assertEqual(run.call_args_list[1].args[0][0], "/usr/bin/umount")
+            # Not verifiably read-only, or something mounted inside: refused, still unmounted.
+            for options, below in (("rw,nodev,nosuid,noexec", []), ("ro,nodev,nosuid,noexec", [str(view) + "/EFI"])):
+                def findmnt2(_flag, target, options=options):
+                    if target == "/boot":
+                        return {"target": "/boot", "source": "/dev/sda1", "fstype": "vfat"}
+                    return {"target": str(view), "source": "/dev/sda1", "fstype": "vfat", "options": options}
+                with patch.object(ub, "_private_namespace", return_value=True), patch.object(ub.boot, "_block_id", return_value=device), \
+                        patch.object(ub.tempfile, "mkdtemp", return_value=str(view)), patch.object(ub, "_mounts_below", return_value=below), \
+                        patch.object(ub.boot, "_run", return_value=SimpleNamespace(returncode=0)) as run, patch.object(ub.boot, "_findmnt", side_effect=findmnt2):
+                    with self.assertRaises(ub.Refused):
+                        with ub.esp_view(row):
+                            self.fail("must not be readable")
+                    self.assertEqual(run.call_args_list[-1].args[0][0], "/usr/bin/umount")
+
+    def test_mount_points_unescape_and_below(self):
+        info = "36 35 98:0 / /run/view rw - vfat /dev/sda1 rw\n37 36 98:0 / /run/view/EFI\\040x rw - ext4 /dev/sda2 rw\n"
+        with patch.object(ub.Path, "read_text", return_value=info):
+            self.assertEqual(ub._mounts_below(Path("/run/view")), ["/run/view/EFI x"])
+            self.assertEqual(ub._mounts_below(Path("/run/other")), [])
 
     def test_mounted_view_checks_identity(self):
         row = rows()[1]
@@ -246,6 +297,77 @@ class PublishTests(unittest.TestCase):
         with self.assertRaises(ub.Refused):
             ub.publish(self.conf, CONF, b"/bad", self.token, lambda: None)
         self.assertEqual(self.conf.read_bytes(), CONF)
+
+    def test_destination_must_be_root_only(self):
+        info = lambda mode, uid=0: SimpleNamespace(st_mode=mode, st_uid=uid, st_dev=1, st_ino=2)
+        cases = ((info(0o40700), info(0o100600), True), (info(0o40755), info(0o100644), True),
+                 (info(0o40777), info(0o100600), False), (info(0o40700), info(0o100666), False),
+                 (info(0o40700, 1000), info(0o100600), False), (info(0o40700), info(0o100600, 1000), False))
+        for directory, conf, ok in cases:
+            with patch.object(ub.os, "lstat", side_effect=[directory, conf]), patch.object(ub, "_mounts_below", return_value=[]):
+                if ok:
+                    ub.destination_safe(self.conf)
+                else:
+                    with self.assertRaises(ub.Refused):
+                        ub.destination_safe(self.conf)
+        with patch.object(ub.os, "lstat", side_effect=[info(0o40700), info(0o100600)]), patch.object(ub, "_mounts_below", return_value=["/boot/efi"]):
+            with self.assertRaises(ub.Refused):
+                ub.destination_safe(self.conf)
+
+    def test_interrupted_backup_leaves_no_partial_final_name_and_retry_works(self):
+        real_fsync = os.fsync
+        calls = []
+        def failing_fsync(fd):
+            calls.append(fd)
+            if len(calls) == 1:
+                raise OSError("simulated EIO")
+            return real_fsync(fd)
+        backup = self.conf.with_name("limine.conf.reyos-ubuntu-" + self.token[:16] + ".bak")
+        with patch.object(ub.os, "fsync", side_effect=failing_fsync):
+            with self.assertRaises(OSError):
+                ub.publish(self.conf, CONF, self.after, self.token, lambda: None)
+        self.assertFalse(backup.exists())
+        self.assertEqual(self.conf.read_bytes(), CONF)
+        self.assertEqual([p.name for p in self.conf.parent.iterdir() if p.name.startswith(".reyos")], [])
+        ub.publish(self.conf, CONF, self.after, self.token, lambda: None)
+        self.assertEqual(backup.read_bytes(), CONF)
+        self.assertEqual(self.conf.read_bytes(), self.after)
+
+    def test_matching_existing_backup_reused(self):
+        backup = self.conf.with_name("limine.conf.reyos-ubuntu-" + self.token[:16] + ".bak")
+        backup.write_bytes(CONF)
+        ub.publish(self.conf, CONF, self.after, self.token, lambda: None)
+        self.assertEqual(self.conf.read_bytes(), self.after)
+
+    def test_installer_entry_format_accepted(self):
+        installer = CONF.replace(b"/ReyOS\n", b"/+ReyOS\n")
+        self.assertTrue(ub.menu_plan(installer, {"partuuid": PART}).startswith(installer))
+        with self.assertRaises(ub.Refused):
+            ub.menu_plan(CONF.replace(b"/ReyOS\n", b"/Other\n"), {"partuuid": PART})
+
+    def test_restore_rescans_before_publishing(self):
+        report = {"state": "ready", "token": self.token, "device": "/dev/sda1", "rootDevice": "/dev/sda4"}
+        changed = dict(report, token="f" * 64)
+        real_fstat = os.fstat
+        def root_fstat(fd):
+            st = real_fstat(fd)  # the lock file must look root-owned; everything else real
+            return SimpleNamespace(st_mode=st.st_mode, st_uid=0, st_dev=st.st_dev, st_ino=st.st_ino, st_size=st.st_size)
+        lockpatch = (patch.object(ub, "LOCK", str(self.conf.parent / "lock")), patch.object(ub.os, "geteuid", return_value=0),
+                     patch.object(ub.os, "fstat", side_effect=root_fstat))
+        for second, ok in (((report, CONF, self.after), True), ((changed, CONF, self.after), False)):
+            with lockpatch[0], lockpatch[1], lockpatch[2], patch.object(ub, "_private_namespace", return_value=True), patch.object(ub, "CONF", self.conf), \
+                    patch.object(ub, "scan", side_effect=[(report, CONF, self.after), second]) as scan:
+                self.conf.write_bytes(CONF)
+                for leftover in self.conf.parent.glob("limine.conf.reyos-ubuntu-*"):
+                    leftover.unlink()
+                if ok:
+                    self.assertEqual(ub.execute("restore", self.token)["state"], "restored")
+                    self.assertEqual(self.conf.read_bytes(), self.after)
+                else:
+                    with self.assertRaises(ub.Refused):
+                        ub.execute("restore", self.token)
+                    self.assertEqual(self.conf.read_bytes(), CONF)
+                self.assertEqual(scan.call_count, 2)
 
     def test_recheck_token_under_lock(self):
         report = {"state": "ready", "token": self.token, "device": "/dev/sda1", "rootDevice": "/dev/sda4"}
