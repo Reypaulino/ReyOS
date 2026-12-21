@@ -10,9 +10,10 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import stat
 import struct
+import ctypes
+import errno
 import tempfile
 
 import boot_recovery as boot
@@ -23,7 +24,6 @@ TOOL = "/usr/share/reyos/bin/reyos-ubuntu-menu"
 TITLE = "/Ubuntu (existing EFI loader)"
 LOADER = "/EFI/ubuntu/shimx64.efi"
 PARTUUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-FSUUID = re.compile(r"[0-9a-fA-F-]{4,64}")
 TOKEN = re.compile(r"[0-9a-f]{64}")
 MAX_CONFIG = 1024 * 1024
 MAX_PE = 64 * 1024 * 1024
@@ -67,39 +67,35 @@ def pe_digest(path):
     return hashlib.sha256(data).hexdigest()
 
 
-GRUB_PREFIX = re.compile(r"prefix=\(\$root\)/(?:@/)?(?:boot/)?grub")
-GRUB_HINT = re.compile(r"(?:hd|ahci|nvme)\d+,(?:gpt|msdos)\d+")
+UUID_ARG = r"([0-9A-Fa-f][0-9A-Fa-f-]{3,63})"
+GRUB_HINT = r"(?:hd|ahci|nvme)\d+,(?:gpt|msdos)\d+"
+# Raw lines exactly as grub-install writes them, matched before any unquoting:
+# GRUB keeps '$root' literal inside single quotes, so quoting changes meaning.
+GRUB_SEARCH = (re.compile(r"search\.fs_uuid[ \t]+" + UUID_ARG + r"[ \t]+root(?:[ \t]+" + GRUB_HINT + r")?"),
+               re.compile(r"search[ \t]+(?:--no-floppy[ \t]+)?--fs-uuid[ \t]+--set=root[ \t]+" + UUID_ARG))
+GRUB_PREFIX = re.compile(r"set[ \t]+prefix=\(\$root\)(?:'/(?:@/)?(?:boot/)?grub'|/(?:@/)?(?:boot/)?grub)")
+GRUB_CONFIGFILE = re.compile(r"configfile[ \t]+\$prefix/grub\.cfg")
 
 
 def grub_target(data):
     """Accept only the stub Ubuntu's grub-install writes: one filesystem
     search, the prefix on that filesystem, configfile. Anything else (extra
-    commands, a second search, another prefix) means the UUID may not be the
-    filesystem GRUB really loads from: manual review. Not executed or rewritten."""
-    commands = []
-    for line in data.decode("utf-8", errors="strict").splitlines():
-        try:
-            args = shlex.split(line, comments=True)
-        except ValueError as exc:
-            raise Refused("Ubuntu GRUB stub cannot be parsed safely.") from exc
-        if args:
-            commands.append(args)
+    commands, a second search, another prefix, other quoting) means the UUID
+    may not be the filesystem GRUB really loads from: manual review.
+    Not executed or rewritten."""
     unsupported = "Unsupported Ubuntu GRUB stub; review it manually before restoring a menu entry."
+    try:
+        text = data.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise Refused(unsupported) from exc
+    lines = [line.strip() for line in text.splitlines()]
+    commands = [line for line in lines if line and not line.startswith("#")]
     require(len(commands) == 3, unsupported)
     search, prefix, configfile = commands
-    if search[0] == "search.fs_uuid":
-        require(len(search) in (3, 4) and search[2] == "root" and
-                (len(search) == 3 or GRUB_HINT.fullmatch(search[3])), unsupported)
-        uuid = search[1]
-    else:
-        # search --no-floppy --fs-uuid --set=root UUID
-        require(search[0] == "search" and search[1:-1] in (["--no-floppy", "--fs-uuid", "--set=root"],
-                                                            ["--fs-uuid", "--set=root"]), unsupported)
-        uuid = search[-1]
-    require(FSUUID.fullmatch(uuid), unsupported)
-    require(prefix[0] == "set" and len(prefix) == 2 and GRUB_PREFIX.fullmatch(prefix[1]), unsupported)
-    require(configfile == ["configfile", "$prefix/grub.cfg"], unsupported)
-    return uuid.lower()
+    match = next((m for m in (r.fullmatch(search) for r in GRUB_SEARCH) if m), None)
+    require(match is not None and GRUB_PREFIX.fullmatch(prefix) and GRUB_CONFIGFILE.fullmatch(configfile),
+            unsupported)
+    return match.group(1).lower()
 
 
 def probe_loader(mount, row, all_rows, running_root_id, block_id=None):
@@ -304,7 +300,20 @@ def secure_boot_off():
         return False
 
 
+def _row_identity(rows, source):
+    """Persistent identity of a mounted block device: PARTUUID + filesystem UUID."""
+    device = boot._block_id(source)
+    matches = [r for r in rows if isinstance(r, dict) and boot._block_id(r.get("name")) == device]
+    require(device is not None and len(matches) == 1, "Mounted device identity could not be verified.")
+    row = matches[0]
+    return {"partuuid": str(row.get("partuuid") or "").lower(), "uuid": str(row.get("uuid") or "").lower()}
+
+
 def scan():
+    # The destination is checked first: nothing below reads /boot until it
+    # is root-only, has nothing mounted inside it and the menu is bounded.
+    destination = destination_safe()
+    original = read_small(CONF)
     ok, reason = boot.repair_preflight()
     require(ok, reason)
     require(secure_boot_off(), "Secure Boot is enabled or could not be verified off; do not alter the Limine configuration.")
@@ -313,12 +322,20 @@ def scan():
     for relative in ("EFI/BOOT/limine.conf", "EFI/limine/limine.conf", "EFI/ReyOS/limine.conf",
                      "boot/limine/limine.conf", "boot/limine.conf", "limine/limine.conf"):
         require(not (CONF.parent / relative).exists(), "Alternate Limine config detected; review the active boot menu manually.")
-    destination = destination_safe()
-    original = read_small(CONF)
+    require(destination_safe() == destination and read_small(CONF) == original,
+            "Boot partition changed during checks; scan again.")
     root = boot._findmnt("--mountpoint", "/")
-    root_id = boot._block_id(str(root.get("source") or "").split("[", 1)[0])
+    root_source = str(root.get("source") or "")
+    root_device, _, subvolume = root_source.partition("[")
+    root_id = boot._block_id(root_device)
     require(root_id is not None, "Running ReyOS root could not be verified.")
+    boot_mount = boot._findmnt("--mountpoint", str(CONF.parent))
     rows = lsblk_rows()
+    destination = dict(destination, esp=_row_identity(rows, boot_mount.get("source")))
+    require(PARTUUID.fullmatch(destination["esp"]["partuuid"]) and destination["esp"]["uuid"],
+            "ReyOS EFI partition identity could not be verified.")
+    running = dict(_row_identity(rows, root_device), device=root_id, subvolume=subvolume.rstrip("]"))
+    require(running["uuid"], "Running ReyOS root filesystem identity could not be verified.")
     candidates = []
     for row in esp_rows(rows):
         with esp_view(row) as path:
@@ -326,7 +343,7 @@ def scan():
             if candidate:
                 candidates.append(candidate)
     require(len(candidates) == 1, "Expected exactly one complete Ubuntu EFI loader with a matching GRUB filesystem. Found " + str(len(candidates)) + ".")
-    candidate = dict(candidates[0], destination=destination, runningRoot=root_id,
+    candidate = dict(candidates[0], destination=destination, runningRoot=running,
                      rootId=boot._block_id(candidates[0]["rootDevice"]))
     new = menu_plan(original, candidate)
     if new is None:
@@ -343,6 +360,22 @@ def _read_at(dfd, name, cap=MAX_CONFIG):
         info = os.fstat(stream.fileno())
         require(stat.S_ISREG(info.st_mode) and info.st_size <= cap, "Expected bounded regular file: " + name)
         return stream.read(cap + 1)
+
+
+RENAME_NOREPLACE = 1
+
+
+def _rename_noreplace(dfd, source, target):
+    """renameat2(RENAME_NOREPLACE): the kernel refuses if the target exists,
+    closing the gap between checking for the backup and renaming onto it."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    function = getattr(libc, "renameat2", None)
+    require(function is not None, "This system cannot rename without overwriting; no changes made.")
+    if function(dfd, os.fsencode(source), dfd, os.fsencode(target), RENAME_NOREPLACE) != 0:
+        error = ctypes.get_errno()
+        if error == errno.EEXIST:
+            raise Refused("Backup appeared during recovery; no overwrite.")
+        raise Refused("Could not create the menu backup (" + os.strerror(error) + "); no changes made.")
 
 
 def _sync_dir(directory):
@@ -394,10 +427,7 @@ def publish(conf, before, after, token, verify):
         current = existing(backup)
         if current is None:
             name = stage(before, ".reyos-ubuntu-backup-")
-            # Holding the Limine writer lock in a root-only directory: no
-            # other writer can create the backup name in between.
-            require(existing(backup) is None, "Backup appeared during recovery; no overwrite.")
-            os.rename(name, backup, src_dir_fd=dfd, dst_dir_fd=dfd)
+            _rename_noreplace(dfd, name, backup)
             staged.remove(name)
         else:
             require(current == before, "Existing backup does not match; no overwrite.")

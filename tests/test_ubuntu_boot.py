@@ -47,7 +47,9 @@ def rows():
         {"name": "/dev/sda", "type": "disk", "rm": False, "hotplug": False},
         {"name": "/dev/sda1", "type": "part", "pkname": "/dev/sda",
          "parttype": ub.boot.ESP_GUID, "partuuid": PART, "fstype": "vfat",
-         "rm": False, "hotplug": False, "mountpoints": ["/boot"]},
+         "rm": False, "hotplug": False, "mountpoints": ["/boot"], "uuid": "ABCD-1234"},
+        {"name": "/dev/root", "type": "part", "pkname": "/dev/sda", "rm": False, "hotplug": False,
+         "fstype": "btrfs", "uuid": "c1234567-1234-5678-abcd-123456789abc", "partuuid": "d1234567-1234-5678-abcd-123456789abc"},
         {"name": "/dev/sda4", "type": "part", "pkname": "/dev/sda", "rm": False, "hotplug": False, "fstype": "ext4", "uuid": FSID}
     ]
 
@@ -118,7 +120,15 @@ class ProbeTests(unittest.TestCase):
                      f"search.fs_uuid {FSID} root\nset root=(hd1,gpt2)\nconfigfile $prefix/grub.cfg\n".encode(),
                      f"search.fs_uuid {FSID} root\nset prefix=(hd1,gpt9)/boot/grub\nconfigfile $prefix/grub.cfg\n".encode(),
                      f"search.fs_uuid {FSID} root\nset prefix=($root)'/boot/grub'\nconfigfile /other.cfg\n".encode(),
-                     f"search.fs_uuid {FSID} other\n{tail}".encode()):
+                     f"search.fs_uuid {FSID} other\n{tail}".encode(),
+                     # Single quotes keep $root/$prefix literal in GRUB.
+                     f"search.fs_uuid {FSID} root\nset prefix='($root)/boot/grub'\nconfigfile $prefix/grub.cfg\n".encode(),
+                     f"search.fs_uuid {FSID} root\n{tail.replace('$prefix/grub.cfg', chr(39) + '$prefix/grub.cfg' + chr(39))}".encode(),
+                     f"search.fs_uuid {FSID} root\nset prefix=\\$root/boot/grub\nconfigfile $prefix/grub.cfg\n".encode(),
+                     f"search.fs_uuid {FSID} root\nset prefix=($root)'/boot/grub'\nconfigfile \\$prefix/grub.cfg\n".encode(),
+                     f"search.fs_uuid '{FSID}' root\n{tail}".encode(),
+                     f"search.fs_uuid {FSID} root # x\n{tail}".encode(),
+                     b"\xff\n"):
             with self.assertRaises(ub.Refused, msg=stub):
                 ub.grub_target(stub)
 
@@ -144,7 +154,7 @@ class ProbeTests(unittest.TestCase):
             record = ub.probe_loader(root, inventory[1], inventory, 2, block_id=target_ids)
             self.assertEqual(record["rootDevice"], "/dev/sda4")
             self.assertEqual(record["partuuid"], PART)
-            for inv, root_id in ((inventory[:2], 2), (inventory + [dict(inventory[2], name="/dev/sdb4")], 2),
+            for inv, root_id in ((inventory[:2], 2), (inventory + [dict(inventory[3], name="/dev/sdb4")], 2),
                                  (inventory, 4)):
                 with self.assertRaises(ub.Refused):
                     ub.probe_loader(root, inventory[1], inv, root_id, block_id=target_ids)
@@ -161,22 +171,81 @@ class ProbeTests(unittest.TestCase):
         with self.assertRaises(ub.Refused):
             ub.esp_rows(inventory)
 
+    def _scan_env(self, root, conf, order=None, ident=None):
+        ident = ident or {}
+        mapping = {"/dev/root": 2, "/dev/sda4": 4, "/dev/sda1": 1}
+        inventory = rows()
+        inventory[1]["partuuid"] = ident.get("esp_part", PART)
+        inventory[1]["uuid"] = ident.get("esp_uuid", "ABCD-1234")
+        inventory[2]["uuid"] = ident.get("root_uuid", inventory[2]["uuid"])
+        subvol = ident.get("subvol", "/@")
+        order = order if order is not None else []
+
+        def findmnt(_flag, point):
+            return {"source": "/dev/root[" + subvol + "]"} if point == "/" else {"source": "/dev/sda1"}
+
+        def preflight():
+            order.append("preflight")
+            return True, ""
+
+        def destination(*_):
+            order.append("destination")
+            return {"bootDevice": 1, "bootInode": 2}
+        return contextlib.ExitStack(), [
+            patch.object(ub, "CONF", conf), patch.object(ub.boot, "repair_preflight", side_effect=preflight),
+            patch.object(ub, "secure_boot_off", return_value=True), patch.object(ub.boot, "_findmnt", side_effect=findmnt),
+            patch.object(ub.boot, "_block_id", side_effect=mapping.get), patch.object(ub, "lsblk_rows", return_value=inventory),
+            patch.object(ub, "esp_view", side_effect=lambda _row: contextlib.nullcontext(root)),
+            patch.object(ub, "destination_safe", side_effect=destination)]
+
+    def _scan(self, root, conf, order=None, ident=None):
+        stack, patches = self._scan_env(root, conf, order, ident)
+        with stack:
+            for item in patches:
+                stack.enter_context(item)
+            return ub.scan()
+
     def test_complete_scan_creates_token_without_writes_and_secure_boot_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); create_loader(root)
             conf = root / "limine.conf"; conf.write_bytes(CONF)
-            mapping = {"/dev/root": 2, "/dev/sda4": 4}
-            with patch.object(ub, "CONF", conf), patch.object(ub.boot, "repair_preflight", return_value=(True, "")), patch.object(ub, "secure_boot_off", return_value=True), patch.object(ub.boot, "_findmnt", return_value={"source": "/dev/root"}), patch.object(ub.boot, "_block_id", side_effect=mapping.get), patch.object(ub, "lsblk_rows", return_value=rows()), patch.object(ub, "esp_view", return_value=contextlib.nullcontext(root)), patch.object(ub, "destination_safe", return_value={"bootDevice": 1, "bootInode": 2}):
-                report, before, after = ub.scan()
-                self.assertEqual(report["state"], "ready")
-                self.assertTrue(ub.TOKEN.fullmatch(report["token"]))
-                self.assertEqual(before, CONF)
-                self.assertTrue(after.startswith(CONF))
-                self.assertEqual(conf.read_bytes(), CONF)
+            order = []
+            report, before, after = self._scan(root, conf, order)
+            self.assertEqual(report["state"], "ready")
+            self.assertTrue(ub.TOKEN.fullmatch(report["token"]))
+            self.assertEqual(before, CONF)
+            self.assertTrue(after.startswith(CONF))
+            self.assertEqual(conf.read_bytes(), CONF)
+            # Destination is verified before the preflight reads anything in /boot.
+            self.assertEqual(order[:2], ["destination", "preflight"])
+            stack, patches = self._scan_env(root, conf)
+            with stack:
+                for item in patches:
+                    stack.enter_context(item)
                 with patch.object(ub, "secure_boot_off", return_value=False):
                     with self.assertRaises(ub.Refused):
                         ub.scan()
-                self.assertEqual(conf.read_bytes(), CONF)
+            self.assertEqual(conf.read_bytes(), CONF)
+
+    def test_unsafe_destination_refused_before_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); create_loader(root)
+            conf = root / "limine.conf"; conf.write_bytes(CONF)
+            with patch.object(ub, "destination_safe", side_effect=ub.Refused("unsafe")), \
+                    patch.object(ub.boot, "repair_preflight") as preflight, patch.object(ub, "CONF", conf):
+                with self.assertRaises(ub.Refused):
+                    ub.scan()
+            preflight.assert_not_called()
+
+    def test_token_binds_destination_and_running_root_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); create_loader(root)
+            conf = root / "limine.conf"; conf.write_bytes(CONF)
+            base = self._scan(root, conf)[0]["token"]
+            self.assertEqual(self._scan(root, conf)[0]["token"], base)
+            for ident in ({"esp_part": "e1234567-1234-5678-abcd-123456789abc"}, {"esp_uuid": "FFFF-0000"},
+                          {"root_uuid": "f1234567-1234-5678-abcd-123456789abc"}, {"subvol": "/@other"}):
+                self.assertNotEqual(self._scan(root, conf, ident=ident)[0]["token"], base, ident)
 
     def test_private_view_never_mounts_without_namespace(self):
         row = dict(rows()[1], mountpoints=[None])
@@ -332,6 +401,20 @@ class PublishTests(unittest.TestCase):
         ub.publish(self.conf, CONF, self.after, self.token, lambda: None)
         self.assertEqual(backup.read_bytes(), CONF)
         self.assertEqual(self.conf.read_bytes(), self.after)
+
+    def test_backup_rename_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dfd = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                Path(tmp, "a").write_bytes(b"new")
+                Path(tmp, "b").write_bytes(b"old")
+                with self.assertRaises(ub.Refused):
+                    ub._rename_noreplace(dfd, "a", "b")
+                self.assertEqual(Path(tmp, "b").read_bytes(), b"old")
+                ub._rename_noreplace(dfd, "a", "c")
+                self.assertEqual(Path(tmp, "c").read_bytes(), b"new")
+            finally:
+                os.close(dfd)
 
     def test_matching_existing_backup_reused(self):
         backup = self.conf.with_name("limine.conf.reyos-ubuntu-" + self.token[:16] + ".bak")
