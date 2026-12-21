@@ -41,6 +41,7 @@ import flatpak_updates  # Qt-free: pending Flatpak updates, readable update erro
 import package_engine  # Optional Rust read-only package backend
 import rust_engine  # Optional read-only Rust monitoring backend
 import boot_recovery  # Read-only boot/partition diagnostics and guarded menu refresh
+import system_health  # Read-only native diagnostics
 import gpu_diagnostics  # Distinguish missing, unloaded and mismatched NVIDIA packages
 import app_updates  # Qt-free: ReyOS + Flatpak updates for the "Updates are ready" dialog
 import kernel_status  # Qt-free: restart needed after a kernel update
@@ -941,6 +942,7 @@ class Backend(QObject):
     recoveryInfoReady = Signal("QVariantMap")
     aboutInfoReady = Signal("QVariantMap")
     driverStatusReady = Signal("QVariantMap")
+    systemHealthReady = Signal("QVariantMap")
     screenSleepReady = Signal("QVariantMap")
     firewallStatusReady = Signal("QVariantMap")
     firewallListeningReady = Signal("QVariantList")
@@ -988,6 +990,9 @@ class Backend(QObject):
         self._disk_worker = None
         self._about_worker = None
         self._driver_worker = None
+        self._health_worker = None
+        self._health_report = None
+        self._health_previous = None
         self._firewall_worker = None
         self._listening_worker = None
         self._users_worker = None
@@ -2221,6 +2226,27 @@ class Backend(QObject):
         self._about_worker.ready.connect(self.aboutInfoReady.emit)
         self._about_worker.start()
 
+    @Slot()
+    def runSystemHealth(self):
+        if self._health_worker is not None and self._health_worker.isRunning():
+            return
+        previous = self._health_previous
+        self._health_worker = InfoWorker(lambda: system_health.collect(previous))
+        self._health_worker.ready.connect(self._system_health_ready)
+        self._health_worker.start()
+
+    @Slot("QVariantMap")
+    def _system_health_ready(self, report):
+        self._health_report = report
+        if report.get("memory") is not None:
+            self._health_previous = report["memory"]
+        self.systemHealthReady.emit(report)
+
+    @Slot()
+    def copySystemHealthReport(self):
+        if self._health_report is not None:
+            QGuiApplication.clipboard().setText(system_health.share_text(self._health_report))
+
     # --- Drivers ---------------------------------------------------------
     # First real version of the planned "driver manager" functionality
     # (see docs/whats-next.md) -- lives as a Control Center page rather
@@ -2228,49 +2254,12 @@ class Backend(QObject):
 
     @staticmethod
     def _compute_driver_status():
-        # Vendor comes from the PCI vendor ID, never from the marketing name
-        # ("Intel Corporation" contains "ati" and used to be labelled AMD).
-        # Same rule as /usr/share/reyos/bin/reyos-gpu-detect, which the
-        # installer uses: NVIDIA's open kernel module needs a GPU System
-        # Processor, present from Turing (device ID 0x1e00) onwards.
-        vendors = {"8086": "intel", "1002": "amd", "10de": "nvidia"}
-        gpus = []
-        try:
-            out = subprocess.check_output(["lspci", "-nnk"], text=True)
-        except Exception:
-            out = ""
-
-        current = None
-        for line in out.splitlines():
-            if line and not line[0].isspace():
-                if current:
-                    gpus.append(current)
-                    current = None
-                if "VGA compatible controller" in line or "3D controller" in line:
-                    desc = line.split(": ", 1)[1].strip() if ": " in line else line.strip()
-                    ids = re.search(r"\[([0-9a-f]{4}):([0-9a-f]{4})\]", desc)
-                    vendor_id, device_id = (ids.group(1), ids.group(2)) if ids else ("", "")
-                    model = re.sub(r"\s*\[[0-9a-f]{4}:[0-9a-f]{4}\]", "", desc)
-                    nv_id = int(device_id, 16) if ids and vendor_id == "10de" else 0
-                    current = {
-                        "model": model,
-                        "vendor": vendors.get(vendor_id, "other"),
-                        "driver": "",
-                        "nvidiaOpenSupported": nv_id >= 0x1E00,
-                        # Maxwell, Pascal, Volta: NVIDIA's 580 legacy driver.
-                        "nvidiaLegacySupported": 0x1340 <= nv_id < 0x1E00,
-                    }
-            elif current is not None:
-                stripped = line.strip()
-                if stripped.startswith("Kernel driver in use:"):
-                    current["driver"] = stripped.split(":", 1)[1].strip()
-        if current:
-            gpus.append(current)
-
-        return gpu_diagnostics.classify(gpus)
+        return gpu_diagnostics.probe()
 
     @Slot()
     def refreshDriverStatus(self):
+        if self._driver_worker is not None and self._driver_worker.isRunning():
+            return
         self._driver_worker = InfoWorker(self._compute_driver_status)
         self._driver_worker.ready.connect(self.driverStatusReady.emit)
         self._driver_worker.start()
@@ -2286,30 +2275,18 @@ class Backend(QObject):
             status = self._compute_driver_status()
             if not status["needsNvidiaDriver"]:
                 return False, status["nvidiaDriverDetail"] or "No supported missing NVIDIA driver detected."
-            # With any waiting system updates, in one transaction: the DKMS
-            # module must build against the kernel that will actually boot.
-            if status["nvidiaLegacy"]:
-                pkgs = ["nvidia-580xx-dkms", "nvidia-580xx-utils"]
-                lib32 = "lib32-nvidia-580xx-utils"
-            else:
-                pkgs = ["nvidia-open-dkms", "nvidia-utils"]
-                lib32 = "lib32-nvidia-utils"
-            # Steam's 32-bit games need the matching 32-bit driver.
-            if "\n[multilib]" in Path("/etc/pacman.conf").read_text():
-                pkgs.append(lib32)
-            # Laptops keep the desktop on the built-in graphics; prime-run
-            # starts a game on the NVIDIA card (Gaming page, Steam games).
-            if status["hybrid"]:
-                pkgs.append("nvidia-prime")
-            # DKMS builds the module for every kernel that has its headers;
-            # without these the LTS backup kernel would boot without it.
-            if any(Path("/usr/lib/modules").glob("*-lts/vmlinuz")):
-                pkgs.append("linux-lts-headers")
+            # Resolve effective multilib configuration and installed standard/LTS
+            # kernels, including headers in the same full update transaction.
+            try:
+                pkgs = gpu_diagnostics.install_plan(status)
+            except ValueError as error:
+                return False, str(error)
             result = subprocess.run(
                 ["sudo", "-n", REYOS_ADMIN, "install-apps", *pkgs],
                 capture_output=True, text=True,
             )
             ok = result.returncode == 0
+            flatpak_warning = ""
             if ok and status["hybrid"]:
                 # Flatpak apps (PCSX2) need Flatpak's copy of the same driver
                 # version. Normally fetched when an app is installed; apps
@@ -2319,15 +2296,26 @@ class Backend(QObject):
                                            capture_output=True, text=True).stdout.split()
                 if len(ver) == 2 and user_apps:
                     v = ver[1].split("-")[0].replace(".", "-")
-                    subprocess.run(["flatpak", "install", "--user", "-y", "--noninteractive", "flathub",
+                    extensions = subprocess.run(["flatpak", "install", "--user", "-y", "--noninteractive", "flathub",
                                     f"org.freedesktop.Platform.GL.nvidia-{v}//1.4",
                                     f"org.freedesktop.Platform.GL32.nvidia-{v}//1.4"],
                                    capture_output=True, text=True)
+                    if extensions.returncode != 0:
+                        flatpak_warning = " Flatpak graphics extensions could not be installed; run Update Everything after reboot."
             if ok:
-                if status["hybrid"]:
-                    return True, "NVIDIA drivers installed. Reboot; PS2 games then use the NVIDIA card, and Gaming → Steam & GameMode sends Steam games there."
-                return True, "NVIDIA drivers installed. Reboot for them to take effect."
-            return False, (result.stderr.strip() or result.stdout.strip() or "Failed to install NVIDIA drivers.")
+                verified = self._compute_driver_status()
+                if not verified["expectedPackagesPresent"]:
+                    return False, "Driver transaction completed but the expected driver packages could not be verified. Refresh Drivers; do not reinstall blindly."
+                return True, "Expected NVIDIA driver packages installed. Restart and refresh Drivers to verify the kernel module and graphics offload." + flatpak_warning
+            refusal = next((line for line in reversed(result.stderr.splitlines())
+                            if line.startswith("reyos-admin:")), "")
+            if refusal:
+                return False, refusal[:500]
+            reason = update_errors.explain((result.stdout + "\n" + result.stderr).splitlines(), "NVIDIA driver installation")
+            if "See the log" in reason:
+                last = (result.stderr.strip() or result.stdout.strip()).splitlines()
+                reason = "NVIDIA driver installation failed." + (" " + last[-1][:450] if last else "")
+            return False, reason
         self._run_action(task)
 
     @staticmethod
