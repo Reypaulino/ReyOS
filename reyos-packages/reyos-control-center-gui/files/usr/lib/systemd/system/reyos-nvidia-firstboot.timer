@@ -1,0 +1,10 @@
+[Unit]
+Description=ReyOS: install the NVIDIA driver after the first boot
+ConditionPathExists=!/var/lib/reyos/nvidia-firstboot.done
+
+[Timer]
+# A timer, not WantedBy=multi-user.target: a long oneshot there would hold up boot.
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

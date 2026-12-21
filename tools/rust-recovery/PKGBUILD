@@ -1,0 +1,27 @@
+# Maintainer: Rey Paulino
+pkgname=reyos-recovery
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Optional internal RAM-booted ReyOS recovery preview"
+arch=('x86_64')
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'python' 'mkinitcpio' 'linux-lts' 'util-linux' 'e2fsprogs' 'reyos-boot>=1.0.0-4' 'reyos-control-center-gui>=1.0.0-157')
+makedepends=('rust')
+source=()
+sha256sums=()
+
+build() {
+    cd "$startdir"
+    CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked --offline
+}
+check() {
+    cd "$startdir"
+    CARGO_TARGET_DIR="$srcdir/target" cargo test --release --locked --offline
+}
+package() {
+    install -Dm755 "$srcdir/target/release/reyos-recovery-console" "$pkgdir/usr/bin/reyos-recovery-console"
+    install -Dm755 "$startdir/files/prepare-recovery" "$pkgdir/usr/share/reyos/bin/reyos-prepare-recovery"
+    install -Dm644 "$startdir/files/mkinitcpio.conf" "$pkgdir/usr/share/reyos/recovery/mkinitcpio.conf"
+    install -Dm644 "$startdir/files/install-hook" "$pkgdir/usr/lib/initcpio/install/reyos-recovery"
+    install -Dm644 "$startdir/files/runtime-hook" "$pkgdir/usr/lib/initcpio/hooks/reyos-recovery"
+}

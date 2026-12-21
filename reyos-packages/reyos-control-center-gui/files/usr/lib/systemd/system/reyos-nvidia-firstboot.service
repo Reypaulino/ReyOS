@@ -1,0 +1,11 @@
+[Unit]
+Description=ReyOS: install the NVIDIA driver after the first boot
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/var/lib/reyos/nvidia-firstboot.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/share/reyos/bin/reyos-nvidia-firstboot
+# The update itself runs in reyos-channel's own protected service; this only waits for it.
+TimeoutStartSec=3h

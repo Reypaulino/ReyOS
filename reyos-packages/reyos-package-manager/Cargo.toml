@@ -1,0 +1,16 @@
+[package]
+name = "reyos-package-manager"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.66"
+license = "MIT"
+description = "Read-only native package inventory and update planning for ReyOS"
+
+# The source lives in engine/, not src/: makepkg treats src/ as its own
+# scratch directory and may delete it (makepkg -c / -C).
+[[bin]]
+name = "reyos-package-manager"
+path = "engine/main.rs"
+
+[profile.release]
+strip = true

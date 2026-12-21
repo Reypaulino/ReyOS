@@ -1,0 +1,27 @@
+# Maintainer: Rey Paulino
+pkgname=reyos-package-manager
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Optional Rust package inventory and update planning for ReyOS"
+arch=('x86_64')
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'pacman' 'coreutils')
+makedepends=('rust')
+optdepends=('flatpak: Flatpak application inventory')
+source=()
+sha256sums=()
+
+build() {
+    cd "$startdir"
+    CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked --offline
+}
+
+check() {
+    cd "$startdir"
+    CARGO_TARGET_DIR="$srcdir/target" cargo test --locked --offline
+}
+
+package() {
+    install -Dm755 "$srcdir/target/release/reyos-package-manager" \
+        "$pkgdir/usr/bin/reyos-package-manager"
+}

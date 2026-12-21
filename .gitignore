@@ -1,5 +1,8 @@
 pkg/
 src/
+# Rust sources of File Explorer and Terminal, not makepkg scratch space
+!tools/rustyfiles/preview/src/
+!tools/rust-terminal/src/
 *.pkg.tar.zst
 work/
 out/
@@ -8,3 +11,4 @@ local-repo/
 __pycache__/
 *.pyc
 reyos-agent-handoff-*.md
+target/

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ReyOS Box (Rust preview)
+Comment=Experimental native file manager
+Exec=@VERIFIED_EXECUTABLE@ %F
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileManager;
+MimeType=inode/directory;
+StartupNotify=true

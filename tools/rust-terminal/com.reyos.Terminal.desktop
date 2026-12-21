@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ReyOS Terminal
+GenericName=Terminal
+Comment=Use the command line
+Exec=reyos-term
+Icon=utilities-terminal
+Terminal=false
+StartupWMClass=com.reyos.Terminal
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;commandline;

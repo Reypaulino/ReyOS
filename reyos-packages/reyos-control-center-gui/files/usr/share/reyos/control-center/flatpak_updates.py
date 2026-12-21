@@ -9,6 +9,9 @@ import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import package_engine
+import rust_engine
+
 SCOPES = {
     "user": Path.home() / ".local" / "share" / "flatpak",
     "system": Path("/var/lib/flatpak"),
@@ -26,6 +29,9 @@ def _columns(cmd, timeout=90):
 
 def installed_apps():
     """{app_id: {"name", "version", "scope"}} for user and system installs."""
+    native = package_engine.installed_flatpaks()
+    if native is not None:
+        return native
     apps = {}
     for scope in SCOPES:
         for row in _columns(["flatpak", "list", "--" + scope, "--app", "--columns=application,name,version"]):
@@ -172,6 +178,9 @@ def failed_deploys(root, min_age=3600, now=None):
 def used_bytes():
     """Disk space the user and system Flatpak installs take (files that are
     hard links of each other, as in Flatpak's repo, counted once)."""
+    native = rust_engine.flatpak_bytes(SCOPES["user"], SCOPES["system"])
+    if native is not None:
+        return native
     seen, total = set(), 0
     for root in (SCOPES["user"], SCOPES["system"]):
         for top, dirs, files in os.walk(root):

@@ -1,0 +1,13 @@
+[package]
+name = "reyos-terminal-preview"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "reyos-term"
+path = "src/main.rs"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.10" }
+vte = { package = "vte4", version = "0.9" }

@@ -1,0 +1,35 @@
+name: Rust package manager preview
+on:
+  push:
+    branches: [feature/rust-package-manager]
+    paths:
+      - 'reyos-packages/reyos-package-manager/**'
+      - 'reyos-packages/reyos-control-center-gui/**'
+      - 'tests/test_rust_package_manager.py'
+      - '.github/workflows/rust-package-manager-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Rust engine and test read-only parsing/planning
+        run: |
+          cd reyos-packages/reyos-package-manager
+          cargo test --locked --offline
+          cargo build --release --locked --offline
+          cargo clippy --locked --offline --all-targets -- -D warnings
+      - name: Adapter, repository parsing and protected cleanup
+        env:
+          REYOS_TEST_PACKAGE_ENGINE: ${{ github.workspace }}/reyos-packages/reyos-package-manager/target/release/reyos-package-manager
+        run: |
+          python3 tests/test_rust_package_manager.py
+          python3 tests/test_cleanup_safety.py
+          python3 -m py_compile reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/{main,package_engine,app_updates,flatpak_updates}.py
+          bash -n reyos-packages/reyos-control-center-gui/PKGBUILD
+          bash -n reyos-packages/reyos-package-manager/PKGBUILD

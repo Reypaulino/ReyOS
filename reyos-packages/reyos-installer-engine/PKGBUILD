@@ -1,0 +1,26 @@
+# Maintainer: Rey Paulino
+pkgname=reyos-installer-engine
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native partition diagnostics and conservative EFI registration for ReyOS"
+arch=('x86_64')
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'util-linux' 'efibootmgr' 'coreutils')
+makedepends=('rust')
+source=()
+sha256sums=()
+
+build() {
+    cd "$startdir"
+    CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked --offline
+}
+
+check() {
+    cd "$startdir"
+    CARGO_TARGET_DIR="$srcdir/target" cargo test --locked --offline
+}
+
+package() {
+    install -Dm755 "$srcdir/target/release/reyos-installer-engine" \
+        "$pkgdir/usr/bin/reyos-installer-engine"
+}

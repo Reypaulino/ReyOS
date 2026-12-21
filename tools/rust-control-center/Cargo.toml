@@ -1,0 +1,16 @@
+[package]
+name = "reyos-control-center-engine"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.66"
+license = "MIT"
+description = "Read-only native backend for ReyOS Control Center"
+
+# The source lives in engine/, not src/: makepkg treats src/ as its own
+# scratch directory and may delete it (makepkg -c / -C).
+[[bin]]
+name = "reyos-control-center-engine"
+path = "engine/main.rs"
+
+[profile.release]
+strip = true

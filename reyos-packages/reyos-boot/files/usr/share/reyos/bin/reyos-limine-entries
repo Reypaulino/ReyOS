@@ -83,13 +83,23 @@ def snapshots(esp):
     if not base.is_dir():
         return out
     for d in sorted(base.iterdir(), reverse=True):
+        # ".NAME.part" is reyos-snapshots' unfinished copy: never an entry.
+        if d.name.startswith(".") or not d.is_dir():
+            continue
         try:
             info = json.loads((d / "info.json").read_text())
         except (OSError, ValueError):
             continue
+        if not isinstance(info, dict):
+            continue
+        # The title becomes a menu line: one plain line, never extra directives.
+        title = info.get("title")
+        if not (isinstance(title, str) and re.fullmatch(r"ReyOS snapshot \([^\x00-\x1f\x7f]{1,60}\)", title)):
+            title = None
         if (d / "vmlinuz-linux").is_file() and (d / "initramfs-linux.img").is_file() \
-                and re.fullmatch(r"/timeshift-btrfs/snapshots/[\w.-]+/@", info.get("subvol", "")):
-            out.append((info.get("title") or f"ReyOS snapshot ({d.name})",
+                and info.get("subvol") == f"/timeshift-btrfs/snapshots/{d.name}/@" \
+                and re.fullmatch(r"[\w.-]+", d.name):
+            out.append((title or f"ReyOS snapshot ({d.name})",
                         f"reyos-snapshots/{d.name}/vmlinuz-linux",
                         f"reyos-snapshots/{d.name}/initramfs-linux.img",
                         info["subvol"]))
@@ -186,5 +196,46 @@ def main(argv):
     return 0
 
 
+LOCK_PATH = "/run/reyos-limine.lock"
+
+
+def open_lock():
+    """Root-only lock file: a user able to open it could hold it forever and
+    stall the pacman hook. Also tightens a file left by an older version."""
+    fd = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    os.fchmod(fd, 0o600)
+    return fd
+
+
+def locked_main(argv):
+    """Serialize with every other limine.conf writer (reyos-prepare-recovery):
+    one read-modify-write at a time. A caller that validated the config under
+    the lock (reyos-boot-menu-repair) passes it with --lock-fd N; it is
+    verified to be that lock and already held, so nothing changes between
+    the caller's checks and this rewrite."""
+    import fcntl
+    if "--lock-fd" in argv:
+        i = argv.index("--lock-fd")
+        fd = int(argv[i + 1])
+        rest = argv[:i] + argv[i + 2:]
+        held, path = os.fstat(fd), os.stat(LOCK_PATH)
+        if (held.st_dev, held.st_ino) != (path.st_dev, path.st_ino):
+            print("reyos-limine-entries: --lock-fd is not the Limine lock", file=sys.stderr)
+            return 1
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # succeeds only if this is the holder's lock
+        except BlockingIOError:
+            print("reyos-limine-entries: the passed lock is not held", file=sys.stderr)
+            return 1
+        return main(rest)
+    try:
+        lock = os.fdopen(open_lock(), "a")
+    except OSError:
+        return main(argv)       # no writable /run (unusual chroot): as before
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return main(argv)
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(locked_main(sys.argv[1:]))

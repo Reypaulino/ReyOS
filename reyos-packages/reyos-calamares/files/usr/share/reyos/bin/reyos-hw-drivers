@@ -1,10 +1,28 @@
 #!/bin/sh
-# Installs the extra GPU packages reyos-gpu-detect asks for. Never fails the install.
-PK=$(python3 /usr/share/reyos/bin/reyos-gpu-detect --packages)
-if [ -n "$PK" ]; then
-  echo "Installing GPU drivers: $PK"
-  pacman -Sy --noconfirm && pacman -S --needed --noconfirm $PK || echo "GPU driver install failed; use Control Center > Drivers later"
-else
-  echo "No extra GPU drivers needed"
-fi
+# Invoke the stable executable path; the optional Rust system services
+# package swaps in a native backend behind it (python3 callers work too).
+PK=$(/usr/share/reyos/bin/reyos-gpu-detect --packages) || {
+    echo "GPU detection failed; check Control Center > Drivers after installation"
+    exit 0
+}
+case "$PK" in
+    "")
+        echo "No extra GPU drivers needed under the current installer policy"
+        ;;
+    "nvidia-open-dkms nvidia-utils")
+        # Owner's choice (2026-12-18): NVIDIA-only Turing+ machines get the
+        # driver automatically, but not inside the installer: a full update
+        # here can replace the kernel and, if cut off, leave an unbootable
+        # system. The first-boot timer runs Control Center's own install path
+        # (one protected full update, retried each boot until it works).
+        if systemctl enable reyos-nvidia-firstboot.timer; then
+            echo "NVIDIA driver will be installed automatically after the first boot"
+        else
+            echo "Could not schedule the NVIDIA driver; use Control Center > Drivers after first boot"
+        fi
+        ;;
+    *)
+        echo "Unrecognized GPU package recommendation; install skipped"
+        ;;
+esac
 exit 0
