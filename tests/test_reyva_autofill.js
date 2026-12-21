@@ -32,6 +32,7 @@ function load(forms, reply) {
         reportFormSubmit(origin, username, password) { reported.push([origin, username, password]); }
     };
     const document = {forms, documentElement: {}, readyState: "complete", baseURI: "https://example.test/login",
+        images: [], querySelectorAll(sel) { return sel === "input[type=image]" ? this.images : []; },
         addEventListener(event, cb) { if (event === "submit") submit = cb; }, removeEventListener() {}};
     const window = {location: {origin: "https://example.test", href: "https://example.test/login"},
         addEventListener(event, cb) { if (event === "pagehide") hide = cb; if (event === "pageshow") show = cb; }};
@@ -44,6 +45,7 @@ function load(forms, reply) {
         clearTimeout: cb => { const i = timers.indexOf(cb); if (i !== -1) timers.splice(i, 1); },
         Event: function() {}, getComputedStyle: node => node.style || {}});
     return {
+        document,
         calls: () => calls,
         stopped: () => stopped,
         change: (node = loginNode) => { mutate([{addedNodes: [node]}]); for (let i = 0; timers.length && i < 20; i++) timers.shift()(); },
@@ -139,11 +141,32 @@ const credentials = [{username: "alice", password: "test-password"}];
 {
     // Submit button outside the form, owned via form="id", sends elsewhere.
     const f = form();
-    const outside = {tagName: "INPUT", type: "image", nodeType: 1, style: {}, hasAttribute: n => n === "formaction",
-        getAttribute: () => "https://evil.test/x", offsetParent: {}};
+    const outside = {tagName: "BUTTON", nodeType: 1, hasAttribute: n => n === "formaction",
+        getAttribute: () => "https://evil.test/x"};
     f.elements.push(outside);
     const d = load([f], credentials);
     assert.equal(d.calls(), 0, "externally owned submitter with cross-origin formaction blocks filling");
+}
+{
+    // Image submitters are not in form.elements (real DOM behaviour).
+    const f = form(), d = load([f]);
+    d.document.images.push({tagName: "INPUT", type: "image", form: f, hasAttribute: n => n === "formaction",
+        getAttribute: () => "https://evil.test/x"});
+    d.respond(credentials);
+    assert.equal(f.password.value, "", "image submitter with cross-origin formaction blocks filling");
+}
+{
+    const f = form(), d = load([f]);
+    f.password.focus = () => { f.action = "https://evil.test/collect"; };
+    d.respond(credentials);
+    assert.equal(f.password.value, "", "focus handler moved the form: password withheld");
+}
+{
+    let top = {nodeType: 1, style: {opacity: "0"}, parentElement: null};
+    for (let i = 0; i < 100; i++) top = {nodeType: 1, style: {}, parentElement: top};
+    const f = form(); f.password.parentElement = top;
+    const d = load([f], credentials);
+    assert.equal(d.calls(), 0, "transparent ancestor 100 levels up still hides the field");
 }
 {
     const container = {nodeType: 1, style: {opacity: "0"}, parentElement: null};
@@ -172,4 +195,4 @@ const credentials = [{username: "alice", password: "test-password"}];
     x.submit(h);
     assert.equal(x.reported.length, 0, "hidden password field is not offered for saving");
 }
-console.log("Autofill: 16 fixture scenarios passed");
+console.log("Autofill: 19 fixture scenarios passed");

@@ -36,7 +36,11 @@
         // Opacity multiplies down the tree: a transparent container hides an
         // input whose own opacity is still 1.
         var opacity = 1;
-        for (var node = input, depth = 0; node && node.nodeType === 1 && depth < 64; node = node.parentElement, ++depth) {
+        var depth = 0;
+        for (var node = input; node && node.nodeType === 1; node = node.parentElement) {
+            if (++depth > 4096) {
+                return false;  // absurdly deep tree: don't guess, don't fill
+            }
             var value = parseFloat(node === input ? style.opacity : getComputedStyle(node).opacity);
             if (!isNaN(value)) {
                 opacity *= value;
@@ -81,6 +85,14 @@
             return false;
         }
         var controls = formControls(form, true);
+        // form.elements leaves out <input type=image>, a submitter too.
+        if (typeof document.querySelectorAll === "function") {
+            Array.prototype.forEach.call(document.querySelectorAll("input[type=image]"), function(image) {
+                if (image.form === form) {
+                    controls.push(image);
+                }
+            });
+        }
         for (var i = 0; i < controls.length; ++i) {
             var control = controls[i];
             if (control.hasAttribute && control.hasAttribute("formaction")
@@ -172,7 +184,14 @@
             if (fillablePasswordInput(form) !== passwordInput) {
                 return;
             }
-            setInputValue(passwordInput, credential.password);
+            // focus() runs the page's focus handlers too: the last check comes
+            // after it, right before the password is assigned.
+            passwordInput.focus();
+            if (fillablePasswordInput(form) !== passwordInput || passwordInput.value) {
+                return;
+            }
+            passwordInput.value = credential.password;
+            dispatchFilledEvents(passwordInput);
         });
     }
 
