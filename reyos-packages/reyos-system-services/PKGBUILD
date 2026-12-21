@@ -1,13 +1,13 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-system-services
 pkgver=0.1.0
-pkgrel=1
-pkgdesc="Optional native ReyOS GPU detection, update notification and memory diagnostics"
+pkgrel=2
+pkgdesc="Optional native ReyOS GPU detection, update notification and system health diagnostics"
 arch=('x86_64')
 license=('MIT')
 depends=('glibc' 'gcc-libs' 'coreutils')
 makedepends=('rust')
-optdepends=('pacman: pending system-package count' 'flatpak: pending Flatpak count')
+optdepends=('pacman: package database consistency and pending count' 'flatpak: pending Flatpak count')
 source=()
 sha256sums=()
 
