@@ -37,6 +37,7 @@ Kirigami.Page {
                 { id: "neovim", label: "Neovim", desc: "Terminal text editor", checked: false },
                 { id: "base-devel", label: "Base Dev Tools", desc: "Compilers & build tools", checked: false },
                 { id: "vscode", label: "VS Code", desc: "Code editor", checked: false },
+                { id: "reyos-device-preview", label: "ReyOS Device Preview", desc: "Preview iPhone, iPad & Apple TV app layouts (Alpha, under development)", checked: false },
             ]
         },
         {

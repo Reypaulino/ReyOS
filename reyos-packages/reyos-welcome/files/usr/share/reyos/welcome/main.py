@@ -43,6 +43,8 @@ APP_PACMAN = {
     "docker": "docker",
     "neovim": "neovim",
     "base-devel": "base-devel",
+    # Optional Alpha app from ReyOS's own repo (installed via install-reyos).
+    "reyos-device-preview": "reyos-device-preview",
     # Chrome itself is AUR-only (proprietary, not on Flathub or official repos) —
     # Chromium is the closest official-repo equivalent, same engine.
     "chromium": "chromium",

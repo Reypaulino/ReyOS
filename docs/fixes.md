@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-21 — ReyOS Device Preview 0.11.0 (Alpha) as an optional ReyOS app; offered in Welcome (reyos-welcome 3.3.3-35)
+
+- **New optional package `reyos-device-preview` 0.11.0-1** (owner approved; the app's GitHub repo stays private, its PKGBUILD lives there in `packaging/arch`). Uses Arch's PySide6/QtWebEngine; 201 tests pass with PySide6 6.12.1. Not pulled in by any meta package.
+- **Welcome → Dev Tools** now offers "ReyOS Device Preview (Alpha, under development)", installed through `reyos-admin install-reyos`.
+- **Tested** in the VM: menu launch on Wayland, demo preview, app name in the panel, nothing left running after close, clean uninstall; Welcome lists it, and Install fetched it from the live repo. Codex SHIP on both.
+
 ## 2026-12-21 — System Health, Ubuntu menu recovery, NVIDIA install guard (Control Center 1.0.0-161, system services 0.1.0-2) and Reyva 0.1.21 wallet/autofill stability
 
 From the GitHub handoffs `docs/HANDOFF-SYSTEM-HEALTH-NVIDIA-2026-12-20.md`, `docs/HANDOFF-UBUNTU-BOOT-MENU-2026-12-20.md` and `docs/HANDOFF-REYVA-WALLET-MEMORY-2026-12-20.md`.
