@@ -195,4 +195,10 @@ const credentials = [{username: "alice", password: "test-password"}];
     x.submit(h);
     assert.equal(x.reported.length, 0, "hidden password field is not offered for saving");
 }
-console.log("Autofill: 19 fixture scenarios passed");
+{
+    const f = form(), d = load([f]);
+    f.password.focus = () => { f.user.value = "bob"; };
+    d.respond(credentials);
+    assert.equal(f.password.value, "", "user name changed by a focus handler: alice's password withheld");
+}
+console.log("Autofill: 20 fixture scenarios passed");

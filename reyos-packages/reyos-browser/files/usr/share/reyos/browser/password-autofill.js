@@ -190,6 +190,11 @@
             if (fillablePasswordInput(form) !== passwordInput || passwordInput.value) {
                 return;
             }
+            // The page's handlers may also have changed the user name: the
+            // password must still belong to the account now in the form.
+            if (credentialForForm(credentials, findUsernameInput(form, passwordInput)) !== credential) {
+                return;
+            }
             passwordInput.value = credential.password;
             dispatchFilledEvents(passwordInput);
         });
