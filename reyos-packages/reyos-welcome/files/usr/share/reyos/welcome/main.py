@@ -279,7 +279,7 @@ def _branding_command(look):
     # The Look id travels as a positional argument ($1), never inside the script.
     script = ("{ " + chain + "; }; rc=$?; "
               "echo \"=== applying Look $1 ===\"; "
-              f"/usr/bin/python3 {CONTROL_CENTER / 'main.py'} --apply-look \"$1\"; "
+              f"/usr/bin/python3 {CONTROL_CENTER / 'main.py'} --apply-look \"$1\" || {{ [ $rc -eq 0 ] && rc=1; }}; "
               "exit $rc")
     return ["/bin/bash", "-c", script, "reyos-welcome-branding", look]
 
@@ -308,7 +308,8 @@ class BrandingWorker(QThread):
 
 class InstallWorker(QThread):
     progress = Signal(str)
-    finished_ok = Signal(bool, str)
+    # status: "ok", "partial" (done, but something was left for later) or "failed"
+    finished_ok = Signal(str, str)
 
     def __init__(self, pacman_groups, flatpak_ids, nvidia=False):
         super().__init__()
@@ -347,7 +348,7 @@ class InstallWorker(QThread):
                 # transaction: the first-boot install may have started.
                 waited = self._wait_for_firstboot()
                 if waited == "timeout":
-                    self.finished_ok.emit(False, "ReyOS's automatic NVIDIA driver install is still running, so nothing was installed. Restart later and open ReyOS Welcome again.")
+                    self.finished_ok.emit("failed", "ReyOS's automatic NVIDIA driver install is still running, so nothing was installed. Restart later and open ReyOS Welcome again.")
                     return
                 if driver_pkgs:
                     pkgs = [p for p in pkgs if p not in driver_pkgs]
@@ -395,7 +396,7 @@ class InstallWorker(QThread):
                         continue
                     rc = self._run(["sudo", "-n", REYOS_ADMIN, action] + group)
                     if rc != 0:
-                        self.finished_ok.emit(False, f"Package install failed ({' '.join(group)}) — see log.")
+                        self.finished_ok.emit("failed", f"Package install failed ({' '.join(group)}) — see log.")
                         return
                 if "wine" in joined:
                     self._run(["sudo", "-n", "systemctl", "restart", "systemd-binfmt"])
@@ -411,23 +412,24 @@ class InstallWorker(QThread):
                 self.progress.emit(f"Installing (Flatpak): {self.flatpak_ids}")
                 rc = self._run(["flatpak", "install", "-y", "--user", "flathub"] + self.flatpak_ids.split())
                 if rc != 0:
-                    self.finished_ok.emit(False, "Flatpak install failed — see log.")
+                    self.finished_ok.emit("failed", "Flatpak install failed — see log.")
                     return
 
             if driver_pkgs:
-                self.finished_ok.emit(True, "All done! Restart once so the NVIDIA driver takes over.")
+                self.finished_ok.emit("ok", "All done! Restart once so the NVIDIA driver takes over.")
             elif driver_note == "installed-by-firstboot":
-                self.finished_ok.emit(True, "All done! ReyOS installed the NVIDIA driver automatically. Restart once so it takes over.")
+                self.finished_ok.emit("ok", "All done! ReyOS installed the NVIDIA driver automatically. Restart once so it takes over.")
             elif driver_note == "background":
                 done = "Your apps are installed. " if (self.pacman_groups or self.flatpak_ids) else ""
-                self.finished_ok.emit(True, done + "ReyOS's automatic NVIDIA driver setup hasn't finished yet, so Welcome left the driver to it. Restart later; if Control Center > Drivers still shows it missing, install it there.")
+                self.finished_ok.emit("partial", done + "ReyOS's automatic NVIDIA driver setup hasn't finished yet, so Welcome left the driver to it. Restart later; if Control Center > Drivers still shows it missing, install it there.")
             elif driver_note:
                 done = "Your apps were installed, but the" if (self.pacman_groups or self.flatpak_ids) else "The"
-                self.finished_ok.emit(False, f"{done} NVIDIA driver was not installed: {driver_note}. You can install it from Control Center > Drivers.")
+                status = "partial" if (self.pacman_groups or self.flatpak_ids) else "failed"
+                self.finished_ok.emit(status, f"{done} NVIDIA driver was not installed: {driver_note}. You can install it from Control Center > Drivers.")
             else:
-                self.finished_ok.emit(True, "All done!")
+                self.finished_ok.emit("ok", "All done!")
         except Exception as e:
-            self.finished_ok.emit(False, str(e))
+            self.finished_ok.emit("failed", str(e))
 
     def _driver_plan(self, after_wait=False):
         if _firstboot_driver_pending():
@@ -439,7 +441,9 @@ class InstallWorker(QThread):
             # means it installed the driver; any other refusal stays an error.
             if after_wait:
                 try:
-                    if _gpu_diagnostics().probe().get("expectedPackagesPresent"):
+                    # Packages alone aren't proof: the kernel module must be
+                    # active, or present and waiting for a restart.
+                    if _gpu_diagnostics().probe().get("nvidiaDriverState") in ("active", "restart"):
                         return [], "installed-by-firstboot"
                 except Exception:
                     pass
@@ -482,7 +486,7 @@ class InstallWorker(QThread):
 
 class Backend(QObject):
     progressLine = Signal(str)
-    installFinished = Signal(bool, str)
+    installFinished = Signal(str, str)   # status ("ok", "partial", "failed"), message
     brandingFinished = Signal(bool, str)
     driverStatusReady = Signal("QVariantMap")
     backupStatusReady = Signal("QVariantMap")
@@ -604,7 +608,7 @@ class Backend(QObject):
         flatpak_ids = " ".join(APP_FLATPAK[a] for a in appIds if a in APP_FLATPAK)
 
         if not pacman_groups and not flatpak_ids and not installNvidia:
-            self.installFinished.emit(True, "Nothing selected — skipped.")
+            self.installFinished.emit("ok", "Nothing selected — skipped.")
             return
 
         self._worker = InstallWorker(pacman_groups, flatpak_ids, bool(installNvidia))

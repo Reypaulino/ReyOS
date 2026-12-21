@@ -144,6 +144,14 @@ class ApplyLookTest(unittest.TestCase):
         self.assertEqual(log.read_text().split(), ["branding", "look"])
         self.assertEqual(rc.returncode, 1)  # branding's warning still reported
 
+    def test_look_failure_is_reported(self):
+        log = Path(self.tmp.name) / "order2"
+        cmd = self.command("forest")
+        script = cmd[2].replace("/usr/share/reyos/bin/reyos-apply-branding.sh", f"echo branding >> {log}") \
+                       .replace(f"/usr/bin/python3 {W.CONTROL_CENTER / 'main.py'} --apply-look \"$1\"", "false")
+        rc = subprocess.run(["/bin/bash", "-c", script, cmd[3], cmd[4]], capture_output=True, text=True)
+        self.assertEqual(rc.returncode, 1)
+
 
 class DriverStatusTest(unittest.TestCase):
     def fake_gd(self, info, plan=("nvidia-open-dkms", "nvidia-utils", "lib32-nvidia-utils")):
@@ -249,7 +257,7 @@ class InstallPlanTest(unittest.TestCase):
     def test_driver_only(self):
         calls, results, _ = self.run_worker([], True, ["nvidia-open-dkms", "nvidia-utils"])
         self.assertEqual(calls, [["sudo", "-n", W.REYOS_ADMIN, "install-apps", "nvidia-open-dkms", "nvidia-utils"]])
-        self.assertTrue(results[0][0])
+        self.assertEqual(results[0][0], "ok")
         self.assertIn("Restart", results[0][1])
 
     def test_driver_with_steam_single_transaction_no_dupes(self):
@@ -275,15 +283,15 @@ class InstallPlanTest(unittest.TestCase):
     def test_plan_error_installs_apps_and_reports_driver_failure(self):
         calls, results, _ = self.run_worker(["btop"], True, plan_error=ValueError("Different NVIDIA packages"))
         self.assertEqual(calls[0][4:], ["btop"])
-        ok, msg = results[0]
-        self.assertFalse(ok)
+        status, msg = results[0]
+        self.assertEqual(status, "partial")
         self.assertIn("apps were installed", msg)
         self.assertIn("Different NVIDIA packages", msg)
 
     def test_driver_only_rejected_is_not_success(self):
         calls, results, _ = self.run_worker([], True, plan_error=ValueError("No supported missing NVIDIA driver"))
         self.assertEqual(calls, [])
-        self.assertFalse(results[0][0])
+        self.assertEqual(results[0][0], "failed")
 
     def test_firstboot_starting_late_drops_driver(self):
         # Not pending at the first check, pending at the final one.
@@ -293,7 +301,7 @@ class InstallPlanTest(unittest.TestCase):
         pkgs = calls[0][4:]
         self.assertFalse(any(p.startswith(("nvidia", "lib32-nvidia")) for p in pkgs), pkgs)
         self.assertIn("lib32-vulkan-nouveau", pkgs)
-        self.assertTrue(results[0][0])
+        self.assertEqual(results[0][0], "partial")
         self.assertIn("hasn't finished", results[0][1])
 
     def test_steam_on_nvidia_without_driver_uses_nouveau(self):
@@ -311,7 +319,7 @@ class InstallPlanTest(unittest.TestCase):
             backend.startInstall([], True)
         worker.assert_called_once_with([], "", True)
         done = []
-        backend.installFinished.connect(lambda ok, msg: done.append(msg))
+        backend.installFinished.connect(lambda status, msg: done.append((status, msg)))
         with mock.patch.object(W, "InstallWorker") as worker:
             backend.startInstall([], False)
         worker.assert_not_called()
@@ -326,22 +334,30 @@ class InstallEdgeTest(InstallPlanTest):
     def test_waiting_timeout_installs_nothing(self):
         calls, results, _ = self.run_worker(["btop"], True, ["nvidia-open-dkms", "nvidia-utils"], wait="timeout")
         self.assertEqual(calls, [])
-        self.assertFalse(results[0][0])
+        self.assertEqual(results[0][0], "failed")
 
     def test_after_wait_driver_present_is_success(self):
-        gd = types.SimpleNamespace(probe=lambda: {"expectedPackagesPresent": True})
+        gd = types.SimpleNamespace(probe=lambda: {"expectedPackagesPresent": True, "nvidiaDriverState": "restart"})
         with mock.patch.object(W, "_gpu_diagnostics", return_value=gd):
             # Planned before the wait; after it, nothing is missing any more.
             calls, results, _ = self.run_worker([], True, plan_error=[["nvidia-open-dkms", "nvidia-utils"], ValueError("No supported missing NVIDIA driver")], wait="done")
         self.assertEqual(calls, [])
-        self.assertTrue(results[0][0])
+        self.assertEqual(results[0][0], "ok")
         self.assertIn("installed the NVIDIA driver automatically", results[0][1])
+
+    def test_after_wait_packages_without_module_is_not_success(self):
+        for state in ("review", "unknown"):
+            gd = types.SimpleNamespace(probe=lambda: {"expectedPackagesPresent": True, "nvidiaDriverState": state})
+            with mock.patch.object(W, "_gpu_diagnostics", return_value=gd):
+                calls, results, _ = self.run_worker([], True, plan_error=[["nvidia-open-dkms", "nvidia-utils"], ValueError("No module for the running kernel")], wait="done")
+            self.assertEqual(results[0][0], "failed", state)
+            self.assertIn("No module", results[0][1])
 
     def test_after_wait_real_error_stays_error(self):
         gd = types.SimpleNamespace(probe=lambda: {"expectedPackagesPresent": False})
         with mock.patch.object(W, "_gpu_diagnostics", return_value=gd):
             calls, results, _ = self.run_worker([], True, plan_error=[["nvidia-open-dkms", "nvidia-utils"], ValueError("Different NVIDIA packages")], wait="done")
-        self.assertFalse(results[0][0])
+        self.assertEqual(results[0][0], "failed")
         self.assertIn("Different NVIDIA packages", results[0][1])
 
 

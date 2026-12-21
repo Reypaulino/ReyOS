@@ -20,15 +20,15 @@ Kirigami.Page {
             logArea.append(line)
             if (line.trim() !== "") page.lastLine = line
         }
-        function onInstallFinished(ok, message) {
+        function onInstallFinished(status, message) {
             done = true
-            applicationWindow().pageStack.push(Qt.resolvedUrl("DonePage.qml"), { resultMessage: message, success: ok })
+            applicationWindow().pageStack.push(Qt.resolvedUrl("DonePage.qml"), { resultMessage: message, status: status })
         }
     }
 
     Component.onCompleted: {
         if (selectedApps.length === 0 && !installNvidia) {
-            applicationWindow().pageStack.push(Qt.resolvedUrl("DonePage.qml"), { resultMessage: "Your desktop is ready.", success: true })
+            applicationWindow().pageStack.push(Qt.resolvedUrl("DonePage.qml"), { resultMessage: "Your desktop is ready.", status: "ok" })
         } else {
             backend.startInstall(selectedApps.map(a => a.id), installNvidia)
         }

@@ -14,6 +14,8 @@ Kirigami.Page {
 
     background: Rectangle { color: ReyOSStyle.bg }
 
+    property bool warned: false
+
     function finish() {
         if (handled) return
         handled = true
@@ -23,7 +25,12 @@ Kirigami.Page {
 
     Connections {
         target: backend
-        function onBrandingFinished(ok, message) { finish() }
+        // A problem (branding or the Look) is shown instead of quitting
+        // silently; the desktop is usable either way.
+        function onBrandingFinished(ok, message) {
+            if (ok) finish()
+            else warned = true
+        }
     }
 
     Component.onCompleted: backend.startBranding()
@@ -33,7 +40,7 @@ Kirigami.Page {
     // if something upstream genuinely hangs.
     Timer {
         interval: 120000
-        running: true
+        running: !warned
         onTriggered: finish()
     }
 
@@ -54,13 +61,14 @@ Kirigami.Page {
         }
 
         ReyOSProgressBar {
-            indeterminate: true
+            visible: !warned
+            indeterminate: !warned
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredWidth: 240
         }
 
         Controls.Label {
-            text: "Setting up your desktop…"
+            text: warned ? "Desktop set up, with a warning" : "Setting up your desktop…"
             font.pointSize: 20
             font.bold: true
             color: ReyOSStyle.text
@@ -68,12 +76,21 @@ Kirigami.Page {
         }
 
         Controls.Label {
-            text: "Building your panels and applying your look. The screen may flicker once."
+            text: warned ? "Some setup steps reported a problem (details in ~/.cache/reyos/welcome-branding.log). Your desktop works; you can pick your Look again in Control Center > Looks."
+                         : "Building your panels and applying your look. The screen may flicker once."
             color: ReyOSStyle.muted
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignHCenter
+        }
+
+        ReyButton {
+            visible: warned
+            kind: "primary"
+            text: "Close"
+            Layout.alignment: Qt.AlignHCenter
+            onClicked: finish()
         }
     }
 }

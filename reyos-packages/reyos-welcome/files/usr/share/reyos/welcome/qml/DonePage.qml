@@ -8,7 +8,9 @@ Kirigami.Page {
     padding: 0
 
     property string resultMessage: "All done!"
-    property bool success: true
+    property string status: "ok"   // "ok", "partial" or "failed"
+    readonly property bool success: status !== "failed"
+    readonly property color tone: status === "ok" ? ReyOSStyle.accent : status === "partial" ? "#E0B050" : "#E0605A"
 
     background: Rectangle { color: ReyOSStyle.bg }
 
@@ -20,20 +22,20 @@ Kirigami.Page {
         Rectangle {
             Layout.alignment: Qt.AlignHCenter
             width: 88; height: 88; radius: 44
-            color: success ? Qt.rgba(ReyOSStyle.accent.r, ReyOSStyle.accent.g, ReyOSStyle.accent.b, 0.18) : Qt.rgba(0.9, 0.3, 0.3, 0.18)
+            color: Qt.rgba(tone.r, tone.g, tone.b, 0.18)
             border.width: 2
-            border.color: success ? ReyOSStyle.accent : "#E0605A"
+            border.color: tone
             Text {
                 anchors.centerIn: parent
-                text: success ? "✓" : "!"
+                text: status === "ok" ? "✓" : status === "partial" ? "i" : "!"
                 font.pixelSize: 44
                 font.bold: true
-                color: success ? ReyOSStyle.accent : "#E0605A"
+                color: tone
             }
         }
 
         Controls.Label {
-            text: success ? "You're all set!" : "Something went wrong"
+            text: status === "ok" ? "You're all set!" : status === "partial" ? "Almost done" : "Something went wrong"
             font.pointSize: 22
             font.bold: true
             color: ReyOSStyle.text
