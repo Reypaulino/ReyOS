@@ -2,6 +2,16 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-21 — System Health, Ubuntu menu recovery, NVIDIA install guard (Control Center 1.0.0-161, system services 0.1.0-2) and Reyva 0.1.21 wallet/autofill stability
+
+From the GitHub handoffs `docs/HANDOFF-SYSTEM-HEALTH-NVIDIA-2026-12-20.md`, `docs/HANDOFF-UBUNTU-BOOT-MENU-2026-12-20.md` and `docs/HANDOFF-REYVA-WALLET-MEMORY-2026-12-20.md`.
+
+- **NVIDIA "target not found lib32":** the Steam install picked the 32-bit NVIDIA library from the hardware, not from the driver family that was installed. Now the installed family decides, and `reyos-admin` refuses to mix driver families (no `pacman -Rdd`). Installing a driver needs the running kernel to be the standard or LTS one.
+- **System Health page:** six checks with shortcut buttons, one 24 s scan deadline, and a copyable report with no process names.
+- **Ubuntu menu recovery:** finds exactly one existing Ubuntu EFI loader (shim + GRUB) on an internal disk and appends one `efi_chainload` entry to `/boot/limine.conf`. It needs Secure Boot off, checks `/boot` first (root-only, nothing mounted inside), and reads other ESPs only through private read-only mounts. It accepts only the exact GRUB stub format grub-install writes. Before writing it scans everything again, keeps a byte-identical backup (created with `renameat2(RENAME_NOREPLACE)`), and checks the result. It never writes to the Ubuntu partitions. Limine remembers the last entry used, so after booting Ubuntu once it becomes the default.
+- **Reyva 0.1.21:** page loads and the Flatpak install make no Secret Service calls. A locked wallet is only checked, not opened. Unlock, Delete all and Save ask only on an explicit action. Autofill skips hidden fields and forms that send to another site.
+- **Tested:** Codex reviews ended in SHIP (Reyva round 6, Health round 3, Ubuntu round 4). VM (2026.12.18 install): real Control Center Update everything from a signed staging repo upgraded GUI 158 → 161 and services 0.1.0-1 → 0.1.0-2, with pre-update snapshots; rolled back from the live repo and upgraded again. Ubuntu recovery was tested on a synthetic Ubuntu disk: scan, refused stale token, restore, backup identical, the generator keeps the entry, and the chainload reached the loader. Reyva preview: no wallet calls on page load, locked-wallet and explicit-unlock flows, same-origin fill only, 20 downloads, 6-tab memory cycles flat. Not tested: real NVIDIA hardware, a real Ubuntu install, a brand-new user with no wallet.
+
 ## 2026-12-15 — Reyva 0.1.20: Install as App works for sites without an icon and when a site is installed again (Flatpak 0.1.20, .deb 0.1.0-134ubuntu1, Windows 0.1.0.119)
 
 Owner, Ubuntu host, Flatpak 0.1.19: "reyva again does not add web app". The site was ReyTV (matched by the CSP errors in that session's journal), which declared no icon at the time and has no `favicon.ico`. Not the portal lock-up of 0.1.16/0.1.18: the portal isn't asked any more.

@@ -67,6 +67,11 @@
   </requires>
 
   <releases>
+    <release version="0.1.21" date="2026-12-21">
+      <description>
+        <p>Opening Reyva or a website no longer asks for your KDE Wallet. Saved passwords are read only when the wallet is already unlocked, and Reyva asks to unlock it only when you open Saved Passwords or save a password. Passwords are filled only into visible sign-in forms that send to the same site.</p>
+      </description>
+    </release>
     <release version="0.1.20" date="2026-12-15">
       <description>
         <p>Install as App works for sites that have no icon (they get Reyva's), and when you install a site again. Before, nothing was installed and no message was shown.</p>
