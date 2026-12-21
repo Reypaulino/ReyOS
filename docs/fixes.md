@@ -2,6 +2,14 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-21 — New-account dock, pill workspace dots, flat bars; ISO 2026.12.21 (reyos-themes 64-65, reyos-kde-customization 24)
+
+- **Dock:** new accounts pin Settings, Discover, Control Center, Browser, ReyOS File Explorer and ReyOS Terminal, with the workspace dots at the end of the dock instead of the top bar (the owner's own layout). Existing accounts are not migrated; `reyos-apply-top-panel.sh` re-adds the dots to the dock if a top-bar rebuild would drop them.
+- **Workspace dots:** new default "Pills" style: drawn shapes, the current desktop a wider accent pill, the others soft dots, animated, with side padding.
+- **Bug: dock came up floating.** Plasma 6 ignores `panel.floating=false` from the layout script. Fix: `apply_panel_opacity` writes `floating=0` to `plasmashellrc` `[PlasmaViews][Panel <id>]` before the plasmashell restart.
+- **ISO build bugs (local build script, not in the repo):** signature checks failed with "GPGME error: Inappropriate ioctl for device" on about a quarter of the packages. Cause: podman's default process limit; fixed with `--pids-limit=-1`. Also, the host's `/dev/shm` is `nodev`, so the work dir is now a tmpfs made inside the container.
+- **Tested:** Codex FIX x3 then SHIP (dock/dots), SHIP (flat bars). VM: new-account layout, then a full UEFI install of ISO 2026.12.21 (erase disk, btrfs, first boot, all six Welcome steps with Slate + ReyOS Reader, desktop setup with the new dock). Release `reyos-2026.12.21`, sha256 `f0e1b4ef...`.
+
 ## 2026-12-21 — Steam no longer installs NVIDIA's 32-bit library without the NVIDIA driver (Control Center 1.0.0-163, Welcome 3.3.3-37)
 
 - **Bug:** on an NVIDIA computer (Turing or newer) without the NVIDIA driver, Control Center > Gaming's Steam install added `lib32-nvidia-utils`, because `reyos-gpu-detect --lib32-vulkan` names it from the hardware alone. That pulls in `nvidia-utils`, which turns nouveau off while no NVIDIA kernel module is installed. When detection failed or the GPU was unknown, nothing was named and pacman picked a Vulkan provider itself.
