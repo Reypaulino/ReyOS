@@ -95,31 +95,68 @@
         });
     }
 
-    // Sites that draw their sign-in form after the page has loaded (most web
-    // apps) got nothing: the forms were only looked at once, at load.
+    // Inspect actual login forms before contacting the wallet. Ordinary
+    // browsing, including the start page, must not wake the Secret Service.
+    // Read passwords only for a visible empty form, and do not keep the
+    // returned credentials alive in a long-lived mutation-observer closure.
     function fillKnownLoginForms(bridge) {
         var origin = window.location.origin;
         if (!origin || origin === "null") {
             return;
         }
-        bridge.credentialsFor(origin, function(result) {
-            var credentials = completeCredentials(result);
-            if (credentials.length === 0) {
-                return;
-            }
-            fillForms(credentials);
-            var pending = false;
-            new MutationObserver(function() {
-                if (pending) {
+        var attempted = new WeakSet();
+        var pending = false;
+        var inFlight = false;
+        var stopped = false;
+        var requests = 0;
+        var timer = null;
+        var observer = null;
+        function stop() {
+            stopped = true;
+            if (observer) observer.disconnect();
+            if (timer !== null) clearTimeout(timer);
+            document.removeEventListener("focusin", schedule, true);
+        }
+        function scan() {
+            if (stopped || inFlight || requests >= 8) return;
+            var candidates = Array.prototype.map.call(document.forms, findPasswordInput)
+                .filter(function(input) {
+                    return input && !input.value && !input.__reyosFilled && !attempted.has(input);
+                });
+            if (!candidates.length) return;
+            candidates.forEach(function(input) { attempted.add(input); });
+            requests += 1;
+            inFlight = true;
+            bridge.credentialsFor(origin, function(result) {
+                inFlight = false;
+                if (stopped || window.location.origin !== origin) return;
+                var credentials = completeCredentials(result);
+                if (!credentials.length) {
+                    // Unavailable/locked wallet or no saved account: do not
+                    // repeatedly ask on every DOM change in this document.
+                    stop();
                     return;
                 }
-                pending = true;
-                setTimeout(function() {
-                    pending = false;
-                    fillForms(credentials);
-                }, 150);
-            }).observe(document.documentElement, { childList: true, subtree: true });
-        });
+                fillForms(credentials);
+                // A new form may have appeared while the reply was pending.
+                schedule();
+                if (requests >= 8) stop();
+            });
+        }
+        function schedule() {
+            if (pending || stopped) return;
+            pending = true;
+            timer = setTimeout(function() {
+                pending = false;
+                timer = null;
+                scan();
+            }, 150);
+        }
+        observer = new MutationObserver(schedule);
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+        document.addEventListener("focusin", schedule, true);
+        window.addEventListener("pagehide", stop, { once: true });
+        scan();
     }
 
     function submittedCredential(form) {
