@@ -17,10 +17,11 @@ Custom Arch Linux distro (KDE Plasma 6, Wayland) built via `mkarchiso`, targetin
 │   └── airootfs/             overlay files + customize_airootfs.sh
 ├── flatpak/                  Reyva Flatpak manifest, metainfo, release steps
 ├── tools/stable-snapshot/    stable update channel: check, promote, signing key (public)
+├── tools/lutris-check/       daily check that ReyOS Games works with the newest Lutris
 ├── tools/reyva-flatpak/      automatic Reyva Flatpak rebuild after Flathub runtime updates
 ├── website/                  reyos.reyapps.com (one page + screenshots)
 ├── wsl/                      ReyOS WSL build
-├── .github/workflows/        stable-snapshot check, Reyva for Windows
+├── .github/workflows/        stable-snapshot check, Lutris check, Reyva for Windows
 └── docs/                     this documentation
 Branch reyos-pages:           the signed package repo served by GitHub Pages
 ```
@@ -99,6 +100,7 @@ The Dev VM runs the stable channel too, so packages are built and tested against
 **Weekly promotion (automatic):**
 1. Every Sunday 06:00 UTC `.github/workflows/stable-snapshot-check.yml` installs all `reyos-*` packages on Saturday's snapshot in an Arch container and runs `tools/stable-snapshot/check-imports.py` (every Python import and QML module the apps use, plus `ldd -r` on PySide6 and Qt's QML/plugin libraries). Downloads from archive.archlinux.org are retried (4 attempts, 30/60/120 s apart, `ParallelDownloads = 3`); every package still comes from that one snapshot date, never Arch's live mirrors, and signature, checksum, 404, dependency, import or QML errors are never retried. Result, one GitHub issue per date (a rerun of the same date updates its open issue): **passed** ("ready to promote"), **FAILED** (a real problem: keep the current date) or **NOT TESTED** ("download failure, not validated": the archive kept timing out, nothing is known about that date, run it again). The issue carries a short summary; the full log is the run's `smoke-log` artifact (90 days). Run it for any date with *Actions → Stable snapshot check → Run workflow*. Tests: `python3 -m unittest tests/test_stable_snapshot_smoke.py` (fake pacman, no network).
 2. `tools/stable-snapshot/promote.sh` runs daily at 18:00 (systemd user timer, also at the next boot if the PC was off) on the machine with the signing key. When the published stable date is older than the most recent Saturday, it takes the newest passed snapshot, builds `reyos-update-channel` (pkgver = date) in an `archlinux` Docker container, signs it, `repo-add`s it, signs the database, pushes `reyos-pages` and `main`, waits for GitHub Pages and closes the issue. If no newer snapshot passed, it starts the workflow for yesterday's snapshot and waits; a FAILED date is left alone and the next day's is tried; a NOT TESTED date is never promoted, and the next run also moves on to the next day's (rerun the NOT TESTED date by hand to test it). It needs the GitHub login (keyring, so someone logged in) and exits quietly to retry otherwise. Log: `~/.local/state/reyos-promote/promote.log`; desktop notifications on promote/fail.
+   Separate from promotion: `.github/workflows/lutris-check.yml` runs `tools/lutris-check/check.py` daily with the newest Lutris in Arch (adds, sets up, starts and removes a made-up game through `pc_games.py`). It opens a "Lutris check FAILED" issue when ReyOS Games needs a fix and closes it when it passes again. It doesn't stop a promotion: fix `pc_games.py` first.
 3. Install or update the timer: `tools/stable-snapshot/install-promote-timer.sh`. By hand: `promote.sh --dry-run` (no workflow, no push), `promote.sh --force --date YYYY/MM/DD` (promote a passed date now).
 4. The Dev VM doesn't follow automatically: `sudo reyos-channel upgrade --yes` there after a promotion.
 

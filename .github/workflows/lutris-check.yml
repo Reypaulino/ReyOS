@@ -1,0 +1,99 @@
+name: Lutris check
+
+# Daily: does ReyOS Games still add, set up, start and remove PC games with
+# the newest Lutris in Arch? Stable ReyOS users get that Lutris later, with a
+# weekly snapshot, so a failure here leaves time to fix ReyOS first. Opens
+# one issue when it fails (GitHub emails the owner) and closes it when the
+# check passes again. Nothing is published. See tools/lutris-check/check.py.
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  push:
+    branches: [main]
+    paths:
+      - 'reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/pc_games.py'
+      - 'reyos-packages/reyos-control-center-gui/files/usr/share/reyos/control-center/emulation.py'
+      - 'tools/lutris-check/**'
+      - '.github/workflows/lutris-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lutris-check
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 20
+    outputs:
+      outcome: ${{ steps.check.outputs.outcome }}
+      version: ${{ steps.install.outputs.version }}
+      result: ${{ steps.check.outputs.result }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: install
+        name: Install the newest Lutris
+        run: |
+          # A mirror hiccup is retried; if it never installs, the run fails
+          # without an issue, because nothing is known about Lutris then.
+          for i in 1 2 3; do
+            pacman -Syu --noconfirm --needed lutris python-pefile xorg-server-xvfb xorg-xauth dbus && break
+            [ "$i" = 3 ] && exit 1
+            sleep 30
+          done
+          echo "version=$(pacman -Q lutris | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - id: check
+        name: Add, set up, start and remove a test game
+        shell: bash {0}
+        run: |
+          useradd -m tester
+          runuser -u tester -- python3 tools/lutris-check/check.py 2>&1 | tee /tmp/check.log
+          rc=${PIPESTATUS[0]}
+          [ "$rc" = 0 ] && outcome=passed || outcome=failed
+          {
+            echo "outcome=$outcome"
+            echo "result<<END_OF_CHECK_LOG"; tail -n 40 /tmp/check.log; echo "END_OF_CHECK_LOG"
+          } >> "$GITHUB_OUTPUT"
+          { echo '```'; cat /tmp/check.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+  report:
+    needs: check
+    if: always() && needs.check.outputs.outcome != ''
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OUTCOME: ${{ needs.check.outputs.outcome }}
+          VERSION: ${{ needs.check.outputs.version }}
+          RESULT: ${{ needs.check.outputs.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          prefix="Lutris check FAILED"
+          title="$prefix: ReyOS Games doesn't work with Lutris $VERSION"
+          # Only issues this workflow's own account opened, never a person's.
+          found=$(gh issue list --state open --search "\"$prefix\" in:title author:app/github-actions" --limit 1000 --json number,title \
+                    -q "[.[] | select(.title | startswith(\"$prefix\"))][0] // empty | \"\(.number) \(.title)\"")
+          num=${found%% *}
+          if [ "$OUTCOME" = passed ]; then
+            [ -z "$num" ] || gh issue close "$num" --comment "Works again with Lutris $VERSION. Run: $RUN_URL"
+            exit 0
+          fi
+          {
+            echo "Adding or starting PC games from ReyOS Games is broken with Lutris $VERSION, the newest in Arch. Fix \`pc_games.py\` before stable ReyOS gets this version."
+            echo; echo '```'; printf '%s\n' "$RESULT"; echo '```'; echo
+            echo "Run: $RUN_URL"
+          } > body.md
+          if [ -z "$num" ]; then
+            gh issue create --title "$title" --body-file body.md
+          elif [ "${found#* }" != "$title" ]; then  # a newer Lutris, still broken; the same one isn't repeated daily
+            gh issue comment "$num" --body-file body.md
+            gh issue edit "$num" --title "$title"
+          fi
