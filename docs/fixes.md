@@ -2,6 +2,11 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-22 — ReyOS Terminal tabs show what's running (reyos-term 0.2.0-3)
+
+- **Bug:** every tab was called "Shell"; the title set by the shell or a program was ignored. Tabs now follow the title of the pane last used in them, and say "ReyOS Terminal" when there is none. Hidden and direction-changing characters are removed and long titles are cut to 32 characters. The tab strip scrolls when the tabs don't fit.
+- **Tested:** build, clippy and 4 unit tests on the stable snapshot; screenshots of a tab changing name and back; update from 0.2.0-2 through a signed test repo. Codex's hidden and blank character findings fixed.
+
 ## 2026-12-21 — New-account dock, pill workspace dots, flat bars; ISO 2026.12.21 (reyos-themes 64-65, reyos-kde-customization 24)
 
 - **Dock:** new accounts pin Settings, Discover, Control Center, Browser, ReyOS File Explorer and ReyOS Terminal, with the workspace dots at the end of the dock instead of the top bar (the owner's own layout). Existing accounts are not migrated; `reyos-apply-top-panel.sh` re-adds the dots to the dock if a top-bar rebuild would drop them.

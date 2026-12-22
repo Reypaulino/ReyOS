@@ -2,7 +2,7 @@
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
 pkgname=reyos-term
 pkgver=0.2.0
-pkgrel=2
+pkgrel=3
 pkgdesc='ReyOS Terminal (GTK4 + VTE)'
 # Was the Terminal test package; upgrading replaces it.
 replaces=('reyos-terminal-rust-preview')

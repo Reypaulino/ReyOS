@@ -58,6 +58,22 @@ fn active(book: &gtk::Notebook) -> Option<vte::Terminal> {
         .or_else(|| recent(&list))
         .or_else(|| list.first().cloned())
 }
+// A tab is named after the pane last used in it.
+fn name_tab(term: &vte::Terminal) {
+    let Some(pane) = term.ancestor(gtk::Paned::static_type()) else {
+        return;
+    };
+    let book = pane.ancestor(gtk::Notebook::static_type());
+    let Some(book) = book.and_downcast::<gtk::Notebook>() else {
+        return;
+    };
+    let list = terminals(&pane);
+    let shown = recent(&list).or_else(|| list.first().cloned());
+    let title = shown.and_then(|t| t.window_title()).unwrap_or_default();
+    if let Some(label) = book.tab_label(&pane).and_downcast::<gtk::Label>() {
+        label.set_text(&profile::tab_name(&title));
+    }
+}
 fn make_terminal(p: &Profile, accent: Option<&str>) -> gtk::ScrolledWindow {
     let term = vte::Terminal::new();
     style(&term, p, accent);
@@ -70,9 +86,13 @@ fn make_terminal(p: &Profile, accent: Option<&str>) -> gtk::ScrolledWindow {
         USED.with_borrow_mut(|used| {
             used.retain(|t| t.upgrade().is_some() && *t != weak);
             used.push(weak.clone());
-        })
+        });
+        if let Some(term) = weak.upgrade() {
+            name_tab(&term);
+        }
     });
     term.add_controller(focus);
+    term.connect_window_title_changed(name_tab);
     // VTE's own middle-click paste would skip the confirmation.
     let middle = gtk::GestureClick::builder()
         .button(gtk::gdk::BUTTON_MIDDLE)
@@ -147,7 +167,7 @@ fn confirm(
 fn add_tab(book: &gtk::Notebook, p: &Profile, accent: Option<&str>) {
     let pane = gtk::Paned::new(gtk::Orientation::Horizontal);
     pane.set_start_child(Some(&make_terminal(p, accent)));
-    let page = book.append_page(&pane, Some(&gtk::Label::new(Some("Shell"))));
+    let page = book.append_page(&pane, Some(&gtk::Label::new(Some(profile::TAB_NAME))));
     book.set_tab_reorderable(&pane, true);
     book.set_current_page(Some(page));
     if let Some(t) = active(book) {
@@ -243,6 +263,8 @@ fn main() -> glib::ExitCode {
         settings.append(&scrollback);
         let book = gtk::Notebook::new();
         book.set_vexpand(true);
+        // Tab names can be long; many tabs must not widen the window.
+        book.set_scrollable(true);
         root.append(&bar);
         root.append(&settings);
         root.append(&book);

@@ -57,6 +57,33 @@ pub fn accent_from_kde(text: &str) -> Option<String> {
     }
     None
 }
+pub const TAB_NAME: &str = "ReyOS Terminal";
+// Programs choose the title, so keep it to one short, printable line.
+pub fn tab_name(title: &str) -> String {
+    const MAX: usize = 32;
+    // Line separators and invisible direction marks could fake or reorder the name.
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
+            || matches!(c, '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let clean: String = title.chars().filter(|&c| !hidden(c)).collect();
+    let clean = clean.trim();
+    // Joiners and fillers stay for the scripts and emoji that need them, but alone
+    // they show nothing.
+    let blank = |c: char| {
+        c.is_whitespace()
+            || matches!(c, '\u{200c}' | '\u{200d}' | '\u{2800}')
+            || matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+    };
+    if clean.chars().all(blank) {
+        return TAB_NAME.into();
+    }
+    if clean.chars().count() <= MAX {
+        return clean.into();
+    }
+    clean.chars().take(MAX - 1).chain(['…']).collect()
+}
 pub fn needs_paste_confirmation(text: &str) -> bool {
     text.chars().any(|c| c.is_control() && c != '\t') || text.contains('\t') || text.len() > 4096
 }
@@ -84,6 +111,19 @@ mod tests {
         assert!(needs_paste_confirmation("ls\n"));
         assert!(needs_paste_confirmation("\x1b[200~"));
         assert!(needs_paste_confirmation("a\tb"));
+    }
+    #[test]
+    fn tab_names() {
+        assert_eq!(tab_name("Raspi5 Menu"), "Raspi5 Menu");
+        assert_eq!(tab_name(" \n"), TAB_NAME);
+        assert_eq!(tab_name("a\x1b\nb"), "ab");
+        assert_eq!(tab_name("a\u{2028}\u{202e}\u{2066}b"), "ab");
+        assert_eq!(tab_name("\u{200b}\u{feff}"), TAB_NAME);
+        assert_eq!(tab_name("\u{200c} \u{200d}"), TAB_NAME);
+        assert_eq!(tab_name("\u{2800}\u{3164}"), TAB_NAME);
+        assert_eq!(tab_name("a\u{200d}b"), "a\u{200d}b");
+        assert_eq!(tab_name(&"é".repeat(32)), "é".repeat(32));
+        assert_eq!(tab_name(&"é".repeat(33)), "é".repeat(31) + "…");
     }
     #[test]
     fn accent() {
