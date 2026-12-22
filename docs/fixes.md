@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-22 — PlayStation controllers work in PC games (reyos-control-center-gui 1.0.0-166)
+
+- **Bug (owner's report):** a PS4 controller connected over Bluetooth did nothing in Assassin's Creed Freedom Cry. Proton reads PlayStation controllers only through `/dev/hidraw*`, which only root can open on ReyOS (no package with the udev rules), so no Windows game saw the controller.
+- **Fix:** at each start, ReyOS Games sets `PROTON_PREFER_SDL=1`, unless a connected PlayStation controller's raw device is open to the user. Games then see an Xbox-style (XInput) controller, also one turned on after the start. Only for starts from ReyOS Games.
+- **Tested:** GE-Proton 11-19 with the owner's DS4 in throwaway prefixes: without it Wine never opened the controller; with it, it did and registered it as `XI_00`. New controller tests; all Python tests pass; 165 → 166 from a signed test repo. Codex FIX (controller turned on later next to another one), then SHIP.
+
 ## 2026-12-22 — Add PC game works with Lutris 0.5.23 and finds the name itself (reyos-control-center-gui 1.0.0-165)
 
 - **Bug (owner's report):** every PC game failed to add with "cannot import name 'GPUS'". Lutris 0.5.23 replaced `GPUS` with `get_gpus()`. Both are supported now, and if the graphics cards can't be read the game is still added, on Lutris's default card. Starting an added game used the same code.

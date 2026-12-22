@@ -767,22 +767,41 @@ def options(game_id=None):
     return opts
 
 
-# Lutris "env" entries ReyOS owns: set while the PC button layout is changed.
+# Lutris "env" entries ReyOS owns: see controller_env.
+SONY = 0x054c
 PAD_ENV_KEYS = ("PROTON_PREFER_SDL", "SDL_GAMECONTROLLERCONFIG")
 
 
+def _raw_access(pad):
+    """Whether this user may open the pad's raw device (/dev/hidraw*)."""
+    raw = Path("/sys/class/input", Path(pad["path"]).name, "device/device/hidraw")
+    try:
+        return any(os.access(Path("/dev", h.name), os.R_OK | os.W_OK) for h in raw.iterdir())
+    except OSError:
+        return False
+
+
 def controller_env(settings=None):
-    """Proton environment for the PC button layout (Gaming page / library
-    right-click > Controller buttons): SDL input with the player 1 pad's
-    buttons moved. {} with the usual layout, or no set-up pad connected
-    (then Proton reads the pad as it always does)."""
-    m = emulation.button_map("pc", settings)
-    if all(k == v for k, v in m.items()):
-        return {}
+    """Proton environment for controllers. PROTON_PREFER_SDL: Proton reads
+    PlayStation pads only through their raw device, which is closed to users
+    unless Steam's or another package's udev rules open it, so the game saw
+    no controller at all; through SDL it sees an Xbox-style pad. Always set,
+    so a pad turned on after the game started works too, unless every
+    PlayStation pad connected now can be opened (native support then).
+
+    With the PC button layout changed (Gaming page / library right-click >
+    Controller buttons), also the player 1 pad's buttons, moved."""
     pads = emulation.list_controllers()
-    pad = emulation.player1_pad(pads) or next((p for p in pads if p["configured"]), None)
-    mapping = emulation.sdl_mapping(pad, m) if pad else None
-    return {"PROTON_PREFER_SDL": "1", "SDL_GAMECONTROLLERCONFIG": mapping} if mapping else {}
+    env = {}
+    if not all([_raw_access(p) for p in pads if p["vendor"] == SONY] or [False]):
+        env["PROTON_PREFER_SDL"] = "1"
+    m = emulation.button_map("pc", settings)
+    if any(k != v for k, v in m.items()):
+        pad = emulation.player1_pad(pads) or next((p for p in pads if p["configured"]), None)
+        mapping = emulation.sdl_mapping(pad, m) if pad else None
+        if mapping:
+            env.update(PROTON_PREFER_SDL="1", SDL_GAMECONTROLLERCONFIG=mapping)
+    return env
 
 
 def apply_lutris_defaults():

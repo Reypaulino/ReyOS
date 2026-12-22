@@ -106,6 +106,36 @@ class LutrisGpuTests(unittest.TestCase):
         self.assertIsNone(self.card())  # neither: the game is still added
 
 
+class ControllerTests(unittest.TestCase):
+    DS4 = {"path": "/dev/input/event21", "name": "Wireless Controller", "vendor": 0x054c, "configured": False}
+    XBOX = {"path": "/dev/input/event22", "name": "Xbox Pad", "vendor": 0x045e, "configured": True}
+
+    def env(self, pads, raw=False, layout=None):
+        with patch.object(pc.emulation, "list_controllers", return_value=pads), \
+             patch.object(pc.emulation, "button_map", return_value=layout or {"a": "a"}), \
+             patch.object(pc.emulation, "player1_pad", return_value=None), \
+             patch.object(pc.emulation, "sdl_mapping", return_value="MAP"), \
+             patch.object(pc, "_raw_access", return_value=raw):
+            return pc.controller_env({})
+
+    def test_when_sdl_is_needed(self):
+        sdl = {"PROTON_PREFER_SDL": "1"}
+        self.assertEqual(self.env([self.DS4]), sdl)
+        self.assertEqual(self.env([self.XBOX, self.DS4]), sdl)
+        # A PlayStation pad may be turned on after the game starts.
+        self.assertEqual(self.env([]), sdl)
+        self.assertEqual(self.env([self.XBOX]), sdl)
+        self.assertEqual(self.env([self.DS4], raw=True), {})
+
+    def test_changed_layout(self):
+        both = {"PROTON_PREFER_SDL": "1", "SDL_GAMECONTROLLERCONFIG": "MAP"}
+        self.assertEqual(self.env([self.XBOX], layout={"a": "b"}), both)
+        self.assertEqual(self.env([self.DS4], layout={"a": "b"}), {"PROTON_PREFER_SDL": "1"})  # pad not set up
+
+    def test_raw_access(self):
+        self.assertFalse(pc._raw_access({"path": "/dev/input/event-none"}))
+
+
 class SavesTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
