@@ -32,18 +32,39 @@ CARDS = {"card8": "i915", "card9": "nvidia"}
 WITH_CARDS = f"""
 import builtins, io, os, re, runpy, sys
 CARDS = {CARDS!r}
+NVIDIA = "/proc/driver/nvidia/version"
 real_open, real_listdir, real_exists = builtins.open, os.listdir, os.path.exists
 def fake_open(file, *args, **kwargs):
     m = re.fullmatch(r"/sys/class/drm/(card\\d+)/device/uevent", str(file))
     if m and m[1] in CARDS:
         return io.StringIO(f"DRIVER={{CARDS[m[1]]}}\\nPCI_ID=10DE:134D\\nPCI_SUBSYS_ID=17AA:505E\\nPCI_SLOT_NAME=0000:01:00.0\\n")
+    if str(file) == NVIDIA:
+        return io.StringIO("NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.178.04  Tue Jul  7 12:38:21 UTC 2026\\n")
     return real_open(file, *args, **kwargs)
 builtins.open = fake_open
-os.path.exists = lambda path: str(path).rstrip("/") == "/sys/class/drm" or real_exists(path)
+os.path.exists = lambda path: str(path).rstrip("/") in ("/sys/class/drm", NVIDIA) or real_exists(path)
 os.listdir = lambda path=".": list(CARDS) if str(path).rstrip("/") == "/sys/class/drm" else real_listdir(path)
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
+# Those cards' "glxinfo -B" too: Lutris reads it, and the test machine's own
+# answer can be missing or incomplete.
+GLXINFO = """name of display: :0
+display: :0  screen: 0
+direct rendering: Yes
+Extended renderer info (GLX_MESA_query_renderer):
+    Vendor: Intel (0x8086)
+    Device: Mesa Intel(R) HD Graphics 630 (KBL GT2) (0x591b)
+    Version: 26.3.1
+OpenGL vendor string: Intel
+OpenGL renderer string: Mesa Intel(R) HD Graphics 630 (KBL GT2)
+OpenGL core profile version string: 4.6 (Core Profile) Mesa 26.3.1
+"""
+TOOLS = HOME / "tools"
+TOOLS.mkdir()
+(TOOLS / "glxinfo").write_text(f"#!/bin/sh\ncat <<'END'\n{GLXINFO}END\n")
+(TOOLS / "glxinfo").chmod(0o755)
+os.environ["PATH"] = f"{TOOLS}:{os.environ['PATH']}"
 failed = []
 
 
@@ -65,6 +86,7 @@ def helper(*args, env=None):
     if out.returncode != 0:
         raise RuntimeError((out.stderr.strip().splitlines() or ["no error text"])[-1])
     if "graphics cards not read" in out.stderr:
+        print(out.stderr.strip())
         raise RuntimeError(next(line for line in out.stderr.splitlines() if "graphics cards not read" in line))
     return out.stdout.strip()
 

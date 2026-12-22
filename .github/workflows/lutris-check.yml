@@ -62,7 +62,7 @@ jobs:
 
   report:
     needs: check
-    if: always() && needs.check.outputs.outcome != ''
+    if: always() && needs.check.outputs.outcome != '' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       issues: write
