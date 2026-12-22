@@ -92,6 +92,12 @@ Kirigami.ScrollablePage {
         backend.setEmulationSettings(s)
     }
 
+    // The folder decides which games are found: count them again.
+    function saveGameStorage(path) {
+        saveSettings({ game_storage: path })
+        refreshStatus()
+    }
+
     // Display settings apply when a game starts: say so, naming the game
     // that's open now, since it keeps its old settings until restarted.
     property string displayNote: ""
@@ -137,7 +143,7 @@ Kirigami.ScrollablePage {
         }
         function onBiosChanged() { bios = backend.biosReport() }
         function onPathBrowsed(target, path) {
-            if (target === "gameStorage" && path !== "") saveSettings({ game_storage: path })
+            if (target === "gameStorage" && path !== "") saveGameStorage(path)
         }
         function onGamingFinished(ok, message) {
             busy = false
@@ -323,7 +329,9 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         opacity: gameCount > 0 ? 1 : 0.7
-                        text: !anyEmulatorInstalled
+                        text: !anyEmulatorInstalled && gameCount > 0
+                              ? gameCount + (gameCount === 1 ? " game" : " games") + " found. To play, pick the systems you want under Setup below."
+                              : !anyEmulatorInstalled
                               ? "Play classic console games, from NES to PlayStation 2. Pick the systems you want under Setup below."
                               : gameCount > 0 ? gameCount + (gameCount === 1 ? " game" : " games")
                                               : "No games yet. Press Add games, or put games in ~/Games/ROMs/<system>/."
@@ -360,8 +368,8 @@ Kirigami.ScrollablePage {
                         onClicked: backend.shrinkGames()
                     }
                 }
+                // Shown without emulators too: the folder can be chosen first.
                 RowLayout {
-                    visible: anyEmulatorInstalled
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     Controls.Label {
@@ -382,7 +390,7 @@ Kirigami.ScrollablePage {
                         visible: !!emuSettings.game_storage
                         text: "Use ~/Games/ROMs"
                         flat: true
-                        onClicked: saveSettings({ game_storage: "" })
+                        onClicked: saveGameStorage("")
                     }
                     Controls.Button {
                         text: "Open folder"

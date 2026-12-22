@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-22 — Gaming page: the games folder can always be changed (reyos-control-center-gui 1.0.0-164)
+
+- **Owner's report:** "Added games are kept in … Change…" was gone after a reinstall. It was hidden until an emulator was installed. It now always shows, and with games found but no emulator the card gives the number and points to Setup.
+- Choosing a folder now counts the games again right away (Codex finding).
+- **Tested:** the real page with a scratch home and no emulator: choosing the card found 5 games, "Use ~/Games/ROMs" put it back; existing tests pass; 163 → 164 from a signed test repo. Codex FIX, then SHIP.
+
 ## 2026-12-22 — ReyOS Terminal tabs show what's running (reyos-term 0.2.0-3)
 
 - **Bug:** every tab was called "Shell"; the title set by the shell or a program was ignored. Tabs now follow the title of the pane last used in them, and say "ReyOS Terminal" when there is none. Hidden and direction-changing characters are removed and long titles are cut to 32 characters. The tab strip scrolls when the tabs don't fit.
