@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-22 — Add PC game works with Lutris 0.5.23 and finds the name itself (reyos-control-center-gui 1.0.0-165)
+
+- **Bug (owner's report):** every PC game failed to add with "cannot import name 'GPUS'". Lutris 0.5.23 replaced `GPUS` with `get_gpus()`. Both are supported now, and if the graphics cards can't be read the game is still added, on Lutris's default card. Starting an added game used the same code.
+- **Names:** "Assassin's Creed 2" became "Assassin's Creed": Lutris calls it "II", and the number was dropped. 2 and II now count as the same (not 10 and X: Mega Man X) and a sequel's number is never dropped. An .exe in an inner folder (`bin`, `Binaries/Win64`) uses the game's folder. When Lutris has exactly the folder's name, the name is no longer asked.
+- **Tested:** four real games added to Lutris 0.5.23 in a scratch home (names, config, NVIDIA card, start command, remove); new name and GPU tests; all Python tests pass; 164 → 165 from a signed test repo. Codex FIX x5 (titles like "DiRT Rally 2.0" and "Persona 3 Portable", and non-Latin names, could skip the question with the wrong game), then SHIP.
+
 ## 2026-12-22 — Gaming page: the games folder can always be changed (reyos-control-center-gui 1.0.0-164)
 
 - **Owner's report:** "Added games are kept in … Change…" was gone after a reinstall. It was hidden until an emulator was installed. It now always shows, and with games found but no emulator the card gives the number and points to Setup.

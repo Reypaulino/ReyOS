@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,6 +34,76 @@ class DriveTests(unittest.TestCase):
         with patch.object(pc, "_mount_point", return_value=Path("/")), \
              patch.object(pc, "_fstab_mounts", return_value={"/"}):
             self.assertEqual(pc.temporary_drive("/home/reyrubi/g.exe"), "")
+
+
+class NameTests(unittest.TestCase):
+    """Names against a small stand-in for Lutris's database."""
+    DB = ["Assassin's Creed", "Assassin's Creed II", "Assassin's Creed Freedom Cry",
+          "Prince of Persia", "Prince of Persia: The Two Thrones", "Far Cry 3",
+          "DiRT Rally", "Persona 3", "Mega Man 10", "Final Fantasy XII", "東方紅魔郷 体験版"]
+
+    def setUp(self):
+        def search(query):
+            words = [pc._norm(w) for w in query.split()]
+            return [{"name": n, "coverart": "/cover_big/x"} for n in self.DB if all(w in pc._norm(n) for w in words)]
+        p = patch.object(pc, "_lutris_search", side_effect=search)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def check(self, exe, name, sure, installer=False):
+        self.assertEqual(pc.game_name(exe, installer), (name, sure), exe)
+
+    def test_official_names(self):
+        self.check("/g/Assassin's Creed 2/AssassinsCreedIIGame.exe", "Assassin's Creed II", True)
+        self.check("/g/Assassins-Creed-Freedom-Cry-AnkerGames/ACFC.exe", "Assassin's Creed Freedom Cry", True)
+        self.check("/g/Far Cry III/bin/farcry3.exe", "Far Cry 3", True)
+        self.check("/g/Prince-of-Persia-The-Two-Thrones/Binaries/Win64/pop3.exe",
+                   "Prince of Persia: The Two Thrones", True)
+
+    def test_unsure_names_are_asked(self):
+        self.check("/g/Far Cry 3 Deluxe Edition/fc3.exe", "Far Cry 3", False)
+        for folder in ("DiRT Rally 2.0", "DiRT.Rally.2.0", "DiRT_Rally_2.0", "DiRT-Rally-2.0-v1.17.0", "DiRT.Rally.2.0.1"):
+            self.check(f"/g/{folder}/dirtrally2.exe", "DiRT Rally", False)
+        self.check("/g/DiRT.Rally.v1.17.0/drt.exe", "DiRT Rally", True)
+        self.check("/g/DiRT_Rally_v1.23/drt.exe", "DiRT Rally", True)
+        self.check("/g/東方紅魔郷/th06.exe", "東方紅魔郷 体験版", False)
+        self.check("/g/Persona 3 Portable/P3P.exe", "Persona 3", False)
+        self.check("/g/Mega Man X/MMX.exe", "Mega Man X", False)
+        self.check("/g/Final Fantasy X-2/game.exe", "Final Fantasy X 2", False)
+        # Another game in the series is never picked for an unknown sequel.
+        self.check("/g/Assassin's Creed 9/ac.exe", "Assassin's Creed 9", False)
+
+    def test_whole_title_first(self):
+        self.DB = self.DB + ["DiRT Rally 2.0", "Persona 3 Portable"]
+        self.check("/g/DiRT.Rally.2.0-FitGirl/dirtrally2.exe", "DiRT Rally 2.0", True)
+        self.check("/g/Persona 3 Portable/P3P.exe", "Persona 3 Portable", True)
+
+    def test_folders_that_are_not_names(self):
+        self.check(str(Path.home() / "Downloads/farcry_3_setup.exe"), "Far Cry 3", True, installer=True)
+        self.check(str(Path.home() / "Downloads/Far Cry 3.exe"), "Far Cry 3", True)
+        self.check(str(Path.home() / "Downloads/setup.exe"), "setup", False, installer=True)
+
+    def test_offline(self):
+        with patch.object(pc, "_lutris_search", side_effect=OSError):
+            self.check("/g/Far-Cry-3/fc3.exe", "Far Cry 3", False)
+
+
+class LutrisGpuTests(unittest.TestCase):
+    CARDS = {"card0": types.SimpleNamespace(driver="i915"), "card1": types.SimpleNamespace(driver="nvidia")}
+
+    def card(self, **attrs):
+        gpu = types.ModuleType("lutris.util.graphics.gpu")
+        vars(gpu).update(attrs)
+        graphics = types.ModuleType("lutris.util.graphics")
+        graphics.gpu = gpu
+        with patch.dict(sys.modules, {"lutris": types.ModuleType("lutris"), "lutris.util": types.ModuleType("lutris.util"),
+                                      "lutris.util.graphics": graphics, "lutris.util.graphics.gpu": gpu}):
+            return pc._nvidia_card()
+
+    def test_every_lutris_version(self):
+        self.assertEqual(self.card(get_gpus=lambda: self.CARDS), "card1")  # 0.5.23
+        self.assertEqual(self.card(GPUS=self.CARDS), "card1")  # before it
+        self.assertIsNone(self.card())  # neither: the game is still added
 
 
 class SavesTests(unittest.TestCase):

@@ -204,10 +204,13 @@ class AddPcGameWorker(QThread):
         if not self._check_for_malware(exe):
             self.finished_ok.emit(not self.blocked, self.blocked, [])
             return
-        rc, name = self._ask("--inputbox", "Name of the game:", pc_games.game_name(exe, installer))
-        if rc != 0 or not name.strip():
-            self.finished_ok.emit(True, "", [])
-            return
+        self.progress.emit("Looking up the game's name...", -1)
+        name, sure = pc_games.game_name(exe, installer)
+        if not sure:  # not in Lutris's database under exactly this name
+            rc, name = self._ask("--inputbox", "Name of the game:", name)
+            if rc != 0 or not name.strip():
+                self.finished_ok.emit(True, "", [])
+                return
         name = name.strip()
         prefix = pc_games.slug_dir(name)
         if installer:

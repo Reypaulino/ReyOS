@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sqlite3
+import string
 import subprocess
 import sys
 import time
@@ -30,11 +31,20 @@ COVERS = emulation.GAMES_DIR / "Covers" / "pc"
 LUTRIS_COVERS = Path.home() / ".local" / "share" / "lutris" / "coverart"
 LUTRIS_SEARCH = "https://lutris.net/api/games?search="
 # Download sites and repackers that put their name on the game's folder.
-RELEASE_TAGS = (r"(?i)\b(ankergames|fitgirl|dodi|elamigos|kaoskrew|steamrip|igg ?games|gog|repack|"
-                r"codex|plaza|skidrow|tenoke|empress|razor1911|portable)\b")
+SITE_TAGS = r"(?i)\b(ankergames|fitgirl|dodi|elamigos|kaoskrew|steamrip|igg ?games|gog|repack|skidrow|tenoke|razor1911)\b"
+# These can also be part of a game's title ("Persona 3 Portable").
+UNSURE_TAGS = r"(?i)\b(codex|plaza|empress|portable)\b"
 # lutris: the launcher; umu-launcher: runs Proton outside Steam (Lutris uses
 # it, and ReyOS runs installers with it); python-pefile: Lutris's icon reader.
 PACKAGES = ["lutris", "umu-launcher", "python-pefile"]
+# Sequel numbers, for names like "Assassin's Creed 2" / "Assassin's Creed II".
+ROMAN = dict(zip(map(str, range(2, 17)),
+                 "II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI".split()))
+ARABIC = {v: k for k, v in ROMAN.items()}
+# Folders inside a game that hold its .exe: the game's name is further up.
+INNER_DIRS = {"bin", "binaries", "game", "retail", "release", "shipping", "system", "exe", "win", "windows"}
+# Folders games are kept in: never a game's name.
+OUTER_DIRS = {"downloads", "desktop", "documents", "games", "pc", "home", "media", "mnt", "run"}
 SYSTEM = {"id": "pc", "name": "PC (Windows)", "short": "PC"}
 # Not the game: installers, uninstallers, runtimes and crash reporters.
 NOT_GAME = re.compile(r"unins|uninst|setup|install|redist|vcredist|vc_redist|dxsetup|dotnet|directx|"
@@ -106,7 +116,7 @@ def cover_missing(slug):
 
 
 def _norm(text):
-    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+    return re.sub(r"[\W_]+", "", (text or "").lower())  # letters of any language stay
 
 
 def _real_cover(game):
@@ -114,22 +124,45 @@ def _real_cover(game):
     return "/cover_big/" in (game.get("coverart") or "")
 
 
+def _other_numerals(name):
+    """ "Assassin's Creed 2" as "Assassin's Creed II" and the other way
+    round: folders and Lutris's database often differ in this. Only a name's
+    one number, and not X, which is often a letter: Mega Man X isn't Mega
+    Man 10, nor Final Fantasy X-2 Final Fantasy XII."""
+    words = name.split()
+    numbers = [i for i, w in enumerate(words) if i and (w.isdigit() or w.upper() in ARABIC)]
+    if len(numbers) == 1 and words[numbers[0]].upper() not in ("10", "X"):
+        w = words[numbers[0]]
+        words[numbers[0]] = ROMAN.get(w) or ARABIC.get(w.upper()) or w
+    return " ".join(words)
+
+
+def _lutris_search(query):
+    req = urllib.request.Request(LUTRIS_SEARCH + urllib.parse.quote(query), headers={"User-Agent": "ReyOS-Games"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r).get("results", [])
+
+
 def lutris_match(name):
     """The game's entry in Lutris's database (official name, box art), or
     None. When the full name finds nothing, up to three words are dropped
     from the end (a download-site tag, "Deluxe Edition"), but then only an
-    exact name counts, so "Prince of Persia" alone never picks the 1989 game."""
+    exact name counts, so "Prince of Persia" alone never picks the 1989 game.
+    A sequel's number is never dropped: that would be another game."""
     words = name.split()
     for n in range(len(words), max(len(words) - 4, 0), -1):
+        if n < len(words) and (words[n] in ROMAN or words[n].upper() in ARABIC):
+            break
         query = " ".join(words[:n])
-        req = urllib.request.Request(LUTRIS_SEARCH + urllib.parse.quote(query), headers={"User-Agent": "ReyOS-Games"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            results = json.load(r).get("results", [])
-        exact = [g for g in results if _norm(g.get("name")) == _norm(query)]
-        if exact:
-            return next((g for g in exact if _real_cover(g)), exact[0])
-        if n == len(words) and results:
-            return next((g for g in results if _real_cover(g)), results[0])
+        first = None
+        for q in dict.fromkeys((query, _other_numerals(query))):
+            results = _lutris_search(q)
+            first = results if first is None else first
+            exact = [g for g in results if _norm(q) and _norm(g.get("name")) == _norm(q)]
+            if exact:
+                return next((g for g in exact if _real_cover(g)), exact[0])
+        if n == len(words) and first:
+            return next((g for g in first if _real_cover(g)), first[0])
     return None
 
 
@@ -180,29 +213,55 @@ def set_game_gpu(game_id, value):
     emulation.save_settings({"pc_gpu": chosen, "pc_builtin_gpu": [g for g in settings["pc_builtin_gpu"] if g != gid]})
 
 
+def _clean_name(text, certain=False):
+    """A folder or file name without download noise. certain: only what
+    can't be part of a title goes, so "DiRT Rally 2.0" keeps its number."""
+    text = re.sub(r"[_\-]+", " ", text)
+    # Versions, before dots become spaces.
+    text = re.sub(r"(?i)\bv\d+(\.\d+)+\b" if certain else r"(?i)\bv?\d+(\.\d+)+\b", " ", text)
+    text = re.sub(r"\.(?!\d)|(?<!\d)\.", " ", text)
+    text = re.sub(SITE_TAGS, " ", text)
+    if not certain:
+        text = re.sub(UNSURE_TAGS, " ", text)
+    return " ".join(re.sub(r"(?i)\b(setup|install(er)?|x64|x86|win(64|32)?)\b", " ", text).split())
+
+
+def _folder_name(exe):
+    """The game's folder name as it is, past inner ones like bin/ or
+    Binaries/Win64, or ""."""
+    for folder in exe.parents[:4]:
+        if folder == Path.home() or folder.name.lower() in OUTER_DIRS:
+            break
+        name = _clean_name(folder.name)
+        if name and name.lower() not in INNER_DIRS:
+            return folder.name
+    return ""
+
+
 def game_name(exe, installer):
-    """A first guess for the name: the folder of a game, or an installer's
-    file name without "setup"/version/download-site noise, then the official
-    name from Lutris's database when it knows the game (so the box art is
-    found too). Runs in Add PC game's worker thread: the lookup may wait."""
+    """(name, sure): the folder of a game, or an installer's file name
+    without "setup"/version/download-site noise, then the official name from
+    Lutris's database when it knows the game (so the box art is found too).
+    sure: Lutris has exactly this name, so there is nothing to ask. Runs in
+    Add PC game's worker thread: the lookup may wait."""
     exe = Path(exe)
-    raw = exe.stem if installer else exe.parent.name
-    def clean(text):
-        text = re.sub(r"[_\-]+", " ", text)
-        text = re.sub(r"(?i)\bv?\d+(\.\d+)+\b", " ", text)  # versions, before dots become spaces
-        text = text.replace(".", " ")
-        text = re.sub(RELEASE_TAGS, " ", text)
-        return " ".join(re.sub(r"(?i)\b(setup|install(er)?|x64|x86|win(64|32)?)\b", " ", text).split())
-    name = clean(raw)
-    if not name and installer:  # just "setup.exe": its folder's name
-        name = clean(exe.parent.name)
+    if installer:
+        raw = exe.stem if _clean_name(exe.stem) else _folder_name(exe)  # just "setup.exe": its folder's name
+    else:
+        raw = _folder_name(exe) or exe.stem
+    name = _clean_name(raw)
     if not name:
-        return exe.stem
+        return exe.stem, False
+    full = _clean_name(raw, certain=True)
     try:
-        match = lutris_match(name)
+        match = lutris_match(full)
+        if match and _norm(match["name"]) in {_norm(full), _norm(_other_numerals(full))} - {""}:
+            return match["name"], True
+        if name != full:
+            match = lutris_match(name)
     except (OSError, ValueError):  # offline: the cleaned-up name
         match = None
-    return match["name"] if match else name.title()
+    return (match["name"] if match else string.capwords(name)), False
 
 
 def slug_dir(name):
@@ -781,12 +840,24 @@ def _lutris_config_file(configpath):
     return Path(settings.GAME_CONFIG_DIR) / f"{configpath}.yml"
 
 
+def _nvidia_card():
+    """Lutris's name for the NVIDIA card, or None. Its GPU code changed in
+    0.5.23 (GPUS became get_gpus()); if it changes again, games still get
+    added and started, on Lutris's default card."""
+    try:
+        from lutris.util.graphics import gpu as lutris_gpu
+        gpus = lutris_gpu.get_gpus() if hasattr(lutris_gpu, "get_gpus") else lutris_gpu.GPUS
+        return next((card for card, gpu in gpus.items() if gpu.driver == "nvidia"), None)
+    except Exception as e:
+        print(f"graphics cards not read: {e}", file=sys.stderr)
+        return None
+
+
 def _apply_system(system, options):
     """GameMode, MangoHud and the GPU in a Lutris "system" options dict."""
-    from lutris.util.graphics.gpu import GPUS
     system["gamemode"] = options["gamemode"]
     system["mangohud"] = options["mangohud"]
-    nvidia = next((card for card, gpu in GPUS.items() if gpu.driver == "nvidia"), None)
+    nvidia = _nvidia_card()
     if options["nvidia"] and nvidia:
         system["gpu"] = nvidia
     elif nvidia and system.get("gpu") == nvidia:
