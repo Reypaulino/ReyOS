@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-24 — System Tools: smaller, cleaner menu (reyos-control-center 1.0.0-34)
+
+- **Owner's request.** The menu is 78x20, so it fits an 80x24 window and the plain text screen (Ctrl+Alt+F3), where it uses that screen's own 16 colours. All options are in two columns, option numbers are unchanged. [18] is now called "Black screen repair", [19] "Move to a new PC".
+- Services and Firewall open on a clean screen instead of pushing the main menu up, and the firewall asks for the password before drawing its box. Long paths wrap inside the frame.
+- Turning on the firewall now stops if the SSH rule can't be added; before, it said SSH was kept open and turned on anyway (found by Codex).
+
 ## 2026-12-24 — System Tools: Move to a new computer (reyos-control-center 1.0.0-33)
 
 - **Owner's request**, from the personal menu: **[19]** copies files (or everything: settings, browser data, keys) to a new ReyOS computer over SSH, then installs the same packages and Flathub apps there. Drivers, kernels and the main system packages are left out.

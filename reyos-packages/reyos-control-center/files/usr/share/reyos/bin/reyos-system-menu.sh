@@ -1,19 +1,12 @@
 #!/bin/bash
 #
-# ReyOS System Tools — terminal quick-launcher for system care, updates,
+# ReyOS System Tools - terminal quick-launcher for system care, updates,
 # network, and disk utilities. Adapted from a personal dev-machine tool;
 # trimmed to remove anything tied to one person's own infrastructure
 # (hardcoded passwords, a specific Raspberry Pi, a curated personal app
 # list) so it's safe to ship to every real ReyOS install.
 
-# Force a UTF-8 locale for this script's own string-length math regardless
-# of the caller's environment. Without it (confirmed live: LANG/LC_ALL both
-# empty, LC_CTYPE falls back to POSIX/C), bash's ${#var} counts *bytes*,
-# not characters -- every row renders fine except the CPU/RAM stats row,
-# whose progress bars use multi-byte UTF-8 block characters (█/░, 3 bytes
-# each in UTF-8). That row's padding came out short by 2 bytes per filled
-# bar segment, so its right border landed several columns before every
-# other row's, making the whole box's right edge visibly ragged.
+# Count UTF-8 frame and section characters as characters even on a bare tty.
 export LC_ALL=C.utf8
 
 # Accent tracks the active Look (Control Center > Looks), read fresh on every
@@ -40,6 +33,13 @@ RED=$'\033[0;38;2;237;90;90m'     # warning/error
 WHT=$'\033[1;38;2;255;243;230m'   # ivory heading
 DIM=$'\033[2;38;2;215;193;170m'    # warm muted detail
 RST=$'\033[0m'
+
+# The Linux console uses a fixed palette and a limited glyph set.
+if [[ $TERM == linux ]]; then
+  CYN=$'\033[36m'; YLW=$'\033[1;36m'
+  GRN=$'\033[32m'; RED=$'\033[1;31m'
+  WHT=$'\033[1;37m'; DIM=$'\033[37m'
+fi
 
 STAT_ROW=0     # zero-indexed row where stats start -- computed fresh in draw_menu()
 STATS_PID=""   # background live-stats loop, running only while the menu waits for input
@@ -194,25 +194,30 @@ borders() {
   # uncapped box just leaves a huge empty gap before the right border on
   # every row, which reads as broken even though it's rendering exactly
   # as instructed.
-  [ "$TW" -gt 100 ] && TW=100
+  [ "$TW" -gt 78 ] && TW=78
   IW=$((TW - 4))
-  LINE=$(printf '═%.0s' $(seq 1 $((TW - 2))))
-  TOP="${CYN}╔${LINE}╗${RST}"
-  MID="${CYN}╠${LINE}╣${RST}"
-  BOT="${CYN}╚${LINE}╝${RST}"
+  LINE=$(printf '─%.0s' $(seq 1 $((TW - 2))))
+  TOP="${CYN}┌${LINE}┐${RST}"
+  MID="${CYN}├${LINE}┤${RST}"
+  BOT="${CYN}└${LINE}┘${RST}"
 }
 
-row() {
-  printf "${CYN}║${RST} %-${IW}s ${CYN}║${RST}\n" "$1"
-  LINE_COUNT=$((LINE_COUNT + 1))
-}
+row() { crow "$1"; }
 
 crow() {
-  local visible
-  visible=$(printf '%s' "$1" | sed 's/\x1b\[[0-9;]*m//g')
-  local pad=$(( IW - ${#visible} ))
-  [ "$pad" -lt 0 ] && pad=0
-  printf "${CYN}║${RST} %s%${pad}s ${CYN}║${RST}\n" "$1" ""
+  local content="$1" visible
+  visible=$(printf '%s' "$content" | sed 's/\x1b\[[0-9;]*m//g')
+  # Wrap long paths and process names without losing their identifying text.
+  if (( ${#visible} > IW )); then
+    content=$visible
+    while (( ${#content} > IW )); do
+      printf '%s│%s %s %s│%s\n' "$CYN" "$RST" "${content:0:IW}" "$CYN" "$RST"
+      content=${content:IW}
+      ((LINE_COUNT+=1))
+    done
+    visible=$content
+  fi
+  printf '%s│%s %s%*s %s│%s\n' "$CYN" "$RST" "$content" "$((IW - ${#visible}))" "" "$CYN" "$RST"
   LINE_COUNT=$((LINE_COUNT + 1))
 }
 
@@ -242,22 +247,20 @@ gather_stats() {
   UPTIME=$(uptime -p 2>/dev/null | sed 's/up //' || echo "N/A")
 }
 
-# Exactly 5 lines — called for both initial draw and live refresh
+# Keep both live rows bounded so a longer uptime cannot overwrite the menu.
 print_stats() {
-  local cpu_bar="" ram_bar="" i filled empty
-  filled=$(awk -v c="$CPU" 'BEGIN{printf "%d", c/10+0}')
-  empty=$(( 10 - filled ))
-  for ((i=0; i<filled; i++)); do cpu_bar+="█"; done
-  for ((i=0; i<empty;  i++)); do cpu_bar+="░"; done
-  filled=$(awk -v u="$MEM_USED" -v t="$MEM_TOTAL" 'BEGIN{if(t>0)printf "%d",(u/t)*10;else print 0}')
-  empty=$(( 10 - filled ))
-  for ((i=0; i<filled; i++)); do ram_bar+="█"; done
-  for ((i=0; i<empty;  i++)); do ram_bar+="░"; done
-  crow "  ${YLW}CPU${RST}  ${cpu_bar}  ${YLW}${CPU}%${RST}          ${GRN}RAM${RST}  ${ram_bar}  ${GRN}${MEM_USED} / ${MEM_TOTAL} MB  (${MEM_PCT}%)${RST}"
-  crow "  ${DIM}Swap  ${SWAP_USED} / ${SWAP_TOTAL} MB   ·   Status  ${RST}${CYN}${SWAP_STATUS}${RST}"
-  row  ""
-  crow "  ${DIM}Governor${RST}  ${CYN}${GOVERNOR}${RST}   ${DIM}·   Swappiness${RST}  ${CYN}${SWAPPINESS}${RST}   ${DIM}·   Up${RST}  ${CYN}${UPTIME}${RST}"
-  row  ""
+  local usage="$MEM_USED/$MEM_TOTAL MB" swap="$SWAP_USED/$SWAP_TOTAL MB"
+  local details="Governor  $GOVERNOR   Swappiness  $SWAPPINESS   Up  "
+  local up=$UPTIME
+  if (( IW < 70 || ${#usage} + ${#swap} > 34 )); then
+    usage=""
+    swap=""
+  fi
+  if (( ${#details} + ${#up} > IW - 2 )); then
+    up="${up:0:IW-5-${#details}}..."
+  fi
+  crow "  ${DIM}CPU${RST} $CPU%   ${DIM}RAM${RST} $MEM_PCT% $usage   ${DIM}Swap${RST} $SWAP_STATUS $swap"
+  crow "  ${DIM}${details}${up}${RST}"
 }
 
 refresh_stats() {
@@ -272,7 +275,7 @@ refresh_stats() {
 start_stats_refresh() {
   # If the menu is taller than the window it has scrolled and the stats
   # rows are no longer where STAT_ROW says, so leave them alone.
-  [ "$((PROMPT_ROW + 2))" -lt "$TERM_ROWS" ] 2>/dev/null || return
+  [ "$((PROMPT_ROW + 2))" -le "$TERM_ROWS" ] 2>/dev/null || return
   (
     trap 'exit 0' TERM
     while sleep 0.8; do
@@ -296,7 +299,7 @@ show_cpu_hogs() {
     clear
     borders
     printf '%s\n' "$TOP"
-    crow "  ${WHT}CPU HOGS${RST}   ${DIM}$(date '+%H:%M:%S')${RST}    ${YLW}[R]${RST} refresh   ${YLW}[K]${RST} kill   ${RED}[Q]${RST} quit"
+    crow "  ${WHT}RESOURCE USAGE${RST}   ${DIM}$(date '+%H:%M:%S')${RST}    ${YLW}[R]${RST} refresh   ${YLW}[K]${RST} kill   ${YLW}[Q]${RST} quit"
     printf '%s\n' "$MID"
     crow "  ${WHT}$(printf '%-7s  %-12s  %-6s  %-6s  %-6s  %-9s  %s' 'PID' 'USER' 'CPU%' 'MEM%' 'STAT' 'TIME' 'COMMAND')${RST}"
     printf '%s\n' "$MID"
@@ -405,7 +408,7 @@ copy_network() {
   [ -z "$rdest" ] && rdest="~/"
 
   echo ""
-  printf "  ${CYN}Copying '%s'  →  %s:%s ...${RST}\n\n" "$src" "$RHOST" "$rdest"
+  printf "  ${CYN}Copying '%s'  ->  %s:%s ...${RST}\n\n" "$src" "$RHOST" "$rdest"
   rsync -avh --progress -e "ssh -o StrictHostKeyChecking=accept-new" "$src" "${RHOST}:${rdest}"
   local rc=$?
   echo ""
@@ -419,7 +422,7 @@ show_network() {
     clear
     borders
     printf '%s\n' "$TOP"
-    crow "  ${WHT}NETWORK INFO${RST}   ${DIM}$(date '+%H:%M:%S')${RST}    ${YLW}[R]${RST} refresh   ${RED}[Q]${RST} quit"
+    crow "  ${WHT}NETWORK INFO${RST}   ${DIM}$(date '+%H:%M:%S')${RST}    ${YLW}[R]${RST} refresh   ${YLW}[Q]${RST} quit"
     printf '%s\n' "$MID"
 
     crow "  ${YLW}IP ADDRESSES${RST}"
@@ -455,6 +458,15 @@ show_network() {
 }
 
 # Same boxed look as the main menu, prompt inside the box.
+# No newline after the bottom edge. The prompt is always one row above
+# it, even when drawing the menu has scrolled a short terminal.
+menu_prompt() {
+  local gap
+  printf -v gap '%*s' "$((IW / 2 - 14))" ""
+  crow "  ${YLW}Select option:${RST}${gap}${1:-}"
+  printf '%s\033[1A\r\033[%dC' "$BOT" "$PROMPT_COL"
+}
+
 draw_updates_menu() {
   local ch
   clear
@@ -468,12 +480,9 @@ draw_updates_menu() {
   crow "  ${CYN}[2]${RST}  Install updates (whole system, from your update channel)"
   crow "  ${CYN}[3]${RST}  Remove old packages (frees disk space)"
   border_line "$MID"
-  crow "  ${RED}[0]${RST}  Back"
+  crow "  ${CYN}[0]${RST}  Back"
   border_line "$MID"
-  crow "  ${YLW}Select option:${RST} "
-  printf '%s\n' "$BOT"
-  # Back up onto the prompt line, after "║   Select option: ".
-  printf '\033[2A\r\033[19C'
+  menu_prompt
 }
 
 move_menu() {
@@ -492,11 +501,9 @@ move_menu() {
     crow "  ${CYN}[3]${RST}  Install the apps the old computer had"
     crow "  ${CYN}[4]${RST}  Stop receiving"
     border_line "$MID"
-    crow "  ${RED}[0]${RST}  Back"
+    crow "  ${CYN}[0]${RST}  Back"
     border_line "$MID"
-    crow "  ${YLW}Select option:${RST} "
-    printf '%s\n' "$BOT"
-    printf '\033[2A\r\033[19C'
+    menu_prompt
     read -r ch
     printf '\n\n'
     case $ch in
@@ -525,11 +532,9 @@ repair_login_menu() {
     crow "  ${CYN}[4]${RST}  Start the desktop once, without the login screen"
     border_line "$MID"
     crow "  ${DIM}Black screen? Press Ctrl+Alt+F3, log in, then press 1.${RST}"
-    crow "  ${RED}[0]${RST}  Back"
+    crow "  ${CYN}[0]${RST}  Back"
     border_line "$MID"
-    crow "  ${YLW}Select option:${RST} "
-    printf '%s\n' "$BOT"
-    printf '\033[2A\r\033[19C'
+    menu_prompt
     read -r ch
     printf '\n\n'
     case $ch in
@@ -597,7 +602,7 @@ show_disk() {
     clear
     borders
     printf '%s\n' "$TOP"
-    crow "  ${WHT}DISK SPACE${RST}   ${DIM}$(date '+%a %d %b %Y  %H:%M:%S')${RST}    ${YLW}[R]${RST} refresh   ${RED}[Q]${RST} quit"
+    crow "  ${WHT}DISK SPACE${RST}   ${DIM}$(date '+%a %d %b %Y  %H:%M:%S')${RST}    ${YLW}[R]${RST} refresh   ${YLW}[Q]${RST} quit"
     printf '%s\n' "$MID"
 
     crow "  $(printf '%-28s  %6s  %6s  %6s  %5s  %s' 'Filesystem' 'Size' 'Used' 'Avail' 'Use%' 'Mounted on')"
@@ -612,7 +617,7 @@ show_disk() {
              | grep -Ev '^(tmpfs|udev|Filesystem|none)')
     printf '%s\n' "$MID"
 
-    crow "  ${YLW}LARGEST ITEMS IN ~/${RST}   ${DIM}(top 15 — node_modules/.git excluded)${RST}"
+    crow "  ${YLW}LARGEST ITEMS IN ~/${RST}   ${DIM}(top 15 - node_modules/.git excluded)${RST}"
     printf '%s\n' "$MID"
     while IFS=$'\t' read -r sz path; do
       crow "  ${CYN}$(printf '%7s' "$sz")${RST}  $path"
@@ -670,7 +675,7 @@ package_inspector() {
     done < <(pacman -Qi -- "$pkg" 2>/dev/null)
     printf '%s\n' "$BOT"
     echo ""
-    printf "  ${RED}[D]${RST}  Delete this package    ${RED}[Q]${RST}  Back to menu\n"
+    printf "  ${RED}[D]${RST}  Delete this package    ${YLW}[Q]${RST}  Back to menu\n"
     printf "  ${YLW}Select: ${RST}"
     read -rn1 action
     echo ""
@@ -711,7 +716,7 @@ show_service_list() {
     clear
     borders
     printf '%s\n' "$TOP"
-    crow "  ${WHT}${title}${RST}   ${DIM}$(date '+%H:%M:%S')${RST}    ${YLW}[R]${RST} refresh   ${RED}[Q]${RST} quit"
+    crow "  ${WHT}${title}${RST}   ${DIM}$(date '+%H:%M:%S')${RST}    ${YLW}[R]${RST} refresh   ${YLW}[Q]${RST} quit"
     printf '%s\n' "$MID"
     crow "  $(printf '%-45s  %s' 'UNIT' 'RUNNING NOW')"
     printf '%s\n' "$MID"
@@ -735,7 +740,7 @@ toggle_service() {
   echo ""
   printf "  ${YLW}Service name (or part of it): ${RST}"
   read -r svc_input
-  [ -z "$svc_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; return; }
+  [ -z "$svc_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; return; }
 
   # service+socket+timer covers everything normally toggled by hand
   # (mount/path/device/slice units are managed by their owning service, not
@@ -748,6 +753,7 @@ toggle_service() {
   count=${#matches[@]}
   if [ "$count" -eq 0 ]; then
     printf "  ${RED}No unit matches \"%s\".${RST}\n" "$svc_input"
+    sleep 2
     return
   elif [ "$count" -eq 1 ]; then
     unit="${matches[0]}"
@@ -759,7 +765,7 @@ toggle_service() {
     done
     printf "  ${RED}[ 0]${RST}  Cancel\n\n  Select: "
     read -r choice
-    [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$count" ] || { printf "  ${DIM}Cancelled.${RST}\n"; return; }
+    [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$count" ] || { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; return; }
     unit="${matches[$((choice - 1))]}"
   fi
 
@@ -775,9 +781,9 @@ toggle_service() {
     printf "  ${YLW}%s %s now? (y/N):${RST} " "$verb" "$unit"
   fi
   read -r confirm
-  [[ "$confirm" =~ ^[Yy]$ ]] || { printf "  ${DIM}Cancelled.${RST}\n"; return; }
+  [[ "$confirm" =~ ^[Yy]$ ]] || { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; return; }
 
-  ensure_sudo || return
+  ensure_sudo || { sleep 2; return; }
   if [ "$action" = "enable" ] && [ "$cur_state" = "masked" ]; then
     sudo systemctl unmask -- "$unit"
   fi
@@ -796,21 +802,27 @@ toggle_service() {
 services_menu() {
   local svc_choice
   while true; do
-    echo ""
-    printf "  ${WHT}Services${RST}\n\n"
-    printf "  ${YLW}[1]${RST}  List enabled services\n"
-    printf "  ${YLW}[2]${RST}  List disabled services\n"
-    printf "  ${YLW}[3]${RST}  Enable a service (by name)\n"
-    printf "  ${YLW}[4]${RST}  Disable a service (by name)\n"
-    printf "  ${RED}[0]${RST}  Back\n\n  Select: "
+    clear
+    borders
+    border_line "$TOP"
+    crow "  ${WHT}Services${RST}"
+    border_line "$MID"
+    crow "  ${CYN}[1]${RST}  List enabled"
+    crow "  ${CYN}[2]${RST}  List disabled"
+    crow "  ${CYN}[3]${RST}  Enable by name"
+    crow "  ${CYN}[4]${RST}  Disable by name"
+    crow "  ${CYN}[0]${RST}  Back"
+    border_line "$MID"
+    menu_prompt
     read -r svc_choice
+    printf '\n'
     case $svc_choice in
       1) show_service_list enabled ;;
       2) show_service_list disabled ;;
       3) toggle_service enable ;;
       4) toggle_service disable ;;
       0|"") return ;;
-      *) printf "  ${RED}Invalid selection.${RST}\n" ;;
+      *) printf "  ${RED}Invalid selection.${RST}\n"; sleep 1 ;;
     esac
   done
 }
@@ -819,51 +831,62 @@ firewall_menu() {
   local fw_choice rule_input confirm status_line
   while true; do
     echo ""
-    printf "  ${WHT}Firewall (ufw)${RST}\n\n"
+    # Ask for the password before drawing, so the question can't split the box.
     status_line=$(sudo ufw status verbose 2>/dev/null | head -1)
-    printf "  ${DIM}%s${RST}\n\n" "${status_line:-Status unknown -- try Enter to authenticate.}"
-    printf "  ${YLW}[1]${RST}  Enable firewall\n"
-    printf "  ${YLW}[2]${RST}  Disable firewall\n"
-    printf "  ${YLW}[3]${RST}  Allow a port/service\n"
-    printf "  ${YLW}[4]${RST}  Deny a port/service\n"
-    printf "  ${YLW}[5]${RST}  Remove a rule\n"
-    printf "  ${RED}[0]${RST}  Back\n\n  Select: "
+    clear
+    borders
+    border_line "$TOP"
+    crow "  ${WHT}Firewall (ufw)${RST}"
+    crow "  ${DIM}${status_line:-Status unknown (no password given, or ufw is missing)}${RST}"
+    border_line "$MID"
+    crow "  ${CYN}[1]${RST}  Enable firewall"
+    crow "  ${CYN}[2]${RST}  Disable firewall"
+    crow "  ${CYN}[3]${RST}  Allow port/service"
+    crow "  ${CYN}[4]${RST}  Deny port/service"
+    crow "  ${CYN}[5]${RST}  Remove a rule"
+    crow "  ${CYN}[0]${RST}  Back"
+    border_line "$MID"
+    menu_prompt
     read -r fw_choice
+    printf '\n'
     case $fw_choice in
-      1) ensure_sudo || continue
+      1) ensure_sudo || { sleep 2; continue; }
          # Enabling with default-deny-incoming and no SSH rule cuts off the
          # very session used to enable it if sshd is running -- keep 22/tcp
          # open automatically, same safety the GUI's Firewall page applies.
          if sudo systemctl is-active --quiet sshd 2>/dev/null; then
-           sudo ufw allow 22/tcp > /dev/null 2>&1
+           if ! sudo ufw allow 22/tcp > /dev/null 2>&1; then
+             printf "  ${RED}Could not keep SSH open, so the firewall was not enabled.${RST}\n"
+             read -rp "  Press Enter to return..."; continue
+           fi
            printf "  ${DIM}SSH access on 22/tcp kept open automatically.${RST}\n"
          fi
          sudo ufw --force enable && printf "  ${GRN}Firewall enabled.${RST}\n" || printf "  ${RED}Failed to enable firewall.${RST}\n"
          read -rp "  Press Enter to return..." ;;
-      2) ensure_sudo || continue
+      2) ensure_sudo || { sleep 2; continue; }
          sudo ufw disable && printf "  ${GRN}Firewall disabled.${RST}\n" || printf "  ${RED}Failed to disable firewall.${RST}\n"
          read -rp "  Press Enter to return..." ;;
       3) printf "  ${YLW}Port/service to allow (e.g. 22, 8080/tcp, ssh): ${RST}"; read -r rule_input
-         [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; continue; }
-         ensure_sudo || continue
+         [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; continue; }
+         ensure_sudo || { sleep 2; continue; }
          sudo ufw allow "$rule_input" && printf "  ${GRN}Allowed: %s${RST}\n" "$rule_input" || printf "  ${RED}Failed to add rule.${RST}\n"
          read -rp "  Press Enter to return..." ;;
       4) printf "  ${YLW}Port/service to deny (e.g. 22, 8080/tcp, ssh): ${RST}"; read -r rule_input
-         [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; continue; }
-         ensure_sudo || continue
+         [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; continue; }
+         ensure_sudo || { sleep 2; continue; }
          sudo ufw deny "$rule_input" && printf "  ${GRN}Denied: %s${RST}\n" "$rule_input" || printf "  ${RED}Failed to add rule.${RST}\n"
          read -rp "  Press Enter to return..." ;;
-      5) ensure_sudo || continue
+      5) ensure_sudo || { sleep 2; continue; }
          echo ""
          sudo ufw status numbered 2>/dev/null | grep '^\[' | while IFS= read -r l; do printf "  %s\n" "$l"; done
          echo ""
          printf "  ${YLW}Rule number to delete (blank to cancel): ${RST}"; read -r rule_input
-         [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; continue; }
-         [[ "$rule_input" =~ ^[0-9]+$ ]] || { printf "  ${RED}Invalid -- enter the number shown in brackets.${RST}\n"; continue; }
+         [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; continue; }
+         [[ "$rule_input" =~ ^[0-9]+$ ]] || { printf "  ${RED}Invalid -- enter the number shown in brackets.${RST}\n"; sleep 2; continue; }
          sudo ufw --force delete "$rule_input" && printf "  ${GRN}Rule removed.${RST}\n" || printf "  ${RED}Failed to remove rule.${RST}\n"
          read -rp "  Press Enter to return..." ;;
       0|"") return ;;
-      *) printf "  ${RED}Invalid selection.${RST}\n" ;;
+      *) printf "  ${RED}Invalid selection.${RST}\n"; sleep 1 ;;
     esac
   done
 }
@@ -874,7 +897,7 @@ fix_permissions() {
   printf "  ${WHT}Fix Permissions${RST}\n\n"
   printf "  ${YLW}[1]${RST}  Fix a folder inside your home directory\n"
   printf "  ${YLW}[2]${RST}  Make a file executable inside your home directory\n"
-  printf "  ${RED}[0]${RST}  Cancel\n\n"
+  printf "  ${CYN}[0]${RST}  Cancel\n\n"
   printf "  Select: "; read -r mode
   case $mode in
     2)
@@ -888,7 +911,7 @@ fix_permissions() {
       chmod +x -- "$canonical" && printf "  ${GRN}Executable permission added: $canonical${RST}\n" || printf "  ${RED}Could not change permissions.${RST}\n"
       ;;
     1)
-      printf "  ${YLW}[1]${RST}  Pick a folder\n  ${YLW}[2]${RST}  Enter a path\n  ${RED}[0]${RST}  Cancel\n\n  Select: "; read -r choice
+      printf "  ${YLW}[1]${RST}  Pick a folder\n  ${YLW}[2]${RST}  Enter a path\n  ${CYN}[0]${RST}  Cancel\n\n  Select: "; read -r choice
       case $choice in
         1) target=$(zenity --file-selection --directory --title="Select folder to fix" --filename="$HOME/" 2>/dev/null) ;;
         2) printf "  ${YLW}Folder path: ${RST}"; read -r target; target="${target/#\~/$HOME}" ;;
@@ -903,7 +926,7 @@ fix_permissions() {
       printf "  ${GRN}Folder:${RST} %s  ${DIM}(%s items; current filesystem only)${RST}\n" "$canonical" "$file_count"
       printf "  ${YLW}Continue? (y/N):${RST} "; read -r confirm
       [[ "$confirm" =~ ^[Yy]$ ]] || { printf "  ${DIM}Cancelled.${RST}\n"; return; }
-      printf "  ${YLW}[1]${RST} Add owner write access\n  ${YLW}[2]${RST} Take ownership and add owner read/write\n  ${YLW}[3]${RST} Apply a numeric chmod mode\n  ${RED}[0]${RST} Cancel\n\n  Select: "; read -r pm_type
+      printf "  ${YLW}[1]${RST} Add owner write access\n  ${YLW}[2]${RST} Take ownership and add owner read/write\n  ${YLW}[3]${RST} Apply a numeric chmod mode\n  ${CYN}[0]${RST} Cancel\n\n  Select: "; read -r pm_type
       case $pm_type in
         1) ensure_sudo && sudo chown -R -- "$USER:$USER" "$canonical" && chmod -R u+w -- "$canonical" ;;
         2) ensure_sudo && sudo chown -R -- "$USER:$USER" "$canonical" && chmod -R u+rwX -- "$canonical" ;;
@@ -930,7 +953,7 @@ mpair() {
   crow "  ${content}"
 }
 
-msec() { crow "  ${DIM}── $1${RST}"; }
+msec() { crow "  ${YLW}── $1${RST}"; }
 
 draw_menu() {
   clear
@@ -938,77 +961,31 @@ draw_menu() {
   gather_stats
   LINE_COUNT=0
 
-  # ── Header ──────────────────────────────────────────────
   border_line "$TOP"
   crow "  ${WHT}${MENU_TITLE:-REYOS SYSTEM TOOLS}${RST}   ${DIM}${USER}${RST}"
-  border_line "$MID"
   STAT_ROW=$LINE_COUNT
   print_stats
 
-  # ── PERFORMANCE ─────────────────────────────────────────
-  msec "SYSTEM CARE"
-  mpair " 1" "Manage processes"     "$GRN"  " 2" "Balanced defaults"   "$YLW"
-  mpair " 3" "Resource usage"       "$GRN"  " 4" "CPU power mode"      "$GRN"
-  mpair " 5" "Memory behavior"      "$GRN"  " 6" "Reclaim memory"      "$GRN"
-  mpair " 7" "Swap control"         "$GRN"  " R" "Restart machine"     "$RED"
+  msec "Performance"
+  mpair " 1" "Manage processes" "$CYN"  " 2" "Balanced defaults" "$CYN"
+  mpair " 3" "Resource usage"   "$CYN"  " 4" "CPU power mode"    "$CYN"
+  mpair " 5" "Memory behavior"  "$CYN"  " 6" "Reclaim memory"    "$CYN"
+  mpair " 7" "Swap control"     "$CYN"  " R" "Restart machine"   "$RED"
 
-  # ── SYSTEM ──────────────────────────────────────────────
-  msec "SYSTEM"
-  mpair " 8" "System updates"       "$CYN"  " 9" "Flatpak update"      "$CYN"
-  mpair "10" "Empty trash"          "$CYN"  "11" "Fix permissions"     "$CYN"
+  msec "Maintenance"
+  mpair " 8" "System updates"   "$CYN"  " 9" "Update Flatpaks"   "$CYN"
+  mpair "10" "Empty trash"      "$CYN"  "11" "Fix permissions"   "$CYN"
 
-  # ── NETWORK & STORAGE ───────────────────────────────────
-  msec "NETWORK & STORAGE"
-  mpair "12" "Network info"         "$CYN"  "13" "Send file/folder to network"  "$CYN"
-  crow  "  ${CYN}[14]${RST}  Disk space"
-
-  # ── SECURITY ─────────────────────────────────────────────
-  msec "SECURITY"
-  crow  "  ${CYN}[15]${RST}  Package inspector — view info, delete"
-  crow  "  ${CYN}[16]${RST}  Firewall — enable/disable, allow/deny, remove rules"
-  crow  "  ${CYN}[17]${RST}  Services — enable/disable by name, view enabled/disabled"
-
-  msec "REPAIR & SETUP"
-  crow  "  ${CYN}[18]${RST}  Login screen is black — check, repair, start the desktop"
-  crow  "  ${CYN}[19]${RST}  Move to a new computer — copy files, settings and apps"
+  msec "Network, storage & setup"
+  mpair "12" "Network info"     "$CYN"  "13" "Send files over LAN" "$CYN"
+  mpair "14" "Disk space"       "$CYN"  "15" "Package inspector" "$CYN"
+  mpair "16" "Firewall"         "$CYN"  "17" "Services"          "$CYN"
+  mpair "18" "Black screen repair" "$CYN" "19" "Move to a new PC" "$CYN"
   if declare -F extra_rows >/dev/null; then extra_rows; fi
 
   border_line "$MID"
-  crow "  ${RED}[ 0]${RST}  Exit"
-  border_line "$MID"
-  # Capture the row the "Select option:" line lands on before printing it --
-  # LINE_COUNT is a running tally of every line drawn so far (incremented by
-  # row()/crow()/border_line()), so this stays correct no matter how many
-  # rows the menu above it grows or shrinks by, instead of a hardcoded
-  # row number silently going stale every time a menu item is added.
   PROMPT_ROW=$LINE_COUNT
-  crow "  ${YLW}Select option:${RST} "
-  printf '%s\n' "$BOT"
-  # Keep typed input on the Select option line without resizing the
-  # terminal. If the whole menu is taller than the terminal window, it has
-  # already auto-scrolled by the time we get here -- the "Select option:"
-  # line we just printed is guaranteed to be sitting on the terminal's own
-  # last visible row (it was the last thing printed), so target that row
-  # directly instead of the original absolute PROMPT_ROW, which would now
-  # point above the visible area and put the cursor in the wrong place (or,
-  # with the old skip-entirely guard, leave it wherever printf happened to
-  # land -- one row below the box).
-  read_term_size
-  if [ -n "$TERM_ROWS" ] && [ "$TERM_ROWS" -gt 0 ] 2>/dev/null; then
-    # Once total output (PROMPT_ROW + the prompt's own line + $BOT after
-    # it = PROMPT_ROW+2 lines) exceeds the terminal's height, the terminal
-    # has auto-scrolled and $BOT -- not the prompt line -- sits on the
-    # actual bottom row; the prompt is exactly one row above that. Below
-    # that threshold nothing has scrolled and the absolute PROMPT_ROW is
-    # still correct as-is. min() unifies both cases in one formula instead
-    # of a hand-tuned threshold that has to be re-derived by hand (and has
-    # twice landed off-by-one) every time the menu's line count changes.
-    LAST_ROW=$((TERM_ROWS - 2))
-    [ "$LAST_ROW" -lt 0 ] && LAST_ROW=0
-    CUP_ROW=$PROMPT_ROW
-    [ "$LAST_ROW" -lt "$CUP_ROW" ] && CUP_ROW=$LAST_ROW
-    tput cup "$CUP_ROW" "$PROMPT_COL"
-  fi
+  menu_prompt "${CYN}[ 0]${RST}  Exit"
 }
 
 cleanup() {
@@ -1056,7 +1033,7 @@ while true; do
        read -rp "  Press Enter to return to menu..." ;;
     3) show_cpu_hogs ;;
     4) echo ""
-       printf "  ${YLW}Select CPU power mode — [1] balanced (schedutil)  [2] responsive (ondemand)  [3] saver:${RST} "
+       printf "  ${YLW}Select CPU power mode - [1] balanced (schedutil)  [2] responsive (ondemand)  [3] saver:${RST} "
        read -r gov_choice
        case $gov_choice in
          1) GOV="schedutil" ;;
@@ -1071,11 +1048,11 @@ while true; do
          done
          printf "  ${GRN}Governor set to: ${GOV}${RST}\n"
        else
-         printf "  ${DIM}No cpufreq scaling available on this system (common in VMs) — skipped.${RST}\n"
+         printf "  ${DIM}No cpufreq scaling available on this system (common in VMs) - skipped.${RST}\n"
        fi
        read -rp "  Press Enter to return to menu..." ;;
     5) echo ""
-       printf "  ${YLW}Current swappiness: ${SWAPPINESS}. New value (0–100):${RST} "
+       printf "  ${YLW}Current swappiness: ${SWAPPINESS}. New value (0-100):${RST} "
        read -r new_swap
        if [[ "$new_swap" =~ ^[0-9]+$ ]] && [ "$new_swap" -ge 0 ] && [ "$new_swap" -le 100 ]; then
          ensure_sudo || { read -rp "  Press Enter to return to menu..."; continue; }
@@ -1083,7 +1060,7 @@ while true; do
          persist_swappiness "$new_swap"
          printf "  ${GRN}Swappiness set to: ${new_swap} (persists across reboots)${RST}\n"
        else
-         printf "  ${RED}Invalid. Must be 0–100.${RST}\n"
+         printf "  ${RED}Invalid. Must be 0-100.${RST}\n"
        fi
        read -rp "  Press Enter to return to menu..." ;;
     6) echo ""
