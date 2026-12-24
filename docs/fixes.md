@@ -2,6 +2,14 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-24 — Black screen instead of the login screen after a stable update (reyos-sddm 1.0.3-20)
+
+- **Bug (owner's laptop, Intel HD 630 + GeForce 940MX):** after stable moved to 2026/12/20, SDDM gave up after three Xorg crashes. SDDM's login screen still runs on Xorg (the desktop is Wayland), and that snapshot took Xorg from 21.1 to 26.1.
+- **Cause:** Xorg 26.1's modesetting driver reads `crtc[0]` without checking that there is one (`drmmode_create_initial_bos`, `drmmode_display.c:4499`), so adding a second graphics card with no display outputs crashes it. NVIDIA's 580 driver used to handle that card, but refuses the new driver ABI, so Xorg falls back to modesetting. Reported on Arch for Intel + AMD and Intel + NVIDIA laptops too.
+- **Fix:** `/usr/share/X11/xorg.conf.d/20-reyos-login-gpu.conf` sets `AutoAddGPU` to `false`. Only the login screen uses Xorg, so the desktop, games and PRIME offload are unaffected. Limit: the login screen no longer appears on a monitor wired only to the second card (closed laptop lid); the desktop still does. Remove the file when Arch ships a fixed Xorg.
+- **Already stuck on a black screen:** Ctrl+Alt+F3, log in, `sudo reyos-channel upgrade --yes`, then `sudo systemctl restart sddm`. If it stays black, look for `Error parsing the config file` in `/var/log/Xorg.0.log`: a hand-made file in `/etc/X11/xorg.conf.d` with a mistake in it stops Xorg too (and one with its own `ServerFlags` section replaces this fix); correct or remove it.
+- **Why "stable" let it through:** the snapshot check runs in a container and never starts a login screen. `promote.sh` now holds a snapshot with a new major or minor version of Xorg, SDDM, Mesa, KWin, Plasma or Arch's `nvidia-utils`, and notifies the owner; `promote.sh --force --date D` releases it after a real restart. ReyOS's own `nvidia-580xx-*` packages aren't covered. Also fixed: `--date D` with no passed check for D ended without a message. Tests: `tests/test_promote_hold.py`.
+
 ## 2026-12-24 — Control Center's keyboard shortcuts work on Wayland (reyos-control-center-gui 1.0.0-167, reyos-shortcuts-cheatsheet 1.0.0-6)
 
 - **Bug:** Keyboard → Custom Shortcuts ran `xbindkeys`, an X11 tool: on Wayland it only sees keys pressed while an X11 (XWayland) window has the focus, so its shortcuts mostly did nothing.

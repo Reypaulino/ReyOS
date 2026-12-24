@@ -11,6 +11,7 @@
 #   promote.sh --dry-run       build, sign and update a local copy of the repo
 #                              database; don't start workflows, commit or push
 #   promote.sh --date D        promote snapshot D (YYYY/MM/DD), which must have passed
+#                              the check; also approves one held for a big change
 #   promote.sh --force         skip the "is a promotion due" check
 set -euo pipefail
 
@@ -24,12 +25,12 @@ IMAGE=archlinux:latest
 GH_REPO=Reypaulino/ReyOS
 WORKFLOW=stable-snapshot-check.yml
 
-DRY_RUN=0 FORCE=0 CANDIDATE=""
+DRY_RUN=0 FORCE=0 APPROVED=0 CANDIDATE=""
 while [ $# -gt 0 ]; do
     case $1 in
         --dry-run) DRY_RUN=1 ;;
         --force) FORCE=1 ;;
-        --date) CANDIDATE=${2:?--date needs YYYY/MM/DD}; shift ;;
+        --date) CANDIDATE=${2:?--date needs YYYY/MM/DD}; APPROVED=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -81,7 +82,8 @@ results() {  # "<date> <passed|FAILED|NOT> <issue number>", newest date first
 newest_pass() {
     results | while read -r d r n; do
         [ "$r" = passed ] || continue
-        if [ -n "$CANDIDATE" ]; then [ "$d" = "$CANDIDATE" ] && { echo "$d $n"; break; }
+        if [ -n "$CANDIDATE" ]; then
+            if [ "$d" = "$CANDIDATE" ]; then echo "$d $n"; break; fi
         elif [ "$(to_epoch "$d")" -gt "$(to_epoch "$current")" ]; then echo "$d $n"; break; fi
     done
 }
@@ -125,6 +127,37 @@ if [ -z "$pick" ]; then
 fi
 read -r CANDIDATE ISSUE <<<"$pick"
 echo "snapshot $CANDIDATE passed the check (issue #$ISSUE)"
+
+# The check runs in a container: it can't see a login screen that doesn't start
+# on real graphics cards (Xorg 21.1 -> 26.1, snapshot 2026/12/20). So a new
+# major or minor version of what draws the login screen and desktop waits until
+# someone has restarted a real computer on it and passes --date. (ReyOS's own
+# nvidia-580xx packages aren't in the snapshot: test those before publishing.)
+WATCHED="xorg-server sddm mesa kwin plasma-workspace nvidia-utils"
+versions() {  # versions DATE: "<name> <major.minor>" of each watched package
+    local db rc=0
+    db=$(mktemp "$STATE/extra.XXXXXX")
+    curl -fsSL --retry 3 -m 300 -o "$db" "https://archive.archlinux.org/repos/$1/extra/os/x86_64/extra.db" \
+        && tar -xOf "$db" --wildcards '*/desc' | awk -v want="$WATCHED" '
+            BEGIN { split(want, w, " "); for (i in w) ok[w[i]] = 1 }
+            /^%NAME%$/ { getline; n = $0 }
+            /^%VERSION%$/ { getline; if (n in ok) { sub(/^[0-9]+:/, ""); sub(/-[^-]*$/, ""); split($0, v, "."); print n, v[1] "." v[2] } }' \
+        | LC_ALL=C sort || rc=1
+    rm -f "$db"
+    return "$rc"
+}
+if [ "$APPROVED" = 0 ]; then
+    old=$(versions "$current") && new=$(versions "$CANDIDATE") || fail "can't compare $current with $CANDIDATE (archive download)"
+    for p in $WATCHED; do
+        grep -q "^$p " <<<"$old" && grep -q "^$p " <<<"$new" || fail "$p not found in the snapshot databases"
+    done
+    changes=$(LC_ALL=C join <(echo "$old") <(echo "$new") | awk '$2 "" != $3 "" { printf "%s%s %s -> %s", s, $1, $2, $3; s = ", " }')
+    if [ -n "$changes" ]; then
+        echo "HELD: $CANDIDATE has a new $changes. Restart a real computer on it first, then: promote.sh --force --date $CANDIDATE"
+        notify "ReyOS stable update is waiting for you" "$CANDIDATE changes $changes. Test the login screen on a real computer first."
+        exit 0
+    fi
+fi
 
 WORK=$STATE/work
 cleanup() {
