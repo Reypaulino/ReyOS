@@ -1,11 +1,11 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-shortcuts-cheatsheet
 pkgver=1.0.0
-pkgrel=4
-pkgdesc="ReyOS Shortcuts — Meta+/ popup listing every keyboard shortcut currently bound on the system"
+pkgrel=5
+pkgdesc="ReyOS Shortcuts — Meta+/ window to see, add, change and remove keyboard shortcuts"
 arch=('any')
 license=('MIT')
-depends=('pyside6' 'kirigami')
+depends=('pyside6' 'kirigami' 'kdeclarative' 'kglobalacceld' 'python-gobject')
 source=()
 sha256sums=()
 

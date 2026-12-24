@@ -7,33 +7,75 @@ import org.kde.kirigami as Kirigami
 Kirigami.ApplicationWindow {
     id: appWindow
     title: "ReyOS Shortcuts"
-    width: 720
-    height: 640
+    width: 760
+    height: 680
     minimumWidth: 480
-    minimumHeight: 360
+    minimumHeight: 420
 
     // Qt.Popup made the window auto-dismiss instantly on this compositor
     // (confirmed live: process exited within 3s of launch, no crash logged)
-    // -- a plain window that just opens centered is the reliable version;
-    // popup-style auto-dismiss can be revisited once this is confirmed
-    // working end to end.
+    // -- a plain window that just opens centered is the reliable version.
     color: ReyOSStyle.bg
+
+    property var entries: []
+    property string message: ""
+    property bool showUnset: false
+    readonly property int boundCount: entries.filter(function (e) { return e.keys.length > 0 }).length
+
+    // The window is always dark, whatever the system's color scheme.
+    Kirigami.Theme.inherit: false
+    Kirigami.Theme.textColor: ReyOSStyle.text
+    Kirigami.Theme.disabledTextColor: ReyOSStyle.subtext
+    Kirigami.Theme.backgroundColor: ReyOSStyle.surface
+    Kirigami.Theme.highlightColor: ReyOSStyle.accent
+
+    function reload() {
+        const y = shortcutList.contentY
+        const result = backend.shortcuts()
+        entries = result.entries
+        message = result.message
+        shortcutList.contentY = Math.max(0, Math.min(y, shortcutList.contentHeight - shortcutList.height))
+    }
+
+    function done(result) {
+        message = ""
+        reload()
+        if (!result.ok) message = result.message
+    }
 
     Component.onCompleted: {
         x = Screen.width / 2 - width / 2
         y = Screen.height / 2 - height / 2
-        model.entries = backend.shortcuts()
+        reload()
         searchField.forceActiveFocus()
     }
 
     Shortcut {
         sequence: "Escape"
+        enabled: !editDialog.visible && !removeDialog.visible
         onActivated: appWindow.close()
     }
 
-    QtObject {
-        id: model
-        property var entries: []
+    EditDialog {
+        id: editDialog
+        onSaved: appWindow.done({ok: true})
+    }
+
+    Controls.Dialog {
+        id: removeDialog
+        property var entry: ({})
+        title: "Remove this shortcut?"
+        modal: true
+        anchors.centerIn: Controls.Overlay.overlay
+        width: Math.min(Kirigami.Units.gridUnit * 24, appWindow.width - Kirigami.Units.gridUnit * 2)
+        standardButtons: Controls.Dialog.Yes | Controls.Dialog.No
+        onAccepted: appWindow.done(backend.removeCommand(entry.component))
+        Controls.Label {
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: "“" + (removeDialog.entry.action || "") + "” and its command will be deleted."
+        }
     }
 
     Rectangle {
@@ -50,6 +92,7 @@ Kirigami.ApplicationWindow {
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: Kirigami.Units.largeSpacing
                 Kirigami.Heading {
                     text: "Keyboard Shortcuts"
                     level: 2
@@ -57,15 +100,43 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                 }
                 Controls.Label {
-                    text: model.entries.length + " bound"
+                    text: appWindow.boundCount + " in use"
                     color: ReyOSStyle.subtext
+                }
+                Controls.Button {
+                    text: "Add shortcut…"
+                    icon.name: "list-add"
+                    onClicked: editDialog.openNew()
                 }
             }
 
-            Controls.TextField {
-                id: searchField
+            RowLayout {
                 Layout.fillWidth: true
-                placeholderText: "Filter shortcuts…"
+                spacing: Kirigami.Units.largeSpacing
+                Controls.TextField {
+                    id: searchField
+                    Layout.fillWidth: true
+                    placeholderText: "Search shortcuts…"
+                }
+                Controls.CheckBox {
+                    id: unsetBox
+                    Accessible.name: unsetLabel.text
+                    checked: appWindow.showUnset
+                    onToggled: appWindow.showUnset = checked
+                }
+                Controls.Label {
+                    id: unsetLabel
+                    text: "Show actions without keys"
+                    color: ReyOSStyle.text
+                    TapHandler { onTapped: appWindow.showUnset = !appWindow.showUnset }
+                }
+            }
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: appWindow.message.length > 0
+                type: Kirigami.MessageType.Error
+                text: appWindow.message
             }
 
             Controls.ScrollView {
@@ -74,21 +145,23 @@ Kirigami.ApplicationWindow {
 
                 ListView {
                     id: shortcutList
-                    model: filtered()
                     spacing: 2
                     clip: true
-
-                    function filtered() {
+                    model: {
                         const needle = searchField.text.toLowerCase()
-                        if (!needle) return model.entries
-                        return model.entries.filter(function (e) {
-                            return e.action.toLowerCase().includes(needle)
-                                || e.keys.toLowerCase().includes(needle)
+                        return appWindow.entries.filter(function (e) {
+                            if (!appWindow.showUnset && e.keys.length === 0 && !e.changed && !e.custom) return false
+                            return !needle || e.action.toLowerCase().includes(needle)
                                 || e.group.toLowerCase().includes(needle)
+                                || e.command.toLowerCase().includes(needle)
+                                || e.keys.some(function (k) { return k.text.toLowerCase().includes(needle) })
                         })
                     }
 
                     delegate: Rectangle {
+                        id: entryRow
+                        required property var modelData
+                        required property int index
                         width: shortcutList.width
                         height: row.implicitHeight + 10
                         color: index % 2 === 0 ? "transparent" : ReyOSStyle.surface
@@ -98,35 +171,109 @@ Kirigami.ApplicationWindow {
                             id: row
                             anchors.fill: parent
                             anchors.margins: 6
-                            spacing: Kirigami.Units.largeSpacing
+                            anchors.rightMargin: Kirigami.Units.gridUnit
+                            spacing: Kirigami.Units.smallSpacing
 
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 0
                                 Controls.Label {
-                                    text: modelData.action
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: entryRow.modelData.action
                                     color: ReyOSStyle.text
                                 }
                                 Controls.Label {
-                                    text: modelData.group
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: entryRow.modelData.custom ? entryRow.modelData.command : entryRow.modelData.group
                                     color: ReyOSStyle.subtext
-                                    font.pixelSize: Kirigami.Units.gridUnit * 0.6
+                                    font.pointSize: Kirigami.Theme.smallFont.pointSize
                                 }
                             }
 
-                            Rectangle {
-                                color: ReyOSStyle.accent
-                                radius: 4
-                                implicitWidth: keysLabel.implicitWidth + 14
-                                implicitHeight: keysLabel.implicitHeight + 6
+                            Flow {
+                              Layout.preferredWidth: entryRow.width * 0.5
+                              layoutDirection: Qt.RightToLeft
+                              spacing: Kirigami.Units.smallSpacing
+                              Repeater {
+                                model: entryRow.modelData.keys
+                                delegate: Rectangle {
+                                    id: chip
+                                    required property var modelData
+                                    color: ReyOSStyle.accent
+                                    radius: 4
+                                    implicitWidth: chipRow.implicitWidth + 14
+                                    implicitHeight: chipRow.implicitHeight + 6
 
-                                Controls.Label {
-                                    id: keysLabel
-                                    anchors.centerIn: parent
-                                    text: modelData.keys
-                                    color: "#15110E"
-                                    font.bold: true
+                                    RowLayout {
+                                        id: chipRow
+                                        anchors.centerIn: parent
+                                        spacing: 4
+                                        Controls.Label {
+                                            text: chip.modelData.text.replace(/\+(?=.)/g, " + ")
+                                            textFormat: Text.PlainText
+                                            color: "#15110E"
+                                            font.bold: true
+                                        }
+                                        Controls.AbstractButton {
+                                            id: removeKey
+                                            visible: entryRow.modelData.editable
+                                            implicitWidth: Kirigami.Units.iconSizes.small
+                                            implicitHeight: Kirigami.Units.iconSizes.small
+                                            focusPolicy: Qt.StrongFocus
+                                            Accessible.name: "Remove " + chip.modelData.text + " from " + entryRow.modelData.action
+                                            Controls.ToolTip.text: "Remove"
+                                            Controls.ToolTip.visible: hovered
+                                            contentItem: Controls.Label {
+                                                text: "✕"
+                                                color: "#15110E"
+                                                font.bold: true
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                            background: Rectangle {
+                                                radius: 3
+                                                color: removeKey.hovered || removeKey.activeFocus ? "#40000000" : "transparent"
+                                            }
+                                            onClicked: {
+                                                const e = entryRow.modelData
+                                                appWindow.done(backend.removeKey(e.component, e.id, chip.modelData.code))
+                                            }
+                                        }
+                                    }
                                 }
+                              }
+                            }
+
+                            Controls.ToolButton {
+                                visible: entryRow.modelData.changed
+                                icon.name: "edit-undo"
+                                icon.color: ReyOSStyle.text
+                                Accessible.name: "Restore default keys for " + entryRow.modelData.action
+                                Controls.ToolTip.text: "Restore default"
+                                Controls.ToolTip.visible: hovered
+                                onClicked: appWindow.done(backend.restoreDefault(entryRow.modelData.component, entryRow.modelData.id))
+                            }
+                            Controls.ToolButton {
+                                visible: entryRow.modelData.editable
+                                icon.name: "list-add"
+                                icon.color: ReyOSStyle.text
+                                Accessible.name: "Add keys for " + entryRow.modelData.action
+                                Controls.ToolTip.text: "Add keys"
+                                Controls.ToolTip.visible: hovered
+                                onClicked: editDialog.openFor(entryRow.modelData)
+                            }
+                            Controls.ToolButton {
+                                visible: entryRow.modelData.custom
+                                icon.name: "edit-delete"
+                                icon.color: ReyOSStyle.text
+                                Accessible.name: "Delete " + entryRow.modelData.action
+                                Controls.ToolTip.text: "Delete this shortcut"
+                                Controls.ToolTip.visible: hovered
+                                onClicked: { removeDialog.entry = entryRow.modelData; removeDialog.open() }
                             }
                         }
                     }

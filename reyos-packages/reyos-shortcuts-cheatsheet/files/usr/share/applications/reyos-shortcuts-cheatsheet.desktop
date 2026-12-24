@@ -2,8 +2,8 @@
 Version=1.0
 Type=Application
 Name=ReyOS Shortcuts
-GenericName=Keyboard Shortcuts Cheatsheet
-Comment=Show every keyboard shortcut currently bound on this system
+GenericName=Keyboard Shortcuts
+Comment=See, add, change and remove keyboard shortcuts
 Exec=reyos-shortcuts-cheatsheet
 Icon=reyos-shortcuts-cheatsheet
 Terminal=false
