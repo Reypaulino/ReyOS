@@ -17,6 +17,7 @@ Kirigami.ScrollablePage {
     property var sshInfo: ({installed: false, enabled: false, active: false})
     property bool x11: false
     property bool shareFirewallOpen: true
+    property var rustdesk: backend.rustdeskState()
     readonly property var onlinePeers: peers.filter(function(p) { return p.online && p.ip && p.os !== "iOS" && p.os !== "android" })
 
     function refresh() {
@@ -26,6 +27,7 @@ Kirigami.ScrollablePage {
         share = backend.remoteDesktopStatus()
         shareFirewallOpen = backend.remoteDesktopFirewallOpen()
         sshInfo = backend.sshStatus()
+        backend.refreshRustdesk()
         backend.refreshVpnStatus()
     }
 
@@ -45,6 +47,7 @@ Kirigami.ScrollablePage {
             page.rdMessage = message
             page.rdRecent = backend.recentRemoteDesktops()
         }
+        function onRustdeskChanged() { page.rustdesk = backend.rustdeskState() }
         function onVpnStatusReady(info) { page.peers = info.tailscale && info.tailscale.peers ? info.tailscale.peers : [] }
         function onActionFinished(ok, message) {
             page.share = backend.remoteDesktopStatus()
@@ -250,6 +253,78 @@ Kirigami.ScrollablePage {
             }
         }
 
+        // -- RustDesk -------------------------------------------------------------
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.largeSpacing
+
+            ColumnLayout {
+                spacing: 2
+                Kirigami.Heading { text: "Remote help with RustDesk"; level: 2 }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    opacity: 0.7
+                    text: "Control another computer, or let someone help you on this one, from any network. Both sides need RustDesk."
+                }
+            }
+
+            SectionCard {
+                contentItem: ColumnLayout {
+                    spacing: Kirigami.Units.largeSpacing
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.largeSpacing
+                        DeviceAvatar { iconName: "krdc"; size: Kirigami.Units.iconSizes.large; active: page.rustdesk.installed }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Controls.Label { text: "RustDesk"; font.bold: true }
+                            Controls.Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                opacity: 0.7
+                                text: page.rustdesk.action === "install" ? "Downloading from Flathub. This can take a few minutes; keep ReyOS Connect open."
+                                    : page.rustdesk.installed ? "Open it to see this computer's ID or connect to another one."
+                                    : "Free and open source, from Flathub. No password needed to install."
+                            }
+                        }
+                        StatusPill {
+                            visible: page.rustdesk.known
+                            text: page.rustdesk.installed ? "Installed" : "Not installed"
+                            tone: page.rustdesk.installed ? "positive" : "muted"
+                        }
+                    }
+
+                    RowLayout {
+                        spacing: Kirigami.Units.largeSpacing
+                        Controls.Button {
+                            id: rustdeskButton
+                            text: page.rustdesk.installed ? "Open RustDesk" : "Install RustDesk"
+                            icon.name: page.rustdesk.installed ? "document-open" : "download"
+                            highlighted: true
+                            enabled: page.rustdesk.known && page.rustdesk.action === ""
+                            onClicked: page.rustdesk.installed ? backend.openRustdesk() : backend.installRustdesk()
+                        }
+                        Controls.BusyIndicator {
+                            running: page.rustdesk.action !== ""
+                            visible: running
+                            Layout.preferredHeight: rustdeskButton.implicitHeight
+                            Layout.preferredWidth: rustdeskButton.implicitHeight
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            visible: page.rustdesk.message.length > 0
+                            wrapMode: Text.Wrap
+                            color: page.rustdesk.ok ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor
+                            text: page.rustdesk.message
+                        }
+                    }
+                }
+            }
+        }
+
         // -- Share this computer --------------------------------------------------
         ColumnLayout {
             Layout.fillWidth: true
@@ -298,10 +373,7 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         visible: page.share.available && page.x11 && page.share.backendId === "krdp"
                         type: Kirigami.MessageType.Information
-                        text: "Sharing this desktop needs the Wayland session. Log out and pick “ReyOS Desktop”, or use RustDesk from Control Center on this session."
-                        actions: [
-                            Kirigami.Action { text: "Open Control Center"; icon.name: "configure"; onTriggered: backend.openControlCenter() }
-                        ]
+                        text: "Sharing this desktop needs the Wayland session. Log out and pick “ReyOS Desktop”, or use RustDesk (above) on this session."
                     }
 
                     Kirigami.InlineMessage {

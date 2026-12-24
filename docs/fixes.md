@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-23 — ReyOS Connect shows RustDesk (reyos-connect 1.0.0-23)
+
+- **Owner's report:** RustDesk, installed from ReyOS Welcome, wasn't shown in ReyOS Connect. Connect never looked for it. Remote Desktop now has a RustDesk card: Installed / Not installed, Install (per user, from Flathub) and Open.
+- **RustDesk did nothing when opened:** `bwrap: Can't find source path /run/user/1000/doc/by-app/...`. The document portal was running, but its mount at `/run/user/<uid>/doc` was gone since 2026-12-22 12:05:46, the second a test copy of Control Center started with its own D-Bus session and portals. No Flatpak app could start. Fixed on the laptop with `systemctl --user restart xdg-document-portal`. Connect now checks RustDesk's sandbox before opening it and says when this happens.
+- **Test rule:** a test with its own D-Bus session (`dbus-run-session`) must also have its own `XDG_RUNTIME_DIR`; otherwise its document portal can take down the real one's mount.
+
 ## 2026-12-22 — PlayStation controllers work in PC games (reyos-control-center-gui 1.0.0-166)
 
 - **Bug (owner's report):** a PS4 controller connected over Bluetooth did nothing in Assassin's Creed Freedom Cry. Proton reads PlayStation controllers only through `/dev/hidraw*`, which only root can open on ReyOS (no package with the udev rules), so no Windows game saw the controller.

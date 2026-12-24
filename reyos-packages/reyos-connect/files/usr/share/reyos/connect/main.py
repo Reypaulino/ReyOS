@@ -24,6 +24,7 @@ import kdeconnect_dbus as kdc
 from providers import bluetooth_provider as bt
 from providers import linked_devices
 from providers import remote_provider
+from providers import rustdesk_provider
 from providers import vpn_provider
 
 LOG_DIR = Path.home() / ".cache" / "reyos-connect"
@@ -99,6 +100,7 @@ class Backend(QObject):
     connectionDiagnosticsReady = Signal("QVariantList")
     remoteCommandsReady = Signal("QVariantList")
     remoteDesktopConnectFinished = Signal(bool, str)
+    rustdeskChanged = Signal()
     tailscaleSignInUrl = Signal(str)
     tailscaleSignInFinished = Signal(bool, str)
 
@@ -117,6 +119,8 @@ class Backend(QObject):
         self._bt_watcher.availabilityChanged.connect(lambda *_: self.refreshBluetoothStatus())
         self._bt_watcher.changed.connect(self.refreshBluetoothStatus)
         self._workers = []
+        self._rustdesk = rustdesk_provider.RustDesk(self)
+        self._rustdesk.changed.connect(self.rustdeskChanged.emit)
         self._known_ids = set(self._watcher.list_device_ids())
 
     def _on_share_received(self, device_id, local_path):
@@ -577,6 +581,24 @@ class Backend(QObject):
         self._workers.append(worker)
         worker.start()
 
+    # -- RustDesk -----------------------------------------------------------
+
+    @Slot(result="QVariantMap")
+    def rustdeskState(self):
+        return self._rustdesk.state
+
+    @Slot()
+    def refreshRustdesk(self):
+        self._rustdesk.refresh()
+
+    @Slot()
+    def installRustdesk(self):
+        self._rustdesk.install()
+
+    @Slot()
+    def openRustdesk(self):
+        self._rustdesk.open()
+
     # -- Bluetooth ----------------------------------------------------------
 
     @Slot(result="QVariantList")
@@ -741,6 +763,7 @@ def main():
 
     engine = QQmlApplicationEngine()
     backend = Backend()
+    app.aboutToQuit.connect(backend._rustdesk.shutdown)
     engine.rootContext().setContextProperty("backend", backend)
 
     engine.load(QUrl.fromLocalFile(str(APP_DIR / "qml" / "Main.qml")))
