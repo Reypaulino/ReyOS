@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-24 — System Tools: Move to a new computer (reyos-control-center 1.0.0-33)
+
+- **Owner's request**, from the personal menu: **[19]** copies files (or everything: settings, browser data, keys) to a new ReyOS computer over SSH, then installs the same packages and Flathub apps there. Drivers, kernels and the main system packages are left out.
+- The new computer accepts the copy only after "Get ready to receive": SSH is started, not enabled, and "Stop receiving" turns it off and removes the firewall rule. Both computers show the SSH key code to compare. Nothing is deleted; files the copy replaces are kept in `~/.reyos-move-replaced/<date>`.
+- `REYOS_TOOLS_EXTRA=<file>` lets a personal script add its own rows to the menu. Script: `reyos-move.sh`; tests: `tests/test_move_computer.py`.
+
 ## 2026-12-24 — System Tools can repair a black login screen (reyos-control-center 1.0.0-32)
 
 - **Owner's request**, after the Xorg 26.1 black screen below. System Tools → **[18] Login screen is black**: check what's wrong (no changes), repair and restart the login screen, install updates, or start the desktop once without it. From a black screen: Ctrl+Alt+F3, log in, press 1.

@@ -1,7 +1,7 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-control-center
 pkgver=1.0.0
-pkgrel=32
+pkgrel=33
 pkgdesc="ReyOS System Tools — terminal quick-launcher for system care, updates, network, and disk utilities"
 arch=('any')
 license=('MIT')
@@ -18,6 +18,8 @@ package() {
         "$pkgdir/usr/share/reyos/bin/reyos-system-menu.sh"
     install -Dm755 "$startdir/files/usr/share/reyos/bin/reyos-repair-login.sh" \
         "$pkgdir/usr/share/reyos/bin/reyos-repair-login.sh"
+    install -Dm755 "$startdir/files/usr/share/reyos/bin/reyos-move.sh" \
+        "$pkgdir/usr/share/reyos/bin/reyos-move.sh"
     install -d "$pkgdir/usr/bin"
     ln -s /usr/share/reyos/bin/reyos-system-menu.sh "$pkgdir/usr/bin/reyos-tools"
     install -Dm755 "$startdir/files/usr/share/reyos/bin/reyos-update-notify.sh" \

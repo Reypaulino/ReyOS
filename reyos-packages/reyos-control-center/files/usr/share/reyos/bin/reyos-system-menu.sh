@@ -476,6 +476,41 @@ draw_updates_menu() {
   printf '\033[2A\r\033[19C'
 }
 
+move_menu() {
+  local ch tool=/usr/share/reyos/bin/reyos-move.sh
+  while true; do
+    clear
+    borders
+    border_line "$TOP"
+    crow "  ${WHT}MOVE TO A NEW COMPUTER${RST}   ${DIM}both on the same network, both with ReyOS${RST}"
+    border_line "$MID"
+    crow "  ${DIM}On the NEW computer${RST}"
+    crow "  ${CYN}[1]${RST}  Get ready to receive"
+    crow "  ${DIM}On the OLD computer${RST}"
+    crow "  ${CYN}[2]${RST}  Copy to a new computer (nothing is deleted here)"
+    crow "  ${DIM}On the NEW computer, after the copy${RST}"
+    crow "  ${CYN}[3]${RST}  Install the apps the old computer had"
+    crow "  ${CYN}[4]${RST}  Stop receiving"
+    border_line "$MID"
+    crow "  ${RED}[0]${RST}  Back"
+    border_line "$MID"
+    crow "  ${YLW}Select option:${RST} "
+    printf '%s\n' "$BOT"
+    printf '\033[2A\r\033[19C'
+    read -r ch
+    printf '\n\n'
+    case $ch in
+      1) ensure_sudo && "$tool" receive ;;
+      2) "$tool" send ;;
+      3) ensure_sudo && "$tool" apps ;;
+      4) ensure_sudo && "$tool" stop ;;
+      0|"") return ;;
+      *) printf "  Invalid selection.\n" ;;
+    esac
+    read -rp "  Press Enter to return..."
+  done
+}
+
 repair_login_menu() {
   local ch tool=/usr/share/reyos/bin/reyos-repair-login.sh
   while true; do
@@ -905,7 +940,7 @@ draw_menu() {
 
   # ── Header ──────────────────────────────────────────────
   border_line "$TOP"
-  crow "  ${WHT}REYOS SYSTEM TOOLS${RST}   ${DIM}${USER}${RST}"
+  crow "  ${WHT}${MENU_TITLE:-REYOS SYSTEM TOOLS}${RST}   ${DIM}${USER}${RST}"
   border_line "$MID"
   STAT_ROW=$LINE_COUNT
   print_stats
@@ -933,8 +968,10 @@ draw_menu() {
   crow  "  ${CYN}[16]${RST}  Firewall — enable/disable, allow/deny, remove rules"
   crow  "  ${CYN}[17]${RST}  Services — enable/disable by name, view enabled/disabled"
 
-  msec "REPAIR"
+  msec "REPAIR & SETUP"
   crow  "  ${CYN}[18]${RST}  Login screen is black — check, repair, start the desktop"
+  crow  "  ${CYN}[19]${RST}  Move to a new computer — copy files, settings and apps"
+  if declare -F extra_rows >/dev/null; then extra_rows; fi
 
   border_line "$MID"
   crow "  ${RED}[ 0]${RST}  Exit"
@@ -981,6 +1018,14 @@ cleanup() {
   [ -n "$SUDO_KEEPALIVE_PID" ] && kill "$SUDO_KEEPALIVE_PID" 2>/dev/null
 }
 trap cleanup EXIT INT TERM
+
+# Someone's own additions: a script that starts this menu can name a file with
+# MENU_TITLE, extra_rows (draws rows with crow) and extra_choice (gets what was
+# typed; returns 1 if it isn't one of its own).
+if [ -n "${REYOS_TOOLS_EXTRA:-}" ] && [ -f "$REYOS_TOOLS_EXTRA" ]; then
+  # shellcheck source=/dev/null
+  . "$REYOS_TOOLS_EXTRA"
+fi
 
 while true; do
   draw_menu
@@ -1101,6 +1146,7 @@ while true; do
     16) firewall_menu ;;
     17) services_menu ;;
     18) repair_login_menu ;;
+    19) move_menu ;;
     r|R) echo ""
        printf "  ${RED}Restart machine? (y/N):${RST} "
        read -r confirm
@@ -1114,6 +1160,8 @@ while true; do
        fi ;;
     0) printf "\n  ${GRN}Goodbye!${RST}\n\n"; exit 0 ;;
     "") : ;;
-    *) printf "  ${RED}Invalid option.${RST}\n"; sleep 1 ;;
+    *) if ! declare -F extra_choice >/dev/null || ! extra_choice "$choice"; then
+         printf "  ${RED}Invalid option.${RST}\n"; sleep 1
+       fi ;;
   esac
 done
