@@ -20,7 +20,7 @@ Kirigami.ApplicationWindow {
     property var entries: []
     property string message: ""
     property bool showUnset: false
-    readonly property int boundCount: entries.filter(function (e) { return e.keys.length > 0 }).length
+    readonly property int boundCount: entries.filter(function (e) { return e.keys.length > 0 && !e.old }).length
 
     // The window is always dark, whatever the system's color scheme.
     Kirigami.Theme.inherit: false
@@ -58,7 +58,7 @@ Kirigami.ApplicationWindow {
 
     EditDialog {
         id: editDialog
-        onSaved: appWindow.done({ok: true})
+        onSaved: result => appWindow.done(result)
     }
 
     Controls.Dialog {
@@ -69,12 +69,13 @@ Kirigami.ApplicationWindow {
         anchors.centerIn: Controls.Overlay.overlay
         width: Math.min(Kirigami.Units.gridUnit * 24, appWindow.width - Kirigami.Units.gridUnit * 2)
         standardButtons: Controls.Dialog.Yes | Controls.Dialog.No
-        onAccepted: appWindow.done(backend.removeCommand(entry.component))
+        onAccepted: appWindow.done(entry.old ? backend.forgetOld(entry.keys[0].text, entry.command)
+                                             : backend.removeCommand(entry.component))
         Controls.Label {
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: "“" + (removeDialog.entry.action || "") + "” and its command will be deleted."
+            text: "“" + (removeDialog.entry.action || "") + "”" + (removeDialog.entry.old ? " (" + removeDialog.entry.keys[0].text + ")" : "") + " will be deleted."
         }
     }
 
@@ -220,7 +221,7 @@ Kirigami.ApplicationWindow {
                                         }
                                         Controls.AbstractButton {
                                             id: removeKey
-                                            visible: entryRow.modelData.editable
+                                            visible: !entryRow.modelData.old
                                             implicitWidth: Kirigami.Units.iconSizes.small
                                             implicitHeight: Kirigami.Units.iconSizes.small
                                             focusPolicy: Qt.StrongFocus
@@ -257,8 +258,14 @@ Kirigami.ApplicationWindow {
                                 Controls.ToolTip.visible: hovered
                                 onClicked: appWindow.done(backend.restoreDefault(entryRow.modelData.component, entryRow.modelData.id))
                             }
+                            Controls.Button {
+                                visible: entryRow.modelData.old
+                                text: "Move…"
+                                Accessible.name: entryRow.modelData.old ? "Move " + entryRow.modelData.action + " (" + entryRow.modelData.keys[0].text + ") here" : ""
+                                onClicked: editDialog.openMove(entryRow.modelData)
+                            }
                             Controls.ToolButton {
-                                visible: entryRow.modelData.editable
+                                visible: !entryRow.modelData.old
                                 icon.name: "list-add"
                                 icon.color: ReyOSStyle.text
                                 Accessible.name: "Add keys for " + entryRow.modelData.action
@@ -267,10 +274,11 @@ Kirigami.ApplicationWindow {
                                 onClicked: editDialog.openFor(entryRow.modelData)
                             }
                             Controls.ToolButton {
-                                visible: entryRow.modelData.custom
+                                visible: entryRow.modelData.custom || entryRow.modelData.old
                                 icon.name: "edit-delete"
                                 icon.color: ReyOSStyle.text
                                 Accessible.name: "Delete " + entryRow.modelData.action
+                                    + entryRow.modelData.keys.map(function (k) { return " (" + k.text + ")" }).join("")
                                 Controls.ToolTip.text: "Delete this shortcut"
                                 Controls.ToolTip.visible: hovered
                                 onClicked: { removeDialog.entry = entryRow.modelData; removeDialog.open() }

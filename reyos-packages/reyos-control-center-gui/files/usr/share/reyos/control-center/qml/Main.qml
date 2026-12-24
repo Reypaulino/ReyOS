@@ -80,7 +80,7 @@ Kirigami.ApplicationWindow {
                 { text: "Flatpak", icon: "package-x-generic", page: "FlatpakPage.qml", keywords: "apps remote help rustdesk anydesk" },
                 { text: "Bluetooth", icon: "network-bluetooth", page: "BluetoothPage.qml" },
                 { text: "Mouse", icon: "input-mouse", page: "MousePage.qml" },
-                { text: "Keyboard", icon: "input-keyboard", page: "KeyboardPage.qml" },
+                { text: "Keyboard", icon: "input-keyboard", page: "KeyboardPage.qml", keywords: "shortcuts keybindings hotkeys keys layout" },
                 { text: "Performance", icon: "speedometer", page: "PerformancePage.qml" },
                 { text: "System Health", icon: "utilities-system-monitor", page: "SystemHealthPage.qml", keywords: "diagnostics memory leak package integrity driver health report" },
                 { text: "Drivers", icon: "video-display", page: "DriversPage.qml" },

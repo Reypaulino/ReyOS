@@ -1,12 +1,12 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-control-center-gui
 pkgver=1.0.0
-pkgrel=166
+pkgrel=167
 pkgdesc="ReyOS Control Center — Kirigami/QML GUI for updates, performance, network, disk and permissions"
 arch=('any')
 license=('MIT')
 depends=('reyos-base>=1.1.0-11' 'reyos-boot>=1.0.0-4' 'reyos-control-center' 'reyos-system-services>=0.1.0-2' 'reyos-looks' 'pyside6' 'kirigami' 'flatpak' 'kdialog' 'polkit' 'util-linux' 'pciutils' 'ufw' 'bluez-utils' 'pipewire-pulse'
-         'xorg-xinput' 'xorg-xrdb' 'kde-gtk-config' 'xorg-setxkbmap' 'xbindkeys' 'timeshift' 'wireguard-tools' 'usbguard' 'arch-audit'
+         'xorg-xinput' 'xorg-xrdb' 'kde-gtk-config' 'xorg-setxkbmap' 'reyos-shortcuts-cheatsheet>=1.0.0-6' 'timeshift' 'wireguard-tools' 'usbguard' 'arch-audit'
          'cups' 'sane' 'sane-airscan' 'xdg-utils' 'python-setproctitle' 'librsvg')
 optdepends=('reyos-package-manager: optional native package inventory and update planner'
             'reyos-control-center-engine: experimental Rust monitoring backend'

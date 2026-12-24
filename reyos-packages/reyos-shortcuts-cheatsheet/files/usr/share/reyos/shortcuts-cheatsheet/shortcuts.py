@@ -2,11 +2,14 @@
 service (org.kde.kglobalaccel), the one System Settings uses. It works on
 Wayland and X11, applies at once and saves to kglobalshortcutsrc itself."""
 import configparser
+import fcntl
 import json
 import os
 import re
 import shlex
 import shutil
+import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -22,7 +25,8 @@ DATA = Path.home() / ".local" / "share"
 # Settings puts its own (also net.local.*) in applications/.
 COMMAND_DIRS = [DATA / "kglobalaccel", DATA / "applications"]
 OVERRIDE_DIRS = [DATA / "applications", Path("/usr/local/share/applications")]
-XBINDKEYS_LIST = Path.home() / ".config" / "reyos" / "custom-shortcuts.json"
+OLD_LIST = Path.home() / ".config" / "reyos" / "custom-shortcuts.json"
+XBINDKEYSRC = Path.home() / ".xbindkeysrc"
 
 MODIFIERS = 0xFE000000
 SHIFT = Qt.KeyboardModifier.ShiftModifier.value
@@ -126,24 +130,96 @@ def actions():
                 label = f"Open {group}"
             found.append({
                 "component": component, "id": action, "group": group, "action": label or action,
-                "command": command, "custom": command_file is not None, "editable": True,
+                "command": command, "custom": command_file is not None, "old": False,
                 "keys": [k for k in keys if k], "defaults": [k for k in defaults if k],
                 "names": names,  # as the service has them
             })
     return found
 
 
-def old_shortcuts():
-    """Control Center's xbindkeys list, shown read-only (X11 only)."""
+# Control Center's Keyboard page used to keep its shortcuts in OLD_LIST and
+# run them with xbindkeys, which only sees keys pressed in X11 windows.
+_OLD_MODIFIERS = {"control": "Ctrl", "ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "mod1": "Alt",
+                  "mod4": "Meta", "super": "Meta", "win": "Meta", "meta": "Meta"}
+_OLD_KEYS = {"return": "Return", "space": "Space", "print": "Print", "escape": "Esc", "tab": "Tab", "delete": "Del",
+             "insert": "Ins", "backspace": "Backspace", "home": "Home", "end": "End", "prior": "PgUp", "next": "PgDown",
+             "page_up": "PgUp", "page_down": "PgDown", "left": "Left", "right": "Right", "up": "Up", "down": "Down",
+             "comma": ",", "period": ".", "slash": "/", "backslash": "\\", "minus": "-", "equal": "=", "plus": "+",
+             "semicolon": ";", "apostrophe": "'", "grave": "`", "bracketleft": "[", "bracketright": "]"}
+
+
+def convert_old_keys(text):
+    """xbindkeys' "control+shift + Return" as "Ctrl+Shift+Return"; "" when it
+    can't be converted (the user then records the keys again)."""
+    parts = [p.strip() for p in text.split("+")]
+    modifiers = [_OLD_MODIFIERS.get(p.lower()) for p in parts[:-1]]
+    name = parts[-1]
+    if re.fullmatch(r"[A-Za-z0-9]|[Ff]([1-9]|[12][0-9]|3[0-5])", name):
+        name = name.upper()
+    else:
+        name = _OLD_KEYS.get(name.lower(), "")
+    if not name or None in modifiers:
+        return ""
+    return "+".join([m for m in ("Meta", "Ctrl", "Alt", "Shift") if m in modifiers] + [name])
+
+
+def _read_old():
     try:
-        saved = json.loads(XBINDKEYS_LIST.read_text())
+        saved = json.loads(OLD_LIST.read_text())
     except (OSError, ValueError):
         return []
-    return [{"component": "", "id": "", "group": "Control Center → Keyboard (only works in X11 sessions)",
-             "action": s["command"], "command": "", "custom": False, "editable": False,
-             "keys": [], "keyText": s["keys"], "defaults": []}
-            for s in (saved if isinstance(saved, list) else [])
-            if isinstance(s, dict) and s.get("keys") and s.get("command")]
+    return saved if isinstance(saved, list) else []
+
+
+def old_shortcuts():
+    return [{"component": "", "id": "", "group": "From Control Center: doesn't work everywhere until moved", "action": s["command"],
+             "command": s["command"], "custom": False, "old": True, "keys": [], "keyText": s["keys"],
+             "newKeys": convert_old_keys(s["keys"]), "defaults": []}
+            for s in _read_old()
+            if isinstance(s, dict) and all(isinstance(s.get(k), str) and s[k] for k in ("keys", "command"))]
+
+
+def _xbindkeys_config(saved):
+    """What the old page wrote to ~/.xbindkeysrc for this list."""
+    lines = []
+    for s in saved:
+        lines += [f'"{s["command"]}"', f'    {s["keys"]}', ""]
+    return "\n".join(lines)
+
+
+def _replace_file(path, text):
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name)
+    try:
+        with os.fdopen(handle, "w") as f:
+            f.write(text)
+        os.replace(temporary, path)
+    except OSError:
+        os.unlink(temporary)
+        raise
+
+
+def forget_old(keys, command):
+    """Takes one shortcut off the old list, and out of xbindkeys where that
+    still runs; everything else in the list stays."""
+    try:
+        with open(OLD_LIST.with_suffix(".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            saved = _read_old()
+            index = next((i for i, s in enumerate(saved)
+                          if isinstance(s, dict) and s.get("keys") == keys and s.get("command") == command), None)
+            if index is None:
+                return
+            left = saved[:index] + saved[index + 1:]
+            try:
+                ours = XBINDKEYSRC.read_bytes() == _xbindkeys_config(saved).encode()
+            except (FileNotFoundError, KeyError, TypeError):
+                ours = False  # no config, or one someone wrote by hand
+            if ours:
+                _replace_file(XBINDKEYSRC, _xbindkeys_config(left))
+                subprocess.run(["pkill", "-HUP", "-x", "-u", str(os.getuid()), "xbindkeys"], capture_output=True)
+            _replace_file(OLD_LIST, json.dumps(left, indent=2))
+    except OSError as e:
+        raise ShortcutError(f"Couldn't update the old shortcuts list: {e}") from e
 
 
 def _find(component, action):

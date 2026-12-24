@@ -58,7 +58,7 @@ class Backend(QObject):
             e["keys"] = [{"code": str(k), "text": shortcuts.key_text(k)} for k in e["keys"]]
             del e["defaults"], e["names"]
         entries += [dict(e, keys=[{"code": "", "text": e["keyText"]}], changed=False) for e in shortcuts.old_shortcuts()]
-        entries.sort(key=lambda e: (not e["custom"], e["group"].lower(), e["action"].lower()))
+        entries.sort(key=lambda e: (not e["old"], not e["custom"], e["group"].lower(), e["action"].lower()))
         return {"entries": entries, "message": message}
 
     @Slot(result="QVariantList")
@@ -84,6 +84,10 @@ class Backend(QObject):
     @Slot(str, result="QVariantMap")
     def removeCommand(self, component):
         return _attempt(shortcuts.remove_command, component)
+
+    @Slot(str, str, result="QVariantMap")
+    def forgetOld(self, keys, command):
+        return _attempt(shortcuts.forget_old, keys, command)
 
     @Slot(str, str, result="QVariantMap")
     def restoreDefault(self, component, action):

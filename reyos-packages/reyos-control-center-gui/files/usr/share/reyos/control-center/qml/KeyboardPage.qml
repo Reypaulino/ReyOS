@@ -10,11 +10,15 @@ Kirigami.ScrollablePage {
     property var currentLayouts: []
     property var layoutNames: ({})
     property string switchShortcut: ""
+    property int oldShortcuts: 0
+    // Back from ReyOS Shortcuts: some may have been moved.
+    readonly property bool windowActive: applicationWindow().active
+    onWindowActiveChanged: if (windowActive) oldShortcuts = backend.oldShortcutCount()
 
     function refresh() {
         busy = true
         backend.refreshKeyboardInfo()
-        backend.listCustomShortcuts()
+        oldShortcuts = backend.oldShortcutCount()
     }
 
     Connections {
@@ -41,10 +45,6 @@ Kirigami.ScrollablePage {
             switchShortcut = info.switchShortcut
             switchShortcutBox.currentIndex = selectIndex
         }
-        function onCustomShortcutsListed(list) {
-            shortcutModel.clear()
-            for (var k = 0; k < list.length; k++) shortcutModel.append(list[k])
-        }
         function onActionFinished(ok, message) {
             busy = false
             statusLabel.text = ok ? "" : message  // success is shown by Main.qml's toast
@@ -57,7 +57,6 @@ Kirigami.ScrollablePage {
 
     ListModel { id: layoutModel }
     ListModel { id: switchShortcutModel }
-    ListModel { id: shortcutModel }
 
     ColumnLayout {
         x: Kirigami.Units.gridUnit
@@ -157,61 +156,23 @@ Kirigami.ScrollablePage {
             padding: Kirigami.Units.gridUnit
             contentItem: ColumnLayout {
                 spacing: Kirigami.Units.largeSpacing
-                Kirigami.Heading { text: "Custom Shortcuts"; level: 3 }
-
-                Repeater {
-                    model: shortcutModel
-                    delegate: RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Kirigami.Units.largeSpacing
-                        Controls.Label { text: keys; font.bold: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 8; elide: Text.ElideRight }
-                        Controls.Label { text: command; Layout.fillWidth: true; elide: Text.ElideRight }
-                        Controls.ToolButton {
-                            icon.name: "edit-delete"
-                            enabled: !busy
-                            onClicked: { busy = true; backend.removeCustomShortcut(index) }
-                        }
-                    }
-                }
-
-                Controls.Label {
-                    visible: shortcutModel.count === 0
-                    text: "No custom shortcuts yet."
-                    opacity: 0.7
-                }
-
-                Kirigami.Separator { Layout.fillWidth: true }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.largeSpacing
-                    Controls.TextField {
-                        id: newKeysField
-                        Layout.preferredWidth: Kirigami.Units.gridUnit * 8
-                        placeholderText: "e.g. Mod4 + t"
-                    }
-                    Controls.TextField {
-                        id: newCommandField
-                        Layout.fillWidth: true
-                        placeholderText: "Command to run, e.g. konsole"
-                    }
-                    Controls.Button {
-                        text: "Add"
-                        enabled: !busy && newKeysField.text.length > 0 && newCommandField.text.length > 0
-                        onClicked: {
-                            busy = true
-                            backend.addCustomShortcut(newKeysField.text, newCommandField.text)
-                            newKeysField.text = ""
-                            newCommandField.text = ""
-                        }
-                    }
-                }
+                Kirigami.Heading { text: "Keyboard shortcuts"; level: 3 }
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    opacity: 0.7
-                    font.pointSize: 9
-                    text: "Modifiers: control, shift, alt, Mod4 (Win/Super) — combine with \"+\", e.g. \"control+shift + Return\". Applies immediately."
+                    text: "See every shortcut, change or remove its keys, or add one that opens an app or runs a command. You can also open it any time with Meta+/."
+                }
+                Kirigami.InlineMessage {
+                    Layout.fillWidth: true
+                    visible: oldShortcuts > 0
+                    type: Kirigami.MessageType.Information
+                    text: (oldShortcuts === 1 ? "A shortcut you added here before doesn't" : oldShortcuts + " shortcuts you added here before don't")
+                        + " work everywhere. Open ReyOS Shortcuts to move or delete " + (oldShortcuts === 1 ? "it." : "them.")
+                }
+                Controls.Button {
+                    text: "Open ReyOS Shortcuts"
+                    icon.name: "preferences-desktop-keyboard-shortcut"
+                    onClicked: backend.openShortcuts()
                 }
             }
         }

@@ -3,6 +3,7 @@ with REYOS_SHORTCUTS_SANDBOX=1, set inside a throwaway session (own HOME,
 D-Bus and XDG_RUNTIME_DIR): they'd edit the real shortcuts otherwise."""
 import os
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -35,6 +36,45 @@ class KeyTests(unittest.TestCase):
     def test_allowed(self):
         for text in ("Meta+A", "Ctrl+Alt+T", "F9", "Print", "Volume Up", "Alt+Left"):
             sc.check_key(key(text))
+
+
+class OldListTests(unittest.TestCase):
+    def test_convert(self):
+        for old, new in (("Mod4 + t", "Meta+T"), ("control+shift + Return", "Ctrl+Shift+Return"), ("alt+Mod4+F12", "Meta+Alt+F12"),
+                         ("Mod4+slash", "Meta+/"), ("Print", "Print"), ("Mod4 + plus", "Meta++"),
+                         ("Mod4+XF86Foo", ""), ("m:0x40 + c:28", ""), ("Hyper+a", ""), ("", ""), ("Mod4+", "")):
+            self.assertEqual(sc.convert_old_keys(old), new, old)
+            if new:
+                self.assertEqual(sc.key_text(key(new)), new)
+
+    def test_forget_keeps_the_rest(self):
+        other = [{"keys": "Mod4+a", "command": "a"}, "odd", {"keys": "Mod4+b", "command": "b", "extra": 1}, {"keys": "Mod4+a", "command": "a"}]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sc, "OLD_LIST", Path(tmp) / "list.json"), \
+                patch.object(sc, "XBINDKEYSRC", Path(tmp) / "rc"), patch.object(sc.subprocess, "run") as run:
+            sc.OLD_LIST.write_text(sc.json.dumps(other))
+            self.assertEqual([e["action"] for e in sc.old_shortcuts()], ["a", "b", "a"])
+            sc.forget_old("Mod4+z", "z")
+            sc.forget_old("Mod4+a", "a")
+            self.assertEqual(sc.json.loads(sc.OLD_LIST.read_text()), other[1:])
+            sc.OLD_LIST.write_text("broken")
+            sc.forget_old("Mod4+a", "a")
+            self.assertEqual(sc.OLD_LIST.read_text(), "broken")
+            # xbindkeys' config: changed only while it's exactly the generated one.
+            two = [{"keys": "Mod4+a", "command": "a"}, {"keys": "Mod4+b", "command": "b"}]
+            for rc, after in ((sc._xbindkeys_config(two), '"b"\n    Mod4+b\n'), ("# mine", "# mine")):
+                run.reset_mock()
+                sc.OLD_LIST.write_text(sc.json.dumps(two))
+                sc.XBINDKEYSRC.write_text(rc)
+                sc.forget_old("Mod4+a", "a")
+                self.assertEqual(sc.XBINDKEYSRC.read_text(), after)
+                self.assertEqual(run.called, rc != after)
+            sc.OLD_LIST.write_text(sc.json.dumps(two))
+            sc.XBINDKEYSRC.unlink()
+            sc.XBINDKEYSRC.mkdir()  # unreadable: say so, keep the entry
+            with self.assertRaises(sc.ShortcutError):
+                sc.forget_old("Mod4+a", "a")
+            self.assertEqual(sc.json.loads(sc.OLD_LIST.read_text()), two)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["list.json", "list.lock", "rc"])
 
 
 @unittest.skipUnless(os.environ.get("REYOS_SHORTCUTS_SANDBOX") == "1", "only in a throwaway session")

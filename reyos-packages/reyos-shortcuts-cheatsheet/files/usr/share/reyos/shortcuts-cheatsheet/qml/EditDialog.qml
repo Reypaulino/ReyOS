@@ -5,12 +5,14 @@ import org.kde.kirigami as Kirigami
 import org.kde.kquickcontrols as KQuickControls
 
 // Adds keys to an existing action (openFor), or a new shortcut that opens an
-// app or runs a command (openNew).
+// app or runs a command (openNew), or one from Control Center's old list
+// (openMove).
 Controls.Dialog {
     id: dialog
-    signal saved()
+    signal saved(var result)
 
     property var entry: null
+    property var old: null
     property string conflict: ""   // who has the keys now, for save()
     property string message: ""
     readonly property bool runsCommand: !entry && kind.currentIndex === 1
@@ -18,13 +20,14 @@ Controls.Dialog {
         && (entry !== null || (runsCommand ? nameField.text.trim().length > 0 && commandField.text.trim().length > 0
                                            : appBox.currentIndex >= 0))
 
-    title: entry ? "Add keys" : "Add shortcut"
+    title: entry ? "Add keys" : old ? "Move this shortcut" : "Add shortcut"
     modal: true
     anchors.centerIn: Controls.Overlay.overlay
     width: Math.min(Kirigami.Units.gridUnit * 28, parent ? parent.width - Kirigami.Units.gridUnit * 2 : 480)
 
     function start(forEntry) {
         entry = forEntry
+        old = null
         message = ""
         conflict = ""
         recorder.keySequence = ""
@@ -37,6 +40,15 @@ Controls.Dialog {
         if (appBox.count === 0) appBox.model = backend.apps()
         start(null)
     }
+    function openMove(oldEntry) {
+        start(null)
+        old = oldEntry
+        kind.currentIndex = 1
+        nameField.text = oldEntry.command.slice(0, nameField.maximumLength)
+        commandField.text = oldEntry.command
+        recorder.keySequence = oldEntry.newKeys
+        if (!oldEntry.newKeys) message = "The old keys (" + oldEntry.keys[0].text + ") can't be carried over. Choose new ones."
+    }
     function save(replace) {
         const keys = recorder.keySequence
         const result = entry ? backend.addKey(entry.component, entry.id, keys, replace)
@@ -46,7 +58,7 @@ Controls.Dialog {
         message = result.message
         if (result.ok) {
             close()
-            saved()
+            saved(old ? backend.forgetOld(old.keys[0].text, old.command) : result)
         }
     }
 
@@ -68,10 +80,10 @@ Controls.Dialog {
             columnSpacing: Kirigami.Units.largeSpacing
             rowSpacing: Kirigami.Units.smallSpacing
 
-            Controls.Label { visible: dialog.entry === null; text: "Do this" }
+            Controls.Label { visible: kind.visible; text: "Do this" }
             Controls.ComboBox {
                 id: kind
-                visible: dialog.entry === null
+                visible: dialog.entry === null && dialog.old === null
                 Layout.fillWidth: true
                 model: ["Open an app", "Run a command"]
                 Accessible.name: "What the shortcut does"
@@ -138,7 +150,7 @@ Controls.Dialog {
 
     footer: Controls.DialogButtonBox {
         Controls.Button {
-            text: dialog.conflict ? "Use the keys here instead" : "Add"
+            text: dialog.conflict ? "Use the keys here instead" : dialog.old ? "Move" : "Add"
             enabled: dialog.complete
             highlighted: true
             // If the keys changed owner since, it asks again.

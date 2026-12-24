@@ -1,7 +1,7 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-shortcuts-cheatsheet
 pkgver=1.0.0
-pkgrel=5
+pkgrel=6
 pkgdesc="ReyOS Shortcuts — Meta+/ window to see, add, change and remove keyboard shortcuts"
 arch=('any')
 license=('MIT')

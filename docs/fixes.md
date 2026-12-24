@@ -2,11 +2,16 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-24 — Control Center's keyboard shortcuts work on Wayland (reyos-control-center-gui 1.0.0-167, reyos-shortcuts-cheatsheet 1.0.0-6)
+
+- **Bug:** Keyboard → Custom Shortcuts ran `xbindkeys`, an X11 tool: on Wayland it only sees keys pressed while an X11 (XWayland) window has the focus, so its shortcuts mostly did nothing.
+- **Fix:** the page now opens ReyOS Shortcuts, which uses KDE's own shortcut service. Old ones (`~/.config/reyos/custom-shortcuts.json`) are listed there, with **Move…** (keys converted when possible, conflicts asked) and delete. Nothing is moved or deleted by itself; what is also leaves `~/.xbindkeysrc`, if that is still the generated one.
+- `xbindkeys` and its two `/etc/skel` files are gone from the package. Existing accounts keep their copies and the installed `xbindkeys`, so shortcuts not moved yet behave as before.
+
 ## 2026-12-24 — ReyOS Shortcuts can add, change and remove shortcuts (reyos-shortcuts-cheatsheet 1.0.0-5)
 
 - **Owner's request.** The Meta+/ window was read-only. Now every key has a ✕, every action a + (and Restore default once changed), and **Add shortcut…** opens an app or runs a command. Keys already in use are named, and only taken over after confirming.
 - It uses KDE's shortcut service (`org.kde.kglobalaccel`, as System Settings does), so it works on Wayland, applies at once and survives a restart. Commands are launchers in `~/.local/share/kglobalaccel/net.local.reyos-*.desktop`. The list now comes from the service too, not from parsing `kglobalshortcutsrc`.
-- **Known:** Control Center → Keyboard → Custom Shortcuts still uses `xbindkeys`, which only works in X11 sessions; those are shown read-only here.
 - **Tests:** `tests/test_shortcuts_editor.py` changes shortcuts only with `REYOS_SHORTCUTS_SANDBOX=1`, inside a throwaway session.
 
 ## 2026-12-23 — ReyOS Connect shows RustDesk (reyos-connect 1.0.0-23)

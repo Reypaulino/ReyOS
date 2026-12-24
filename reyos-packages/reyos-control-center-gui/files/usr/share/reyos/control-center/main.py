@@ -973,7 +973,6 @@ class Backend(QObject):
     timezonesListed = Signal("QVariantList")
     keyboardInfoReady = Signal("QVariantMap")
     mouseInfoReady = Signal("QVariantMap")
-    customShortcutsListed = Signal("QVariantList")
     pageRequested = Signal(str)
     gamingProgress = Signal(str)
     gamingFinished = Signal(bool, str)
@@ -4174,79 +4173,27 @@ class Backend(QObject):
             return True, (f"Switch-layout shortcut set to {label}." if live else "Saved (live apply needs an X11 session).")
         self._run_action(task)
 
-    # --- Custom (global) shortcuts -----------------------------------------
-    # Plasma's own "Custom Shortcuts" storage format is internal/undocumented
-    # KDE config (kglobalaccel component wiring) that has burned this project
-    # before when guessed instead of diffed against a real change (see the
-    # kcminputrc per-device group and plasma-apply-lookandfeel entries in
-    # fixes.md) -- with no VM access to verify the real keys this session,
-    # guessing it blind risks shipping something that silently does nothing.
-    # xbindkeys is a small, stable, well-documented X11 tool that does exactly
-    # "key combo -> run a command" on its own, independent of any Plasma
-    # version's internal shortcut storage -- safer to build on even though it
-    # means one more dependency + its own autostart entry (see PKGBUILD).
-    # Our own JSON file is the source of truth; ~/.xbindkeysrc is a generated
-    # artifact regenerated on every add/remove, same "template renders to a
-    # real config file" pattern used for panel-template.conf elsewhere.
+    # --- Keyboard shortcuts --------------------------------------------------
+    # Added and removed in ReyOS Shortcuts, through KDE's shortcut service.
+    # This page used to run xbindkeys, which only sees keys in X11 windows.
 
-    _SHORTCUTS_FILE = Path.home() / ".config" / "reyos" / "custom-shortcuts.json"
-    _XBINDKEYSRC = Path.home() / ".xbindkeysrc"
-
-    @staticmethod
-    def _load_shortcuts():
+    @Slot(result=int)
+    def oldShortcutCount(self):
+        """Shortcuts saved by the old page that weren't moved yet."""
         try:
-            return json.loads(Backend._SHORTCUTS_FILE.read_text())
-        except Exception:
-            return []
-
-    @staticmethod
-    def _write_shortcuts(shortcuts):
-        Backend._SHORTCUTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        Backend._SHORTCUTS_FILE.write_text(json.dumps(shortcuts, indent=2))
-        lines = []
-        for s in shortcuts:
-            lines.append(f'"{s["command"]}"')
-            lines.append(f'    {s["keys"]}')
-            lines.append("")
-        Backend._XBINDKEYSRC.write_text("\n".join(lines))
-        # xbindkeys re-reads its config on SIGHUP if already running; if this
-        # is the first shortcut added this session, start it -- it
-        # daemonizes itself by default, same as its autostart entry does.
-        if subprocess.run(["pkill", "-HUP", "-x", "xbindkeys"], capture_output=True).returncode != 0:
-            subprocess.run(["xbindkeys"], capture_output=True)
+            saved = json.loads((Path.home() / ".config" / "reyos" / "custom-shortcuts.json").read_text())
+        except (OSError, ValueError):
+            return 0
+        return sum(isinstance(s, dict) and bool(s.get("keys")) and bool(s.get("command"))
+                   for s in (saved if isinstance(saved, list) else []))
 
     @Slot()
-    def listCustomShortcuts(self):
-        self.customShortcutsListed.emit(Backend._load_shortcuts())
-
-    @Slot(str, str)
-    def addCustomShortcut(self, keys, command):
-        def task(emit):
-            # Reassigning keys/command here (even to their own .strip()'d
-            # values) makes Python treat them as locals to this closure --
-            # shadowing the enclosing addCustomShortcut() parameters -- and
-            # UnboundLocalError's on the read side of that same assignment.
-            # Confirmed live: caught by actually clicking "Add" in the
-            # running app, not by reading the code.
-            k, c = keys.strip(), command.strip()
-            if not k or not c:
-                return False, "Enter both a key combo and a command."
-            shortcuts = Backend._load_shortcuts()
-            shortcuts.append({"keys": k, "command": c})
-            Backend._write_shortcuts(shortcuts)
-            return True, f"Shortcut added: {k} → {c}"
-        self._run_action(task)
-
-    @Slot(int)
-    def removeCustomShortcut(self, index):
-        def task(emit):
-            shortcuts = Backend._load_shortcuts()
-            if index < 0 or index >= len(shortcuts):
-                return False, "Invalid shortcut."
-            removed = shortcuts.pop(index)
-            Backend._write_shortcuts(shortcuts)
-            return True, f"Removed: {removed['keys']}"
-        self._run_action(task)
+    def openShortcuts(self):
+        try:
+            subprocess.Popen(["reyos-shortcuts-cheatsheet"], start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.actionFinished.emit(False, "ReyOS Shortcuts couldn't start. Run Updates → Update everything.")
 
     # --- Mouse -------------------------------------------------------------
     # KDE Plasma 6 stores pointer-device settings *per physical device*, not
