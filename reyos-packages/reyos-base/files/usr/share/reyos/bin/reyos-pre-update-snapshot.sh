@@ -12,5 +12,7 @@
 #
 # Must never block a real update over snapshot failure: a pacman
 # PreTransaction hook that exits non-zero aborts the whole transaction.
-/usr/share/reyos/bin/reyos-snapshots pre-update
+# A repair (reyos-fix.sh) installs packages again: another snapshot would
+# push out the last one from before the trouble.
+[ -n "${REYOS_SKIP_SNAPSHOT:-}" ] || /usr/share/reyos/bin/reyos-snapshots pre-update
 exit 0

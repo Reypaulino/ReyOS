@@ -1,3 +1,5 @@
+# 05-: before 60-mkinitcpio-remove, which deletes the old kernel from /boot when
+# a kernel is updated. After it, the snapshot had no kernel to start with.
 [Trigger]
 Operation = Upgrade
 Type = Package

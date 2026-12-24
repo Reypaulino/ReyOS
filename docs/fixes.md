@@ -2,6 +2,18 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-24 — System Tools: Fix a problem (reyos-control-center 1.0.0-35, reyos-base 1.1.0-13)
+
+- **Owner's request.** [18] is now **Fix a problem**; the login screen repair moved inside it. New script `reyos-fix.sh`, tests `tests/test_fix_problem.py`.
+- **Check everything** changes nothing: disk space, stuck or half-finished updates, damaged package list, missing dependencies, update keys, boot files, clock, internet, failed services, login screen. Each problem names its fix.
+- **Updates are stuck or fail:** removes pacman's lock only when no program has it open, repairs the keys (a damaged key store is renamed, not deleted), sets a wrong clock, installs the updates, then installs the packages of the stopped update again (they missed their hooks: no initramfs, for one). Files are only overwritten for packages whose file list is damaged, after asking.
+- **Go back to a snapshot:** `reyos-snapshots list` and `restore NAME`. **Bug found on the way:** on btrfs the kernel is on the EFI partition, outside the snapshot, so restoring a snapshot from before a kernel update left the new kernel with the old modules. The kernel copy made with the snapshot is now put back too (written before the system is swapped), and the replaced kernel is kept with Timeshift's "Before restoring" snapshot. Restoring in Timeshift's own window still doesn't do this.
+- **Second bug, found by killing an update in a VM:** the pre-update snapshot ran after `60-mkinitcpio-remove.hook`, which deletes the old kernel from `/boot` when a kernel is updated. So exactly the snapshots before kernel updates had no kernel copy, no boot entry (btrfs) or no boot files inside (rsync, also ext4 laptops). The hook is now `05-reyos-pre-update-snapshot.hook`. Older snapshots without their kernel are listed as "can't be used".
+- **Personal files:** on ext4, Timeshift deletes newer files in any `/home` folder its settings don't leave out (seen in the test). Going back is refused then, and on btrfs when `/home` is inside `@` or set to go back too.
+- The LTS backup kernel is saved with the snapshot and put back too, when the EFI partition has room.
+- **Tested in VMs** (Arch 2026-12-06 updated to 2026-12-20): btrfs: update killed after the kernels, `/boot` empty; repaired; restarted on 7.3.9; back to 7.3.7; forward to 7.3.9. ext4: back to the old state, personal file kept, updates not locked. Not tested: LUKS, real hardware, snapshots on a second disk.
+- Snapshots in rsync mode no longer contain pacman's lock (they're taken during an update), so updates work after going back. Tests: `tests/test_snapshot_restore.py`.
+
 ## 2026-12-24 — System Tools: smaller, cleaner menu (reyos-control-center 1.0.0-34)
 
 - **Owner's request.** The menu is 78x20, so it fits an 80x24 window and the plain text screen (Ctrl+Alt+F3), where it uses that screen's own 16 colours. All options are in two columns, option numbers are unchanged. [18] is now called "Black screen repair", [19] "Move to a new PC".

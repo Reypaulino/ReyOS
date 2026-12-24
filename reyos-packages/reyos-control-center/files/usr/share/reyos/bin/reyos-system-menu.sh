@@ -518,6 +518,37 @@ move_menu() {
   done
 }
 
+fix_menu() {
+  local ch tool=/usr/share/reyos/bin/reyos-fix.sh
+  while true; do
+    clear
+    borders
+    border_line "$TOP"
+    crow "  ${WHT}FIX A PROBLEM${RST}"
+    border_line "$MID"
+    crow "  ${CYN}[1]${RST}  Check everything (no changes)"
+    crow "  ${CYN}[2]${RST}  Updates are stuck or fail"
+    crow "  ${CYN}[3]${RST}  Go back to how the system was before an update"
+    crow "  ${CYN}[4]${RST}  The login screen is black"
+    border_line "$MID"
+    crow "  ${DIM}Not sure? Start with 1: it says which one to use.${RST}"
+    crow "  ${CYN}[0]${RST}  Back"
+    border_line "$MID"
+    menu_prompt
+    read -r ch
+    printf '\n\n'
+    case $ch in
+      1) ensure_sudo && "$tool" check ;;
+      2) ensure_sudo && "$tool" updates ;;
+      3) ensure_sudo && "$tool" snapshot ;;
+      4) repair_login_menu; continue ;;
+      0|"") return ;;
+      *) printf "  Invalid selection.\n" ;;
+    esac
+    read -rp "  Press Enter to return..."
+  done
+}
+
 repair_login_menu() {
   local ch tool=/usr/share/reyos/bin/reyos-repair-login.sh
   while true; do
@@ -980,7 +1011,7 @@ draw_menu() {
   mpair "12" "Network info"     "$CYN"  "13" "Send files over LAN" "$CYN"
   mpair "14" "Disk space"       "$CYN"  "15" "Package inspector" "$CYN"
   mpair "16" "Firewall"         "$CYN"  "17" "Services"          "$CYN"
-  mpair "18" "Black screen repair" "$CYN" "19" "Move to a new PC" "$CYN"
+  mpair "18" "Fix a problem"     "$CYN" "19" "Move to a new PC" "$CYN"
   if declare -F extra_rows >/dev/null; then extra_rows; fi
 
   border_line "$MID"
@@ -1122,7 +1153,7 @@ while true; do
     15) package_inspector ;;
     16) firewall_menu ;;
     17) services_menu ;;
-    18) repair_login_menu ;;
+    18) fix_menu ;;
     19) move_menu ;;
     r|R) echo ""
        printf "  ${RED}Restart machine? (y/N):${RST} "

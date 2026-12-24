@@ -1,7 +1,7 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-base
 pkgver=1.1.0
-pkgrel=12
+pkgrel=13
 pkgdesc="ReyOS core identity: os-release, hostname, lsb-release branding"
 arch=('any')
 license=('MIT')
@@ -23,7 +23,7 @@ package() {
     chmod 644 "$pkgdir/etc/reyos/lsb-release"
     chmod 644 "$pkgdir/etc/systemd/zram-generator.conf"
     chmod 644 "$pkgdir/usr/share/libalpm/hooks/reyos-lsb-release.hook"
-    chmod 644 "$pkgdir/usr/share/libalpm/hooks/reyos-pre-update-snapshot.hook"
+    chmod 644 "$pkgdir/usr/share/libalpm/hooks/05-reyos-pre-update-snapshot.hook"
     chmod 755 "$pkgdir/usr/share/reyos/bin/reyos-apply-lsb-release.sh"
     chmod 755 "$pkgdir/usr/share/reyos/bin/reyos-pre-update-snapshot.sh"
     chmod 755 "$pkgdir/usr/share/reyos/bin/reyos-snapshots"

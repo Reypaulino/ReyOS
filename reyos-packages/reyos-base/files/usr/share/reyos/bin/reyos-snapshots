@@ -28,10 +28,15 @@ Commands:
   trim-cache   pacman PostTransaction hook
   sync         at boot: drop boot entries of deleted snapshots
   status       one line of JSON, for Control Center
+  list         snapshots that can be gone back to, newest first (System Tools):
+               name, time, comment and why it can't be used, tab-separated
+  restore NAME go back to a snapshot at the next restart, with its kernel
+  can-restore  exits 0: this version knows list and restore
 
 Ext4 installs, and Timeshift set up by hand in rsync mode, keep the old
 behavior (one snapshot before each update, Timeshift's own retention).
 """
+import fcntl
 import json
 import os
 import re
@@ -50,8 +55,15 @@ CONFIG = Path("/etc/timeshift/timeshift.json")
 FSTAB = Path("/etc/fstab")
 LIMINE_DEFAULTS = Path("/etc/default/limine")
 KERNEL = ("vmlinuz-linux", "initramfs-linux.img")
+BACKUP = ("vmlinuz-linux-lts", "initramfs-linux-lts.img")  # reyos-boot's second kernel
 ESP_MARGIN = 64 * 1024 ** 2
 TOP = Path("/run/reyos-snapshots/top")
+RESTART = Path("/run/reyos-snapshots/restart-needed")  # reyos-fix.sh looks for it
+RSYNC_SNAPSHOTS = Path("/timeshift/snapshots")
+HOME = Path("/home")
+MODULES = Path("/usr/lib/modules")
+PACMAN_LOCK = Path("/var/lib/pacman/db.lck")
+SNAPSHOT_NAME = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d")
 SNAPSHOT_CMDLINE = re.compile(r"rootflags=\S*subvol=/?timeshift-btrfs/snapshots/([^/,\s]+)/@")
 
 
@@ -149,34 +161,41 @@ def setup():
 
 
 class TopLevel:
-    """The btrfs top level (subvolid 5), where Timeshift keeps its snapshots."""
+    """The btrfs top level (subvolid 5), where Timeshift keeps its snapshots;
+    or, in rsync mode, the disk with them."""
 
-    def __init__(self, uuid):
+    def __init__(self, uuid, btrfs=True):
         self.uuid = uuid
+        self.options = ["-t", "btrfs", "-o", "subvolid=5"] if btrfs else []
+        self.folder, self.system = ("timeshift-btrfs", "@") if btrfs else ("timeshift", "localhost")
         self.mounted = False
 
     def __enter__(self):
         TOP.mkdir(parents=True, exist_ok=True)
+        # One at a time: another run would unmount this one's disk.
+        self.lock = os.open(TOP.parent / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
         if os.path.ismount(TOP):
             run(["umount", str(TOP)])
-        r = run(["mount", "-t", "btrfs", "-o", "subvolid=5", f"UUID={self.uuid}", str(TOP)])
+        r = run(["mount", *self.options, f"UUID={self.uuid}", str(TOP)])
         self.mounted = r.returncode == 0
         if not self.mounted:
-            log(f"couldn't mount the btrfs top level: {r.stderr.strip()}")
+            log(f"couldn't open the disk with the snapshots: {r.stderr.strip()}")
         return self
 
     def __exit__(self, *exc):
         if self.mounted:
             run(["umount", str(TOP)])
+        os.close(self.lock)
 
     def snapshots(self):
         """[(name, comment)] oldest first."""
         out = []
-        base = TOP / "timeshift-btrfs" / "snapshots"
+        base = TOP / self.folder / "snapshots"
         if not self.mounted or not base.is_dir():
             return out
         for d in sorted(base.iterdir()):
-            if not (d / "@").is_dir():
+            if not (d / self.system).is_dir():
                 continue
             comment = ""
             try:
@@ -222,7 +241,7 @@ def sync_boot_entries(existing):
     return changed
 
 
-def copy_kernel(name):
+def copy_kernel(name, what="before update"):
     esp = esp_path()
     src = [esp / f for f in KERNEL]
     if not all(p.is_file() for p in src):
@@ -239,11 +258,18 @@ def copy_kernel(name):
     tmp.mkdir(parents=True)
     for p in src:
         shutil.copyfile(p, tmp / p.name)
+    # The backup kernel too, when there's room: after going back, the one of
+    # the newer system would have no modules.
+    more = [esp / f for f in BACKUP]
+    st = os.statvfs(esp)
+    if all(p.is_file() for p in more) and st.f_bavail * st.f_frsize >= sum(p.stat().st_size for p in more) + 2 * ESP_MARGIN:
+        for p in more:
+            shutil.copyfile(p, tmp / p.name)
     when = time.strftime("%b %-d %H:%M", time.strptime(name, "%Y-%m-%d_%H-%M-%S"))
     (tmp / "info.json").write_text(json.dumps({
         "name": name,
         "subvol": f"/timeshift-btrfs/snapshots/{name}/@",
-        "title": f"ReyOS snapshot (before update, {when})",
+        "title": f"ReyOS snapshot ({what}, {when})",
     }) + "\n")
     shutil.rmtree(dst, ignore_errors=True)
     os.replace(tmp, dst)
@@ -257,6 +283,13 @@ def pre_update():
     if not btrfs_on(cfg):
         # Timeshift set up by hand (rsync): as before.
         run(["timeshift", "--create", "--comments", COMMENT, "--tags", "D", "--scripted"], timeout=3600)
+        # Taken while pacman holds its lock (see below); only when the
+        # snapshots are on the system disk.
+        for lock in RSYNC_SNAPSHOTS.glob("*/localhost/var/lib/pacman/db.lck"):
+            try:
+                lock.unlink()
+            except OSError as e:
+                log(f"couldn't remove pacman's lock from the snapshot: {e}")
         return 0
     if booted_from_snapshot():
         log("running from a snapshot; no new snapshot (restore it with Timeshift or restart into ReyOS)")
@@ -348,8 +381,254 @@ def status():
     return 0
 
 
+def kernel_release(path):
+    """The version inside a kernel image, e.g. 7.3.9-arch1-1; "" if unreadable."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(0x210)
+            if len(head) < 0x210 or head[0x202:0x206] != b"HdrS":
+                return ""
+            f.seek(int.from_bytes(head[0x20E:0x210], "little") + 0x200)
+            return f.read(200).split(b"\0")[0].split(b" ")[0].decode("ascii", "replace")
+    except OSError:
+        return ""
+
+
+def boot_files_whole(folder, original):
+    """False when a stopped update left part of a kernel or initramfs (or a
+    snapshot copied such a part)."""
+    try:
+        # Signing for Secure Boot adds to the kernel, so not byte by byte.
+        if (folder / KERNEL[0]).stat().st_size < original.stat().st_size:
+            return False
+    except OSError:
+        return False
+    r = run(["lsinitcpio", str(folder / KERNEL[1])])
+    return r.returncode == 0 and f"lib/modules/{original.parent.name}/" in r.stdout
+
+
+def kernel_for(name, system):
+    """The folder with a kernel that fits the snapshot's own modules: the copy
+    made with the snapshot, or the EFI partition itself (second, because a
+    stopped update can leave half a file there). None if there's none: the kernel isn't in a btrfs snapshot, and one without its modules
+    starts without Wi-Fi, sound or graphics, or not at all."""
+    esp = esp_path()
+    for d in (esp / "reyos-snapshots" / name, esp):
+        release = kernel_release(d / KERNEL[0])
+        initrd = d / KERNEL[1]
+        if release and initrd.is_file() and initrd.stat().st_size and (system / MODULES.relative_to("/") / release).is_dir():
+            if boot_files_whole(d, system / MODULES.relative_to("/") / release / "vmlinuz"):
+                return d
+    return None
+
+
+def restorable(top):
+    """[(name, comment, problem)] oldest first."""
+    out = []
+    for name, comment in top.snapshots():
+        system = TOP / top.folder / "snapshots" / name / top.system
+        if not SNAPSHOT_NAME.fullmatch(name):
+            continue
+        if top.system == "@":
+            ok = kernel_for(name, system)
+        else:
+            # /boot goes back too, so it has to be complete in the snapshot.
+            # Until reyos-base 1.1.0-13 it wasn't, before a kernel update.
+            boot = system / esp_path().relative_to("/")
+            release = kernel_release(boot / KERNEL[0])
+            ok = release and boot_files_whole(boot, system / MODULES.relative_to("/") / release / "vmlinuz")
+        out.append((name, comment, "" if ok else "its kernel wasn't kept"))
+    return out
+
+
+def list_snapshots():
+    cfg = config()
+    if not configured(cfg):
+        return 0
+    with TopLevel(cfg["backup_device_uuid"], btrfs_on(cfg)) as top:
+        if not top.mounted:
+            return 1
+        found = restorable(top)
+    for name, comment, problem in reversed(found):
+        when = time.strftime("%a %-d %b %Y, %H:%M", time.strptime(name, "%Y-%m-%d_%H-%M-%S"))
+        print("\t".join((name, when, " ".join(comment.split()) or "Snapshot", problem)))
+    return 0
+
+
+def stage_kernel(src, files):
+    """Writes the kernel copy next to the normal one; use_staged() then only
+    has to rename, so nothing slow or space-hungry is left for the moment
+    when the system has already been swapped."""
+    esp = esp_path()
+    staged = []
+    try:
+        for f in files:
+            tmp = esp / f"{f}.reyos-new"
+            staged.append((tmp, esp / f))
+            with open(src / f, "rb") as a, open(tmp, "wb") as b:
+                shutil.copyfileobj(a, b, 1024 ** 2)
+                b.flush()
+                os.fsync(b.fileno())
+            if tmp.stat().st_size != (src / f).stat().st_size:
+                raise OSError(f"{tmp} is incomplete")
+    except OSError:
+        drop_staged(staged)
+        raise
+    return staged
+
+
+def drop_staged(staged):
+    for tmp, _ in staged:
+        tmp.unlink(missing_ok=True)
+
+
+def use_staged(staged):
+    for tmp, dst in staged:
+        os.replace(tmp, dst)
+    os.sync()
+
+
+def personal_files_at_risk(cfg):
+    """Personal folders Timeshift would put back too, deleting what was made
+    since the snapshot. Its settings normally leave them out, but not for a
+    user added later or when someone chose to include them."""
+    if btrfs_on(cfg):
+        # Not a disk part of its own: it's inside the system that goes back.
+        inside = not os.path.ismount(HOME)
+        return [str(HOME)] if inside or str(cfg.get("include_btrfs_home_for_restore")).lower() == "true" else []
+    # "+ " means include, and the first match wins. Any include that could
+    # reach a personal folder counts, whatever comes after it.
+    rules = [str(x).strip() for x in cfg.get("exclude") or []]
+    reach = [re.split(r"[*?\[]", x[2:].strip())[0] for x in rules if x.startswith("+ ")]
+    risky = []
+    for d in sorted(HOME.iterdir()):
+        inside = (f"{d}/**", f"{HOME}/*/**") if d.is_dir() and not d.is_symlink() else (str(d),)
+        left_out = any(x in (*inside, f"{HOME}/**") for x in rules)
+        included = any(x.startswith(f"{d}/") or f"{d}/".startswith(x) for x in reach)
+        if d.name != "lost+found" and (included or not left_out):
+            risky.append(str(d))
+    return risky
+
+
+class PacmanLock:
+    """Keeps every package tool out while the system is swapped. Stays open:
+    that's how reyos-fix.sh tells a lock in use from a forgotten one."""
+
+    def __enter__(self):
+        self.fd = os.open(PACMAN_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o644)
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+        PACMAN_LOCK.unlink(missing_ok=True)
+
+
+def restore(name):
+    cfg = config()
+    if not configured(cfg) or not SNAPSHOT_NAME.fullmatch(name):
+        log("no such snapshot")
+        return 1
+    risky = personal_files_at_risk(cfg)
+    if risky:
+        log(f"Timeshift would also put back the personal files in {', '.join(risky)} and delete newer ones; nothing was "
+            "changed. Leave them out in Timeshift (Settings > Users), or restore in Timeshift itself")
+        return 1
+    try:
+        with PacmanLock():
+            return restore_btrfs(cfg, name) if btrfs_on(cfg) else restore_rsync(cfg, name)
+    except FileExistsError:
+        log("an update is running, or one was stopped half-way (Fix a problem > Updates); nothing was changed")
+        return 1
+
+
+def restore_rsync(cfg, name):
+    with TopLevel(cfg["backup_device_uuid"], False) as top:
+        found = {n: p for n, _, p in restorable(top)}
+        if name not in found or found[name]:
+            log(found.get(name) or "no such snapshot")
+            return 1
+        # An older snapshot, or one on another disk, can still have it.
+        (TOP / top.folder / "snapshots" / name / top.system / "var/lib/pacman/db.lck").unlink(missing_ok=True)
+    # Copies the files back over the running system, /boot included, and then
+    # restarts the computer itself, so coming back here means it didn't.
+    print("Timeshift copies the files back now and then restarts the computer. Don't turn it off.", flush=True)
+    subprocess.run(["timeshift", "--restore", "--snapshot", name, "--skip-grub", "--scripted"])
+    time.sleep(20)
+    log("Timeshift stopped without restarting the computer, so the system may not have gone back")
+    return 1
+
+
+def restore_btrfs(cfg, name):
+    esp = esp_path()
+    with TopLevel(cfg["backup_device_uuid"]) as top:
+        found = {n: p for n, _, p in restorable(top)}
+        if name not in found or found[name]:
+            log(found.get(name) or "no such snapshot")
+            return 1
+        src = kernel_for(name, TOP / "timeshift-btrfs" / "snapshots" / name / "@")
+        before = {n for n, _ in top.snapshots()}
+    files = KERNEL + (BACKUP if all((src / f).is_file() for f in BACKUP) else ())
+    changed = [f for f in files if f.startswith("vmlinuz") and kernel_release(src / f) != kernel_release(esp / f)]
+    staged = []
+    if src != esp:
+        size = sum((src / f).stat().st_size for f in files)
+        st = os.statvfs(esp)
+        if st.f_bavail * st.f_frsize < size + ESP_MARGIN // 4:
+            log("the EFI partition is too full to put the snapshot's kernel back; nothing was changed")
+            return 1
+        staged = stage_kernel(src, files)
+    swapped = False
+    try:
+        r = run(["timeshift", "--restore", "--snapshot", name, "--skip-grub", "--scripted"], timeout=3600)
+        with TopLevel(cfg["backup_device_uuid"]) as top:
+            after = top.snapshots() if top.mounted else None
+        replaced = [n for n, c in after or [] if n not in before and c.startswith(PRE_RESTORE)]
+        # Timeshift's own word when the disk can't be looked at; otherwise
+        # the system it set aside shows that it was swapped.
+        swapped = bool(replaced) or (after is None and r.returncode == 0)
+    finally:
+        if not swapped:
+            drop_staged(staged)
+    if not swapped:
+        log(f"Timeshift couldn't go back: {r.stdout.strip()[-500:]} {r.stderr.strip()[-300:]}")
+        return 1
+    # The kernel in use goes with the system that was replaced, so going
+    # forward again works too; only when there's room (copy_kernel looks).
+    RESTART.write_text(name + "\n")
+    if replaced and changed:
+        try:
+            copy_kernel(replaced[-1], PRE_RESTORE.lower())
+        except OSError as e:
+            log(f"couldn't keep the current kernel: {e}")
+    try:
+        use_staged(staged)
+    except OSError as e:
+        # FAT can't swap two files at once; the copy next to the snapshot is
+        # whole, and so is its boot entry.
+        log(f"the snapshot's kernel couldn't be put back ({e}). At the next start, pick "
+            f"\"ReyOS snapshot\" of {name} in the boot menu, not \"ReyOS\"")
+        return 1
+    if KERNEL[0] in changed:
+        # Made for the other kernel; the next kernel update makes a new one.
+        (esp / "initramfs-linux-fallback.img").unlink(missing_ok=True)
+    if after is not None:
+        sync_boot_entries({n for n, _ in after})
+    log(f"the system goes back to {name} at the next restart")
+    return 0
+
+
 def main(argv):
     cmd = argv[0] if argv else ""
+    if cmd == "can-restore":
+        return 0
+    if cmd == "list" or (cmd == "restore" and len(argv) == 2):
+        if os.geteuid() != 0:
+            log("this needs root")
+            return 1
+        try:
+            return list_snapshots() if cmd == "list" else restore(argv[1])
+        except Exception as e:
+            log(f"{cmd} failed: {e!r}")
+            return 1
     actions = {"setup": setup, "pre-update": pre_update, "trim-cache": trim_cache,
                "sync": sync, "status": status}
     if cmd not in actions:
