@@ -476,6 +476,39 @@ draw_updates_menu() {
   printf '\033[2A\r\033[19C'
 }
 
+repair_login_menu() {
+  local ch tool=/usr/share/reyos/bin/reyos-repair-login.sh
+  while true; do
+    clear
+    borders
+    border_line "$TOP"
+    crow "  ${WHT}LOGIN SCREEN REPAIR${RST}"
+    border_line "$MID"
+    crow "  ${CYN}[1]${RST}  Check what's wrong (no changes)"
+    crow "  ${CYN}[2]${RST}  Repair and restart the login screen"
+    crow "  ${CYN}[3]${RST}  Install updates (they may bring the fix)"
+    crow "  ${CYN}[4]${RST}  Start the desktop once, without the login screen"
+    border_line "$MID"
+    crow "  ${DIM}Black screen? Press Ctrl+Alt+F3, log in, then press 1.${RST}"
+    crow "  ${RED}[0]${RST}  Back"
+    border_line "$MID"
+    crow "  ${YLW}Select option:${RST} "
+    printf '%s\n' "$BOT"
+    printf '\033[2A\r\033[19C'
+    read -r ch
+    printf '\n\n'
+    case $ch in
+      1) "$tool" check ;;
+      2) ensure_sudo && "$tool" repair ;;
+      3) system_updates; continue ;;
+      4) ensure_sudo && "$tool" desktop ;;
+      0|"") return ;;
+      *) printf "  Invalid selection.\n" ;;
+    esac
+    read -rp "  Press Enter to return..."
+  done
+}
+
 system_updates() {
   local updates update_rc confirm log_before changed
   while true; do
@@ -900,6 +933,9 @@ draw_menu() {
   crow  "  ${CYN}[16]${RST}  Firewall — enable/disable, allow/deny, remove rules"
   crow  "  ${CYN}[17]${RST}  Services — enable/disable by name, view enabled/disabled"
 
+  msec "REPAIR"
+  crow  "  ${CYN}[18]${RST}  Login screen is black — check, repair, start the desktop"
+
   border_line "$MID"
   crow "  ${RED}[ 0]${RST}  Exit"
   border_line "$MID"
@@ -1064,6 +1100,7 @@ while true; do
     15) package_inspector ;;
     16) firewall_menu ;;
     17) services_menu ;;
+    18) repair_login_menu ;;
     r|R) echo ""
        printf "  ${RED}Restart machine? (y/N):${RST} "
        read -r confirm

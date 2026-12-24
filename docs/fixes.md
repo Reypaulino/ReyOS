@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-24 — System Tools can repair a black login screen (reyos-control-center 1.0.0-32)
+
+- **Owner's request**, after the Xorg 26.1 black screen below. System Tools → **[18] Login screen is black**: check what's wrong (no changes), repair and restart the login screen, install updates, or start the desktop once without it. From a black screen: Ctrl+Alt+F3, log in, press 1.
+- It knows a login screen that's switched off, a mistake in a hand-made `/etc/X11` file (renamed to `*.off-<date>` after asking, never deleted; package files and links aren't touched) and an Xorg crash (offers updates). It never restarts the login screen while a desktop is open. Script: `reyos-repair-login.sh`; tests: `tests/test_repair_login.py`.
+- Starting the desktop by hand uses SDDM's own command, not `dbus-run-session startplasma-wayland`: that one gives the desktop a private message bus, and things that need the user's systemd (podman, for one) fail there.
+
 ## 2026-12-24 — Black screen instead of the login screen after a stable update (reyos-sddm 1.0.3-20)
 
 - **Bug (owner's laptop, Intel HD 630 + GeForce 940MX):** after stable moved to 2026/12/20, SDDM gave up after three Xorg crashes. SDDM's login screen still runs on Xorg (the desktop is Wayland), and that snapshot took Xorg from 21.1 to 26.1.
