@@ -2,6 +2,14 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-24 — Update reminder that stopped; System Tools shows updates (reyos-control-center 1.0.0-37, reyos-update-notifier 1.0.0-5)
+
+- **The "ReyOS updates are ready" message could stop for a whole session.** `reyos-update-check.timer` had `OnBootSec=2min` and `Persistent=true`. With the last run remembered from before the restart, a login more than 2 minutes after boot made systemd take the first run as already done (`active (elapsed)`, no next run). Reproduced with a copy of the timer. Now `OnActiveSec=2min` (from login), without `Persistent`. Works after the update and a restart.
+- **System Tools shows updates** in its title row ("3 updates available: press 8"), counted with `checkupdates` in the background, so it's what [8] installs. Looked up again when packages or the channel change, or after 30 minutes, each time the menu is drawn. Flatpaks aren't counted. [8] > [1] uses the same check, so the two always agree. It has its own package lists; after a change of channel they're fetched again, because pacman keeps newer ones otherwise.
+- **The menu opens its new version** after an update replaced it, also one from Control Center ("New version: press Enter").
+- **[8] > [1] Check for updates** needs `fakeroot`, which nothing installed: now a dependency.
+- Tests: `tests/test_update_notice.py`.
+
 ## 2026-12-24 — System Tools: more repairs (reyos-control-center 1.0.0-36, reyos-base 1.1.0-14, reyos-themes 1.0.0-66)
 
 - **Owner's request.** [18] Fix a problem now has 13 options. New: internet, sound, panel or desktop, Bluetooth, printer (`reyos-fix-devices.sh`), disk health, free up space, make a snapshot (`reyos-care.sh`), and a problem report (`reyos-report`). Looking changes nothing; every repair asks first.

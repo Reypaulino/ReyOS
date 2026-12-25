@@ -2,9 +2,11 @@
 Description=Periodically check for ReyOS app updates
 
 [Timer]
-OnBootSec=2min
+# Counted from login, and without Persistent=. With OnBootSec=2min and the last
+# run remembered from before the restart, systemd took the first run as already
+# done when the login came later than that, and the timer never ran again.
+OnActiveSec=2min
 OnUnitActiveSec=30min
-Persistent=true
 
 [Install]
 WantedBy=timers.target

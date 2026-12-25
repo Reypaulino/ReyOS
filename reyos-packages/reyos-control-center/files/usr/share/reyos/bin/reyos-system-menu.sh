@@ -41,6 +41,11 @@ if [[ $TERM == linux ]]; then
   WHT=$'\033[1;37m'; DIM=$'\033[37m'
 fi
 
+# This file as it was when the menu started, to notice when an update replaces it.
+MENU_FILE=$(readlink -f -- "${BASH_SOURCE[0]}")
+menu_file_id() { stat -c '%d:%i:%Y:%s' -- "$MENU_FILE" 2>/dev/null; }
+MENU_FILE_ID=$(menu_file_id)
+
 STAT_ROW=0     # zero-indexed row where stats start -- computed fresh in draw_menu()
 STATS_PID=""   # background live-stats loop, running only while the menu waits for input
 PROMPT_ROW=0   # zero-indexed row of the in-menu input field -- computed fresh in draw_menu()
@@ -70,7 +75,78 @@ persist_swappiness() {
   printf 'vm.swappiness=%s\n' "$1" | sudo tee /etc/sysctl.d/99-reyos-swappiness.conf > /dev/null
 }
 
-pkg_check_updates() { checkupdates 2>/dev/null; }
+# "Updates available" in the menu's title row. The check runs in the background
+# and leaves the number of updates in UPDATES_FILE, which counts until packages
+# or the update channel change, and is looked up again after 30 minutes.
+UPDATES_FILE="${XDG_CACHE_HOME:-$HOME/.cache}/reyos/tools-updates"
+UPDATES_PACMAN_DB=/var/lib/pacman/local
+UPDATES_MIRRORS=/etc/pacman.d/reyos-mirrorlist
+updates_file_current() {
+  [ -f "$UPDATES_FILE" ] && [ ! "$UPDATES_PACMAN_DB" -nt "$UPDATES_FILE" ] &&
+    [ ! "$UPDATES_MIRRORS" -nt "$UPDATES_FILE" ]
+}
+# checkupdates deletes "$CHECKUPDATES_DB/db.lck" without quotes, so its folder
+# is only used with a plain path.
+updates_path_ok() { [[ $UPDATES_FILE =~ ^/[A-Za-z0-9/._@+-]+$ ]] && mkdir -p "${UPDATES_FILE%/*}" 2>/dev/null; }
+# Prints the updates and keeps their number for the title row; returns what
+# checkupdates does (0 updates, 2 none, 1 failed). Arguments: flock's, for when
+# another check is running.
+run_update_check() (
+  exec 9> "$UPDATES_FILE.lock" && flock "$@" 9 || exit 1
+  # An own database: another checkupdates would remove this one's lock. One
+  # left by a check that was cut off is nobody's, since we hold the flock.
+  export CHECKUPDATES_DB="$UPDATES_FILE.db"
+  rm -f -- "$CHECKUPDATES_DB/db.lck"
+  # Another channel can have older package lists, which pacman wouldn't take
+  # over newer ones (as in reyos-channel): make the ones here look old.
+  if [ "$UPDATES_MIRRORS" -nt "$UPDATES_FILE.start" ]; then
+    for db in "$CHECKUPDATES_DB"/sync/*.db; do
+      [ ! -e "$db" ] || touch -d 2000-01-01 "$db" || exit 1
+    done
+  fi
+  # The result is dated from before the check: packages that change meanwhile
+  # make it outdated.
+  touch "$UPDATES_FILE.start" || exit 1
+  list=$(timeout 120 checkupdates --nocolor 2>/dev/null); rc=$?
+  case $rc in
+    0) count=$(grep -c . <<< "$list") ;;
+    2) count=0 ;;
+    *) touch "$UPDATES_FILE.failed"; exit 1 ;;
+  esac
+  rm -f -- "$UPDATES_FILE.failed"
+  echo "$count" > "$UPDATES_FILE.new" && touch -r "$UPDATES_FILE.start" "$UPDATES_FILE.new" &&
+    mv -f -- "$UPDATES_FILE.new" "$UPDATES_FILE"
+  [ -z "$list" ] || printf '%s\n' "$list"
+  exit "$rc"
+)
+start_update_check() {
+  is_live_session && return
+  updates_path_ok || return
+  updates_file_current && [ -n "$(find "$UPDATES_FILE" -mmin -30 2>/dev/null)" ] && return
+  # No connection a moment ago: not again at every return to the menu.
+  [ -n "$(find "$UPDATES_FILE.failed" -newermt '-60 seconds' 2>/dev/null)" ] && return
+  run_update_check -n < /dev/null > /dev/null 2>&1 &
+  disown
+}
+# The last line shows that the new file has been written completely.
+menu_was_updated() {
+  local now
+  now=$(menu_file_id)
+  [ -n "$now" ] && [ "$now" != "$MENU_FILE_ID" ] && [ "$(tail -n 1 -- "$MENU_FILE" 2>/dev/null)" = "# End of the menu." ]
+}
+# An update replaced this menu: start the new one in its place.
+reopen_if_updated() {
+  menu_was_updated || return
+  if ! bash -n "$MENU_FILE" 2>/dev/null; then
+    MENU_FILE_ID=$(menu_file_id)   # damaged: stay here, and stop offering it
+    return
+  fi
+  [ -n "$SUDO_KEEPALIVE_PID" ] && kill "$SUDO_KEEPALIVE_PID" 2>/dev/null
+  exec bash "$MENU_FILE"
+}
+pkg_check_updates() {
+  if updates_path_ok; then run_update_check -w 130; else checkupdates 2>/dev/null; fi
+}
 # /run/archiso/airootfs no longer exists on current archiso builds; the boot
 # command line is the reliable live-session marker (same check as Control Center).
 is_live_session() { grep -qE 'archisobasedir=|archisolabel=' /proc/cmdline; }
@@ -263,9 +339,31 @@ print_stats() {
   crow "  ${DIM}${details}${up}${RST}"
 }
 
+# The title row, with the update notice on its right when there is one.
+print_title() {
+  local title=${MENU_TITLE:-REYOS SYSTEM TOOLS} user="   $USER" note="" count gap
+  if menu_was_updated; then
+    note="New version: press Enter"
+  elif ! is_live_session && updates_file_current && read -r count < "$UPDATES_FILE" && [[ $count =~ ^[1-9][0-9]*$ ]]; then
+    if [ "$count" -eq 1 ]; then note="1 update available: press 8"; else note="$count updates available: press 8"; fi
+  fi
+  if [ -z "$note" ]; then
+    (( 2 + ${#title} + ${#user} > IW )) && user=""
+    title=${title:0:IW-2}
+    crow "  ${WHT}${title}${RST}${DIM}${user}${RST}"
+    return
+  fi
+  # One row only: the name, then the title, make room in a narrow window.
+  (( 2 + ${#title} + ${#user} + 2 + ${#note} > IW )) && user=""
+  (( 2 + ${#title} + 2 + ${#note} > IW )) && title=""
+  printf -v gap '%*s' "$((IW - 2 - ${#title} - ${#user} - ${#note}))" ""
+  crow "  ${WHT}${title}${RST}${DIM}${user}${RST}${gap}${YLW}${note}${RST}"
+}
+
 refresh_stats() {
   gather_stats
-  tput cup $STAT_ROW 0
+  tput cup $((STAT_ROW - 1)) 0
+  print_title
   print_stats
 }
 
@@ -273,12 +371,16 @@ refresh_stats() {
 # Each frame is built first and written in one printf, between a cursor
 # save/restore, so whatever the user is typing at the prompt stays put.
 start_stats_refresh() {
-  # If the menu is taller than the window it has scrolled and the stats
-  # rows are no longer where STAT_ROW says, so leave them alone.
-  [ "$((PROMPT_ROW + 2))" -le "$TERM_ROWS" ] 2>/dev/null || return
   (
     trap 'exit 0' TERM
-    while sleep 0.8; do
+    frames=0
+    # Waiting for sleep, unlike running it, ends at once when a choice is made.
+    while sleep 0.8 & wait $!; do
+      # A menu left open looks for updates too, about once a minute if due.
+      (( ++frames % 60 )) || start_update_check
+      # If the menu is taller than the window it has scrolled and the stats
+      # rows are no longer where STAT_ROW says, so leave them alone.
+      [ "$((PROMPT_ROW + 2))" -le "$TERM_ROWS" ] 2>/dev/null || continue
       frame=$(tput sc; refresh_stats; tput rc)
       printf '%s' "$frame"
     done
@@ -626,7 +728,9 @@ system_updates() {
              fi
            fi
          else printf "\n  ${RED}Update failed${RST} -- see the messages above.\n"; fi
-         read -rp "  Press Enter to return..." ;;
+         read -rp "  Press Enter to return..."
+         # The main menu then opens its new version.
+         menu_was_updated && return ;;
       3) ensure_sudo || continue
          printf "\n  Removes packages nothing needs anymore and deletes downloaded\n  copies of old package versions (frees disk space).\n"
          printf "  Remove old packages now? (y/N): "; read -r confirm
@@ -1004,7 +1108,7 @@ draw_menu() {
   LINE_COUNT=0
 
   border_line "$TOP"
-  crow "  ${WHT}${MENU_TITLE:-REYOS SYSTEM TOOLS}${RST}   ${DIM}${USER}${RST}"
+  print_title
   STAT_ROW=$LINE_COUNT
   print_stats
 
@@ -1047,6 +1151,8 @@ if [ -n "${REYOS_TOOLS_EXTRA:-}" ] && [ -f "$REYOS_TOOLS_EXTRA" ]; then
 fi
 
 while true; do
+  reopen_if_updated
+  start_update_check
   draw_menu
   start_stats_refresh
 
@@ -1184,3 +1290,4 @@ while true; do
        fi ;;
   esac
 done
+# End of the menu.
