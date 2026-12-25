@@ -8,7 +8,9 @@ MARKER="$HOME/.config/reyos-branding-applied"
 # Existing marker files must not block a corrected ReyOS visual identity.
 BRANDING_VERSION="midnight-copper-6"
 PANEL_EDIT_MARKER="$HOME/.config/reyos-panel-editing-requested"
-[ "$(cat "$MARKER" 2>/dev/null)" = "$BRANDING_VERSION" ] && exit 0
+# --panels-only (System Tools > Fix a problem > Desktop): only the panels go
+# back to ReyOS's layout; Look, wallpaper and shortcuts stay as they are.
+[ "${1:-}" = --panels-only ] || { [ "$(cat "$MARKER" 2>/dev/null)" = "$BRANDING_VERSION" ] && exit 0; }
 
 CONFIG_FILE="$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"
 mkdir -p "$HOME/.config"
@@ -213,6 +215,22 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 touch "$CONFIG_FILE"
+
+if [ "${1:-}" = --panels-only ]; then
+  built=1
+  for attempt in $(seq 1 5); do
+    # Otherwise the old panels would pass the check below.
+    apply_panel_layout || { sleep 3; continue; }
+    sleep 6
+    panel_count=$(awk 'BEGIN{RS="";FS="\n"} $1 ~ /^\[Containments\]\[[0-9]+\]$/ && /plugin=org\.kde\.panel/ {n++} END{print n+0}' "$CONFIG_FILE")
+    if grep -q 'plugin=org.reyos.workspacedots' "$CONFIG_FILE" && [ "$panel_count" -eq 2 ]; then built=0; break; fi
+  done
+  apply_panel_opacity
+  [ -f "$PANEL_EDIT_MARKER" ] && unlock_panel_layout
+  cat /usr/share/reyos/panels/top-panel.version > "$HOME/.config/reyos-top-panel-version" 2>/dev/null
+  # The caller restarts the panel.
+  exit "$built"
+fi
 
 apply_wallpaper
 apply_visual_identity

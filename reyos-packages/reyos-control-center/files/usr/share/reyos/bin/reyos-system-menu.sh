@@ -519,29 +519,40 @@ move_menu() {
 }
 
 fix_menu() {
-  local ch tool=/usr/share/reyos/bin/reyos-fix.sh
+  local ch bin=/usr/share/reyos/bin
   while true; do
     clear
     borders
     border_line "$TOP"
-    crow "  ${WHT}FIX A PROBLEM${RST}"
+    crow "  ${WHT}FIX A PROBLEM${RST}   ${DIM}not sure? start with 1${RST}"
     border_line "$MID"
-    crow "  ${CYN}[1]${RST}  Check everything (no changes)"
-    crow "  ${CYN}[2]${RST}  Updates are stuck or fail"
-    crow "  ${CYN}[3]${RST}  Go back to how the system was before an update"
-    crow "  ${CYN}[4]${RST}  The login screen is black"
+    mpair " 1" "Check everything"   "$GRN"  " 2" "Updates are stuck or fail" "$CYN"
+    mpair " 3" "Go back to a snapshot" "$CYN" " 4" "Black login screen"     "$CYN"
+    msec "Something doesn't work"
+    mpair " 5" "Internet"           "$CYN"  " 6" "Sound"                  "$CYN"
+    mpair " 7" "Panel or desktop"   "$CYN"  " 8" "Bluetooth"              "$CYN"
+    mpair " 9" "Printer"            "$CYN"  "10" "Disk health"            "$CYN"
+    msec "Good to do"
+    mpair "11" "Free up space"      "$CYN"  "12" "Make a snapshot now"    "$CYN"
+    crow  "  ${CYN}[13]${RST}  Save a problem report to send to someone who helps"
     border_line "$MID"
-    crow "  ${DIM}Not sure? Start with 1: it says which one to use.${RST}"
-    crow "  ${CYN}[0]${RST}  Back"
-    border_line "$MID"
-    menu_prompt
+    menu_prompt "${CYN}[ 0]${RST}  Back"
     read -r ch
     printf '\n\n'
     case $ch in
-      1) ensure_sudo && "$tool" check ;;
-      2) ensure_sudo && "$tool" updates ;;
-      3) ensure_sudo && "$tool" snapshot ;;
+      1) ensure_sudo && "$bin/reyos-fix.sh" check ;;
+      2) ensure_sudo && "$bin/reyos-fix.sh" updates ;;
+      3) ensure_sudo && "$bin/reyos-fix.sh" snapshot ;;
       4) repair_login_menu; continue ;;
+      5) "$bin/reyos-fix-devices.sh" internet ;;
+      6) "$bin/reyos-fix-devices.sh" sound ;;
+      7) "$bin/reyos-fix-devices.sh" desktop ;;
+      8) "$bin/reyos-fix-devices.sh" bluetooth ;;
+      9) "$bin/reyos-fix-devices.sh" printer ;;
+      10) ensure_sudo && "$bin/reyos-care.sh" disk ;;
+      11) ensure_sudo && "$bin/reyos-care.sh" space ;;
+      12) ensure_sudo && "$bin/reyos-care.sh" snapshot ;;
+      13) ensure_sudo && "$bin/reyos-report" ;;
       0|"") return ;;
       *) printf "  Invalid selection.\n" ;;
     esac

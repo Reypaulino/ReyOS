@@ -31,6 +31,9 @@ Commands:
   list         snapshots that can be gone back to, newest first (System Tools):
                name, time, comment and why it can't be used, tab-separated
   restore NAME go back to a snapshot at the next restart, with its kernel
+  create       take a snapshot now, with its kernel; it stays until someone
+               deletes it
+  can-create   exits 0: this version knows create
   can-restore  exits 0: this version knows list and restore
 
 Ext4 installs, and Timeshift set up by hand in rsync mode, keep the old
@@ -50,6 +53,7 @@ KEEP = 2
 MIN_FREE = 5 * 1024 ** 3
 MAX_USED = 0.85
 COMMENT = "Automatic snapshot before system update"
+MANUAL = "Made in System Tools"
 PRE_RESTORE = "Before restoring"  # Timeshift's comment on the replaced system
 CONFIG = Path("/etc/timeshift/timeshift.json")
 FSTAB = Path("/etc/fstab")
@@ -488,6 +492,77 @@ def use_staged(staged):
     os.sync()
 
 
+def create():
+    cfg = config()
+    if not configured(cfg):
+        setup()                 # only does something on ReyOS's btrfs layout
+        cfg = config()
+    if not configured(cfg):
+        log("snapshots aren't set up on this computer yet: open Timeshift once and choose where to keep them")
+        return 1
+    if booted_from_snapshot():
+        log("running from a snapshot; restart first")
+        return 1
+    risky = personal_files_at_risk(cfg)
+    if risky:
+        log(f"Timeshift's settings put the personal files in {', '.join(risky)} back too, so going back would delete newer ones. "
+            "Leave them out in Timeshift (Settings > Users) first; no snapshot was made")
+        return 1
+    btrfs = btrfs_on(cfg)
+    try:
+        with PacmanLock():
+            return create_locked(cfg, btrfs)
+    except FileExistsError:
+        log("an update is running, or one was stopped half-way (Fix a problem > Updates); no snapshot was made")
+        return 1
+
+
+def create_locked(cfg, btrfs):
+    with TopLevel(cfg["backup_device_uuid"], btrfs) as top:
+        if not top.mounted:
+            return 1
+        before = {n for n, _ in top.snapshots()}
+        st = os.statvfs(TOP)
+        need = MIN_FREE
+        if not btrfs and not before:
+            # The first one is a full copy of the system.
+            r = run(["du", "-sxk", "--total", "/usr", "/opt", "/var", "/etc", "/srv", "/boot"], timeout=600)
+            last = r.stdout.strip().rsplit("\n", 1)[-1].split("\t")[0]
+            need += int(last) * 1024 if last.isdigit() else 20 * 1024 ** 3
+        if st.f_bavail * st.f_frsize < need:
+            log(f"not enough space: {need / 1024 ** 3:.0f} GB must be free, {st.f_bavail * st.f_frsize / 1024 ** 3:.0f} GB is")
+            return 1
+    try:
+        r = run(["timeshift", "--create", "--comments", MANUAL, "--tags", "O", "--scripted"], timeout=7200)
+    except subprocess.TimeoutExpired:
+        r = subprocess.CompletedProcess([], 1, "it took more than two hours", "")
+    with TopLevel(cfg["backup_device_uuid"], btrfs) as top:
+        # By comment too: Timeshift's own timer can add one just before ours.
+        new = [n for n, c in top.snapshots() if n not in before and c == MANUAL]
+        if r.returncode != 0 or not new:
+            log(f"Timeshift failed: {r.stdout.strip()[-400:]} {r.stderr.strip()[-300:]}")
+            if len(new) == 1:
+                delete_snapshot(new[0])     # unfinished
+            return 1
+        # Our own lock is in it.
+        (TOP / top.folder / "snapshots" / new[-1] / top.system / "var/lib/pacman/db.lck").unlink(missing_ok=True)
+        if btrfs:
+            try:
+                copy_kernel(new[-1], "made by you")
+            except OSError as e:
+                log(f"couldn't copy the kernel for the boot entry: {e}")
+            sync_boot_entries({n for n, _ in top.snapshots()})
+        problem = {n: p for n, _, p in restorable(top)}.get(new[-1], "it isn't complete")
+        # Without its own copy it only works until the next kernel update.
+        if btrfs and not problem and not (esp_path() / "reyos-snapshots" / new[-1] / KERNEL[0]).is_file():
+            problem = "after the next kernel update, because its kernel couldn't be kept (is the boot partition full?)"
+    if problem:
+        log(f"snapshot {new[-1]} was made, but can't be gone back to: {problem}")
+        return 1
+    log(f"snapshot {new[-1]} taken")
+    return 0
+
+
 def personal_files_at_risk(cfg):
     """Personal folders Timeshift would put back too, deleting what was made
     since the snapshot. Its settings normally leave them out, but not for a
@@ -618,14 +693,14 @@ def restore_btrfs(cfg, name):
 
 def main(argv):
     cmd = argv[0] if argv else ""
-    if cmd == "can-restore":
+    if cmd in ("can-restore", "can-create"):
         return 0
-    if cmd == "list" or (cmd == "restore" and len(argv) == 2):
+    if cmd in ("list", "create") or (cmd == "restore" and len(argv) == 2):
         if os.geteuid() != 0:
             log("this needs root")
             return 1
         try:
-            return list_snapshots() if cmd == "list" else restore(argv[1])
+            return {"list": list_snapshots, "create": create}[cmd]() if cmd != "restore" else restore(argv[1])
         except Exception as e:
             log(f"{cmd} failed: {e!r}")
             return 1

@@ -1,0 +1,189 @@
+#!/usr/bin/python3 -I
+"""ReyOS: writes a problem report a person can send to someone who helps.
+
+Nothing is sent anywhere. The file holds what's needed to find a system
+problem and leaves out who the person is: user and computer names, network
+names and addresses, serial numbers, file names in personal folders and
+anything that looks like a password are replaced. Logs come only from the
+kernel, system services and the desktop itself, never from apps, because
+those can print anything (page titles, messages, file names).
+"""
+import getpass
+import json
+import os
+import pwd
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BIN = os.environ.get("REYOS_BIN", "/usr/share/reyos/bin")
+# Only these programs' messages, because they are about the system itself.
+# Anything else (network, printing, sharing, accounts, servers someone added)
+# can name people, places or files in a way no rule recognizes.
+SYSTEM = {"kernel", "systemd", "systemd-modules-load", "systemd-fsck", "systemd-udevd", "systemd-remount-fs", "systemd-vconsole-setup",
+          "systemd-logind", "systemd-sleep", "systemd-tmpfiles", "systemd-sysctl", "systemd-oomd", "bootctl", "udisksd", "upowerd", "thermald",
+          "power-profiles-daemon", "bluetoothd", "sddm", "sddm-helper", "nvidia-persistenced", "nvidia-powerd", "nvidia-modprobe",
+          "mkinitcpio", "limine", "fwupd", "smartd"}
+DESKTOP = ["plasma-plasmashell.service", "plasma-kwin_wayland.service", "plasma-kwin_x11.service", "pipewire.service",
+           "pipewire-pulse.service", "wireplumber.service"]
+MAX_LINES = 150
+
+
+def run(*cmd, timeout=30):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                           stdin=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C.UTF-8"})
+        return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def names():
+    """Words that point to this person or computer, with their replacement."""
+    found = {}
+
+    def add(word, what):
+        word = (word or "").strip()
+        # Short or general words would tear holes in the rest of the report.
+        if len(word) >= 3 and word.lower() not in {"root", "user", "reyos", "home", "linux", "localhost", "wired", "bridge", "arch", "lan"}:
+            found[word] = what
+
+    for p in pwd.getpwall():
+        if 1000 <= p.pw_uid < 60000:
+            add(p.pw_name, "[user]")
+            add(Path(p.pw_dir).name, "[user]")
+            full = p.pw_gecos.split(",")[0]
+            add(full, "[name]")
+            for part in full.split():
+                add(part, "[name]")
+    add(socket.gethostname(), "[computer]")
+    add(socket.gethostname().split(".")[0], "[computer]")
+    for line in run("nmcli", "-t", "-e", "no", "-f", "NAME", "connection").splitlines():
+        add(line, "[network]")
+    for line in run("bluetoothctl", "devices", timeout=5).splitlines():
+        add(line.split(" ", 2)[-1], "[device]")
+    for line in run("lpstat", "-e", timeout=5).splitlines():
+        add(line, "[printer]")
+    return found
+
+
+RULES = [(re.compile(p, f), r) for p, f, r in (
+    (r"-----BEGIN [^-]+-----.*?(-----END [^-]+-----|\Z)", re.S, "[key]"),
+    (r"\b[a-z][a-z0-9+.-]*://\S+", re.I, "[address]"),
+    (r"[\w.+-]+@[\w-]+(\.[\w-]+)+", 0, "[email]"),
+    (r"(?i)\b([\w-]*(?:passw(?:or)?d|passwd|passphrase|psk|secret|token|api[_-]?key|cookie|credential|pin)[\w-]*)(\s*[=:]\s*|\s+is\s+)(\"[^\"]*\"|'[^']*'|\S+)", 0, r"\1\2[hidden]"),
+    (r"(?i)\b(authorization|bearer)\b[:\s]+\S+(\s+\S+)?", 0, r"\1 [hidden]"),
+    (r"(?i)\b(serial(?:[ _]?(?:number|no))?)(\s*[=:]\s*)\S+", 0, r"\1\2[serial]"),
+    # Whole paths in personal places: the file names say a lot.
+    (r"(/home|/run/media|/media|/mnt|/run/user)/[^\n\"'<>|:;,)]*", 0, r"\1/[path]"),
+    (r"~/[^\s\"'<>|:;,)]*", 0, "~/[path]"),
+    (r"\b(?:[0-9a-f]{2}[:-]){5,}[0-9a-f]{2}\b", re.I, "[hardware address]"),
+    (r"(?<![\w.:])(?:[0-9a-f]{0,4}:){3,7}[0-9a-f]{0,4}(?:%\w+)?(?![\w:])(?!\.\d)", re.I, "[ip]"),
+    (r"(?<![\w.])(?!127\.0\.0\.1\b)\d{1,3}(?:\.\d{1,3}){3}(?![\w.])", 0, "[ip]"),
+    (r"\b[\w-]+(?:\.[\w-]+)*\.(?:local|lan|home|internal|ts\.net)\b", re.I, "[host]"),
+    (r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I, "[id]"),
+    (r"\b(?=[0-9a-f]*\d)[0-9a-f]{16,}\b", re.I, "[id]"),
+    (r"(?<![\w.-])\d{9,}(?![\w.-])", 0, "[number]"),
+)]
+
+
+def clean(text, words):
+    for pattern, new in RULES:
+        text = pattern.sub(new, text)
+    for word in sorted(words, key=len, reverse=True):
+        text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])", words[word], text, flags=re.I)
+    # Nothing that could move the cursor or hide text when it's shown.
+    return "".join(c for c in text if c in "\n\t" or c.isprintable())
+
+
+def journal(*args, only=None):
+    lines = {}
+    for raw in run("journalctl", "-b", "-q", "--no-pager", "-o", "json", *args, timeout=60).splitlines():
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        message, who = d.get("MESSAGE"), d.get("SYSLOG_IDENTIFIER") or d.get("_COMM") or "?"
+        if not isinstance(message, str) or not isinstance(who, str) or (only and who not in only):
+            continue
+        if message.startswith("[UFW ") or "does not support file handles, falling back" in message:
+            continue        # normal, and hundreds of them hide the rest
+        if not only:
+            # From the desktop: quoted text can be a title or a file name.
+            message = re.sub(r"(\"|')[^\"']*\s[^\"']*\1", "[text]", message)
+        line = f"{who}: {message.splitlines()[0][:400] if message else ''}"
+        lines[line] = lines.pop(line, 0) + 1    # last seen last
+    return "\n".join(l + (f"   (x{n})" if n > 1 else "") for l, n in list(lines.items())[-MAX_LINES:])
+
+
+def tail(path, lines, only=None):
+    try:
+        text = Path(path).read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    return "\n".join([l for l in text if only is None or re.search(only, l)][-lines:])
+
+
+def sections(problem):
+    session = os.environ.get("XDG_SESSION_TYPE", "")
+    release = re.search(r'^PRETTY_NAME="?([^"\n]*)', tail("/etc/os-release", 50), re.M)
+    cpu = re.search(r"model name\s*:\s*(.*)", tail("/proc/cpuinfo", 10000))
+    yield "What happened", problem
+    yield "System", "\n".join((
+        f"{release.group(1) if release else 'ReyOS'}, updates: {run('reyos-channel', 'status')}",
+        f"Kernel {os.uname().release}, {run('uptime', '-p')}",
+        f"Desktop session: {session or 'none (text login)'}",
+        f"Processor: {cpu.group(1) if cpu else '?'}"))
+    yield "Memory and disks", run("free", "-h") + "\n\n" + run("df", "-hTl", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs")
+    yield "Graphics, network and sound hardware", "\n".join(
+        d for d in re.split(r"\n(?=\S)", run("lspci", "-k")) if re.search(r"VGA|3D|Display|Network|Ethernet|Audio", d.split("\n")[0]))
+    yield "ReyOS and system packages", "\n".join(l for l in run("pacman", "-Q").splitlines() if re.match(
+        r"(reyos-|linux |linux-lts |nvidia|mesa |xorg-server |sddm |kwin |plasma-workspace |pipewire |wireplumber |networkmanager |bluez |systemd |timeshift )", l))
+    yield "Check everything", run(f"{BIN}/reyos-fix.sh", "check", timeout=120)
+    yield "Services that failed", run("systemctl", "--failed", "--no-legend", "--plain") + "\n" + \
+        run("systemctl", "--user", "--failed", "--no-legend", "--plain")
+    yield "Last package changes", tail("/var/log/pacman.log", 60, r"\[ALPM\] (upgraded|installed|removed|downgraded|transaction|warning|error)")
+    yield "Problems in the last updates", tail("/var/log/reyos-update.log", 40, r"(?i)error|warning|fail|in conflict|conflicting files|exists in filesystem|could not|couldn't")
+    yield "Apps that crashed", "\n".join(sorted({" ".join(l.split()[-3:-1]) for l in run(
+        "coredumpctl", "list", "--no-legend", "--no-pager", "--since", "-7days").splitlines()}))
+    yield "Errors from Linux since the start", journal("-k", "-p", "warning", only=SYSTEM)
+    yield "Errors from system services since the start", journal("-p", "err", "_UID=0", "_TRANSPORT=journal", "+", "-p", "err", "_UID=0", "_TRANSPORT=stdout", only=SYSTEM)
+    yield "Messages from the desktop and sound", journal("--user", "-p", "warning", *[a for u in DESKTOP for a in ("--user-unit", u)])
+
+
+def main():
+    if os.geteuid() == 0:
+        print("  Run this as yourself, not as root.")
+        return 1
+    print("  Writes a report you can send to whoever helps you. Nothing is sent now.")
+    try:
+        problem = input("  What goes wrong? (one line, Enter to skip): ").strip()
+    except EOFError:
+        problem = ""
+    print("  Collecting (about half a minute)...")
+    words = names()
+    body = [f"ReyOS problem report, {time.strftime('%Y-%m-%d %H:%M')}"]
+    for title, text in sections(problem):
+        body.append(f"\n=== {title} ===\n{clean(text, words).strip() or '(nothing)'}")
+    path = Path.home() / f"ReyOS-report-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(body) + "\n")
+    print(f"  [ok]  Saved: {path}")
+    print("  Names, addresses, serial numbers and passwords it recognizes were replaced.")
+    print("  Read it before you send it, in case something private is still in it.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n  Cancelled.")
+        sys.exit(1)
+    except OSError as e:
+        print(f"  The report couldn't be saved: {e.strerror}")
+        sys.exit(1)

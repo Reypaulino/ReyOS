@@ -1,14 +1,14 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-control-center
 pkgver=1.0.0
-pkgrel=35
+pkgrel=36
 pkgdesc="ReyOS System Tools — terminal quick-launcher for system care, updates, network, and disk utilities"
 arch=('any')
 license=('MIT')
 # neofetch dropped from official Arch repos (see reyos-terminal's PKGBUILD
 # note) -- swapped to fastfetch here too, and skel.bashrc's hook now calls
 # `fastfetch` instead of `neofetch`.
-depends=('htop' 'flatpak' 'openssh' 'rsync' 'fastfetch' 'libnotify' 'pacman-contrib' 'ufw')
+depends=('htop' 'flatpak' 'openssh' 'rsync' 'fastfetch' 'libnotify' 'pacman-contrib' 'ufw' 'python' 'smartmontools')
 optdepends=('reyos-system-services: optional native update notification and diagnostics')
 source=()
 sha256sums=()
@@ -20,6 +20,11 @@ package() {
         "$pkgdir/usr/share/reyos/bin/reyos-repair-login.sh"
     install -Dm755 "$startdir/files/usr/share/reyos/bin/reyos-fix.sh" \
         "$pkgdir/usr/share/reyos/bin/reyos-fix.sh"
+    for f in reyos-fix-devices.sh reyos-care.sh reyos-report; do
+        install -Dm755 "$startdir/files/usr/share/reyos/bin/$f" "$pkgdir/usr/share/reyos/bin/$f"
+    done
+    install -Dm644 "$startdir/files/usr/share/reyos/bin/reyos-fix-lib.sh" \
+        "$pkgdir/usr/share/reyos/bin/reyos-fix-lib.sh"
     install -Dm755 "$startdir/files/usr/share/reyos/bin/reyos-move.sh" \
         "$pkgdir/usr/share/reyos/bin/reyos-move.sh"
     install -d "$pkgdir/usr/bin"

@@ -115,7 +115,7 @@ check() {
 
     mb=$(free_mb "$R/")
     if [ -z "$mb" ]; then note "Couldn't read the free disk space."
-    elif [ "$mb" -lt 2048 ]; then bad "The disk is almost full: $mb MB left. Free some space first ([14], [10], and [8] > [3])."
+    elif [ "$mb" -lt 2048 ]; then bad "The disk is almost full: $mb MB left. Free some space: [11]"
     elif [ "$mb" -lt 5120 ]; then note "Disk space is getting low: $((mb / 1024)) GB left."
     else good "Disk space: $((mb / 1024)) GB free."; fi
 
@@ -153,7 +153,7 @@ check() {
     else bad "The clock is wrong ($(date '+%d %b %Y')), so updates and websites fail. Fix: [2]"; fi
 
     if online; then good "Internet and the ReyOS update server work."
-    else bad "Can't reach the ReyOS update server. Check your Wi-Fi or cable."; fi
+    else bad "Can't reach the ReyOS update server. Fix: [5]"; fi
 
     list=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')
     if [ -n "$list" ]; then bad "These services failed: ${list% }. Restarting may help; details: systemctl status NAME"
@@ -234,7 +234,7 @@ updates() {
 
     mb=$(free_mb "$R/")
     if [ -n "$mb" ] && [ "$mb" -lt 2048 ]; then
-        say "Only $mb MB are free, too little for an update. Free some space first ([14], [10])."
+        say "Only $mb MB are free, too little for an update. Free some space first: [11]"
         return 1
     fi
     if ! clock_ok; then

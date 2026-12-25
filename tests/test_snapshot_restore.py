@@ -212,12 +212,62 @@ class SnapshotRestore(unittest.TestCase):
                 self.assertEqual(called[0][:4], ["timeshift", "--restore", "--snapshot", NEW])
                 self.assertFalse(lock.exists())
 
+    def create(self, timeshift=0, free=100 * 1024 ** 3):
+        made = "2026-12-24_19-00-00"
+
+        def run(cmd, **kw):
+            self.commands.append(cmd)
+            if cmd[:2] == ["timeshift", "--create"]:
+                self.assertTrue((self.t / "db.lck").exists())
+                if timeshift == 0:
+                    self.snapshot(made, "7.3.9-arch1-1", S.MANUAL)
+                    lock = self.base / made / "@/var/lib/pacman/db.lck"
+                    lock.parent.mkdir(parents=True)
+                    lock.write_text("")
+            return types.SimpleNamespace(returncode=timeshift, stdout="usr/lib/modules/7.3.9-arch1-1/x\n", stderr="")
+        space = types.SimpleNamespace(f_bavail=free, f_frsize=1, f_blocks=10 ** 12)
+        with mock.patch.object(S, "run", run), mock.patch.object(S.os, "statvfs", lambda p: space), \
+                mock.patch.object(S, "sync_boot_entries", lambda names: self.commands.append(["entries", made in names])):
+            code = S.create()
+        self.assertEqual((self.t / "db.lck").exists(), self.locked)
+        return code, self.base / made
+
+    locked = False
+
+    def test_a_snapshot_made_by_hand_has_its_kernel_and_no_lock(self):
+        code, made = self.create()
+        self.assertEqual(code, 0)
+        self.assertTrue((self.esp / "reyos-snapshots" / made.name / "vmlinuz-linux").exists())
+        self.assertFalse((made / "@/var/lib/pacman/db.lck").exists())
+        self.assertIn(["entries", True], self.commands)
+        self.assertNotEqual(S.MANUAL, S.COMMENT)        # never cleaned up as an automatic one
+
+    def test_no_snapshot_without_space_or_during_an_update(self):
+        self.assertEqual(self.create(free=1024 ** 3)[0], 1)
+        self.locked = True
+        (self.t / "db.lck").write_text("")
+        self.assertEqual(self.create()[0], 1)
+        self.assertFalse([c for c in self.commands if c[0] == "timeshift"])
+
+    def test_a_failed_snapshot_is_not_a_success(self):
+        self.assertEqual(self.create(timeshift=1)[0], 1)
+
+    def test_a_snapshot_whose_kernel_was_not_kept_is_not_a_success(self):
+        with mock.patch.object(S, "copy_kernel", lambda *a: None):
+            self.assertEqual(self.create()[0], 1)
+
+    def test_no_snapshot_when_personal_files_would_go_back_too(self):
+        self.config["include_btrfs_home_for_restore"] = "true"
+        self.assertEqual(self.create()[0], 1)
+        self.assertFalse([c for c in self.commands if c[0] == "timeshift"])
+
     def test_the_snapshot_is_taken_before_the_old_kernel_is_deleted(self):
         hooks = SCRIPT.parents[2] / "libalpm/hooks"
         self.assertLess(next(hooks.glob("*reyos-pre-update-snapshot.hook")).name, "10-linux-modules-pre.hook")
 
     def test_it_says_that_it_can(self):
         self.assertEqual(subprocess.run([sys.executable, str(SCRIPT), "can-restore"]).returncode, 0)
+        self.assertEqual(subprocess.run([sys.executable, str(SCRIPT), "can-create"]).returncode, 0)
 
 
 if __name__ == "__main__":

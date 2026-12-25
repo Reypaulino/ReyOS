@@ -2,6 +2,16 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-24 — System Tools: more repairs (reyos-control-center 1.0.0-36, reyos-base 1.1.0-14, reyos-themes 1.0.0-66)
+
+- **Owner's request.** [18] Fix a problem now has 13 options. New: internet, sound, panel or desktop, Bluetooth, printer (`reyos-fix-devices.sh`), disk health, free up space, make a snapshot (`reyos-care.sh`), and a problem report (`reyos-report`). Looking changes nothing; every repair asks first.
+- **Internet** looks from the computer outwards (service, radio, link, router, sign-in page, names, web) and names the first thing that fails. The two public name servers it can use last until reconnecting.
+- **Panel or desktop:** `reyos-apply-branding.sh --panels-only` puts back only ReyOS's panels. The user's own settings are saved first, and put back when it fails.
+- **Snapshot:** `reyos-snapshots create`. It isn't counted or deleted as an automatic one. It's only called done when it can be gone back to, with its own kernel copy on btrfs. Refused when Timeshift's settings would also put personal files back.
+- **Free up space** never follows a linked Trash folder, and writes to Control Center's `cleanup.log`.
+- **Problem report** is only saved, never sent. Logs come from an allowlist of system programs and the desktop; names, addresses, serial numbers, paths in personal folders and passwords are replaced. It still asks to read it first, because no filter catches everything.
+- New dependencies: `python`, `smartmontools`. Tests: `tests/test_fix_devices.py`, `tests/test_problem_report.py`, `tests/test_snapshot_restore.py`.
+
 ## 2026-12-24 — System Tools: Fix a problem (reyos-control-center 1.0.0-35, reyos-base 1.1.0-13)
 
 - **Owner's request.** [18] is now **Fix a problem**; the login screen repair moved inside it. New script `reyos-fix.sh`, tests `tests/test_fix_problem.py`.
