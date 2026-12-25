@@ -1,6 +1,6 @@
 #!/bin/bash
-# ReyOS: move files, settings and the list of apps to a new ReyOS computer
-# over the home network. Used from System Tools.
+# ReyOS: move files, settings and the list of apps to a new computer over the
+# home network: ReyOS, Ubuntu/Debian, Arch or Fedora. Used from System Tools.
 #   reyos-move.sh receive   new computer: accept the copy (SSH on, until stopped)
 #   reyos-move.sh send      old computer: copy to the new one
 #   reyos-move.sh apps      new computer: install the old computer's apps
@@ -9,6 +9,7 @@
 # in ~/.reyos-move-replaced/<date> on the new computer.
 set -uo pipefail
 APPS=.config/reyos/moved-apps            # in the home folder, on both
+INSTALLER=$(dirname "$(readlink -f "$0")")/reyos-move-apps.sh   # for systems without ReyOS Tools
 OPENED=${XDG_STATE_HOME:-$HOME/.local/state}/reyos/move-opened   # what receive changed
 
 # Never copied: caches, things that belong to one machine, and what the new
@@ -20,6 +21,17 @@ SKIP=(/.cache/ /.local/share/Trash/ /.local/share/containers/ /.local/share/flat
       /.reyos-move-replaced/ "/$APPS/" node_modules/ lost+found/)
 # Never installed from the list: the new computer has its own hardware and system.
 SYSTEM_PKGS='^(reyos-.*|base|base-devel|linux.*|.*-ucode|.*-firmware|(lib32-)?nvidia.*|opencl-nvidia.*|(lib32-)?mesa.*|(lib32-)?vulkan-.*|intel-.*|libva-.*|xf86-.*|broadcom-.*|.*-dkms|dkms|grub|limine.*|efibootmgr|os-prober|systemd.*|networkmanager.*|iwd|wpa_supplicant|pipewire.*|wireplumber|bluez.*|sddm|plasma-.*|kwin.*|mkinitcpio.*|xorg-.*)$'
+
+# On another system than ReyOS also not copied: the look and behaviour of this
+# desktop, which would break the one over there. Apps' own data is copied.
+DESKTOP=(/.bashrc /.bash_profile /.profile '/.config/plasma*' /.config/kcminputrc /.config/kglobalshortcutsrc /.config/khotkeysrc
+         /.config/kscreenlockerrc /.config/ksmserverrc /.config/ksplashrc /.config/ksharedrc /.config/kxkbrc /.config/kiorc
+         /.config/klaunchrc /.config/kactivitymanagerdrc /.config/kded5rc /.config/kded6rc /.config/kwalletrc /.config/kdeglobals /.config/kdedefaults/ '/.config/kwin*'
+         /.config/Kvantum/ '/.config/gtk-*' '/.gtkrc*' /.config/autostart/ /.config/systemd/ /.config/environment.d/
+         /.config/reyos/ /.config/mimeapps.list /.config/dconf/ /.config/pulse/ '/.config/xdg-desktop-portal*'
+         /.config/user-dirs.dirs /.config/user-dirs.locale /.local/share/plasma/ /.local/share/kded5/ /.local/share/kded6/
+         /.local/share/color-schemes/ /.local/share/aurorae/ /.local/share/applications/ /.local/share/icons/
+         /.icons/ /.themes/)
 
 say() { printf '  %s\n' "$*"; }
 ask() { local a; printf '  %s (y/N): ' "$1"; read -r a; [[ $a =~ ^[Yy]$ ]]; }
@@ -74,10 +86,33 @@ save_app_list() {  # DIR; fails rather than writing half a list
     awk '$2 ~ /^flathub/ {print $1}' <<<"$flats" | sort -u > "$1/flatpaks"
 }
 
+# What to type on the new computer first, for a system without ReyOS Tools.
+prepare_other() {
+    say "First, in a terminal on the new computer:"
+    case $1 in
+        debian) say "    sudo apt install -y openssh-server rsync" ;;
+        arch) say "    sudo pacman -Syu --needed openssh rsync" ;;
+        fedora) say "    sudo dnf install -y openssh-server rsync" ;;
+    esac
+    case $1 in debian) say "    sudo systemctl start ssh" ;; *) say "    sudo systemctl start sshd" ;; esac
+    say "Its address:        ip -4 addr"
+    say "Its security code:  ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+}
+
 send() {
-    local user host target sock opts all filters=() p stats bytes free id stamp rc=0
-    say "Copies this computer's files to a new ReyOS computer on the same network."
-    say "First, on the new computer: ReyOS Tools > Move to a new computer > Get ready to receive."
+    local user host target sock opts all system filters=() p stats bytes free id stamp rc=0
+    say "Copies this computer's files to a new computer on the same network."
+    say "What does the new computer have?"
+    say "[1]  ReyOS     [2]  Ubuntu, Mint or Debian     [3]  Arch     [4]  Fedora"
+    read -rp "  Select (Enter to cancel): " system
+    echo
+    case $system in
+        1) say "First, on the new computer: ReyOS Tools > Move to a new computer > Get ready to receive." ;;
+        2) prepare_other debian ;;
+        3) prepare_other arch ;;
+        4) prepare_other fedora ;;
+        *) say "Cancelled."; return 0 ;;
+    esac
     echo
     read -rp "  Username on the new computer (Enter to cancel): " user
     [ -n "$user" ] || return 0
@@ -100,10 +135,21 @@ send() {
     trap "ssh -o ControlPath='$sock/s' -O exit x 2>/dev/null; rm -f -- '$sock/packages' '$sock/flatpaks'; rmdir -- '$sock' 2>/dev/null" EXIT
     say "Connecting. Compare the code with the one on the new computer before you type"
     say "yes; then type the password of the NEW computer."
-    ssh -n "${opts[@]}" "$target" 'command -v rsync >/dev/null' || {
-        say "Couldn't connect. Is \"Get ready to receive\" on, and are the username, address and password right?"; return 1; }
+    ssh -n "${opts[@]}" "$target" true || {
+        say "Couldn't connect. Is SSH on there (\"Get ready to receive\" on ReyOS), and are the username, address and password right?"; return 1; }
+    ssh -n "${opts[@]}" "$target" 'command -v rsync >/dev/null' || { say "rsync is missing on the new computer. Install it there, then start again."; return 1; }
     id=$(ssh -n "${opts[@]}" "$target" 'cat /etc/machine-id') && [ -n "$id" ] || { say "The new computer didn't answer."; return 1; }
     if [ "$id" = "$(cat /etc/machine-id)" ]; then say "That's this same computer."; return 1; fi
+    # What it really is counts, not what was chosen.
+    system=$(ssh -n "${opts[@]}" "$target" 'if command -v reyos-channel >/dev/null; then echo reyos; else . /etc/os-release && echo "$NAME"; fi') &&
+        [ -n "$system" ] || { say "The new computer didn't say what system it has."; return 1; }
+    if [ "$system" != reyos ]; then
+        say "The new computer has $system."
+        for p in "${DESKTOP[@]}"; do filters+=(--exclude="$p"); done
+        [ "$all" = 1 ] || {
+            say "The look of this desktop isn't copied, because that one has its own. Saved"
+            say "passwords in browsers like Chrome may not open there: use the browser's sync."; }
+    fi
     export RSYNC_RSH="ssh -o ControlPath=$sock/s"
 
     say "Adding up what has to be copied..."
@@ -120,7 +166,7 @@ send() {
     ask "Copy now?" || return 0
 
     stamp=$(date +%Y%m%d-%H%M%S)
-    rsync -axh --partial --info=progress2 --backup --backup-dir=".reyos-move-replaced/$stamp" \
+    rsync -axh --partial-dir=.reyos-partial --info=progress2 --backup --backup-dir=".reyos-move-replaced/$stamp" \
         "${filters[@]}" "$HOME/" "$target:" || rc=$?
     echo
     case $rc in
@@ -131,8 +177,13 @@ send() {
     save_app_list "$sock" || { say "The files are copied, but the list of apps couldn't be read here. Start the copy again."; return 1; }
     ssh -n "${opts[@]}" "$target" "mkdir -p ~/$APPS" &&
         rsync -a --backup --backup-dir="$(printf '../%.0s' 1 2 3).reyos-move-replaced/$stamp/$APPS" \
-            "$sock/packages" "$sock/flatpaks" "$target:$APPS/" || { say "The list of apps couldn't be sent. Start the copy again."; return 1; }
-    [ $rc = 23 ] || say "Done. Now, on the new computer: Install the apps."
+            "$sock/packages" "$sock/flatpaks" "$INSTALLER" "$target:$APPS/" || { say "The list of apps couldn't be sent. Start the copy again."; return 1; }
+    if [ "$system" != reyos ]; then
+        say "Now, in a terminal on the new computer:"
+        say "    bash ~/$APPS/${INSTALLER##*/}"
+        say "It looks for the same apps there and asks before it installs them."
+        say "When you're done, turn SSH off there: sudo systemctl stop sshd (Ubuntu, Debian: ssh ssh.socket)."
+    elif [ $rc != 23 ]; then say "Done. Now, on the new computer: Install the apps."; fi
     [ "$all" = 1 ] || say "Restart the new computer before you use it, so the copied settings are loaded."
     [ $rc != 23 ]
 }

@@ -30,6 +30,9 @@ class UpdateNotice(unittest.TestCase):
             self.assertIn(old, text)
             text = text.replace(old, new)
         self.menu.write_text(text)
+        frame = MENU.with_name("reyos-frame")
+        (self.t / "reyos-frame").write_bytes(frame.read_bytes())
+        (self.t / "reyos-frame").chmod(0o755)
         self.result = self.t / "cache/reyos/tools-updates"
         self.updates("a 1 -> 2\\nb 1 -> 2\\n", 0)
 
@@ -196,10 +199,10 @@ class UpdateNotice(unittest.TestCase):
         wait_for(b"New version: press Enter")
         os.write(fd, b"\n")
         wait_for(b"2 updates available")
-        new.write_text("echo THE-NEW-MENU $$; sleep 30\n# End of the menu.\n")
+        new.write_text("echo THE-NEW-MENU $REYOS_FRAME; sleep 30\n# End of the menu.\n")
         new.replace(self.menu)
         os.write(fd, b"\n")
-        wait_for(f"THE-NEW-MENU {pid}".encode())
+        wait_for(b"THE-NEW-MENU /dev/pts/")   # in the same frame, not one more
 
     def test_half_written_new_version_is_not_opened(self):
         whole = self.menu.read_text()

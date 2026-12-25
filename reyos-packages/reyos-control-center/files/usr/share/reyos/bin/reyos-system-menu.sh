@@ -40,11 +40,23 @@ if [[ $TERM == linux ]]; then
   GRN=$'\033[32m'; RED=$'\033[1;31m'
   WHT=$'\033[1;37m'; DIM=$'\033[37m'
 fi
+FRAME_SGR=${CYN#$'\033['}; FRAME_SGR=${FRAME_SGR%m}
 
 # This file as it was when the menu started, to notice when an update replaces it.
 MENU_FILE=$(readlink -f -- "${BASH_SOURCE[0]}")
 menu_file_id() { stat -c '%d:%i:%Y:%s' -- "$MENU_FILE" 2>/dev/null; }
 MENU_FILE_ID=$(menu_file_id)
+
+# In a terminal of its own, so that everything an option shows can be drawn
+# inside the menu's border (see reyos-frame). Not on the plain text screen
+# (Ctrl+Alt+F3): what repairs the login screen there needs the real one.
+if [ "${REYOS_FRAME:-}" != "$(tty)" ]; then
+  unset REYOS_FRAME
+  _frame=${MENU_FILE%/*}/reyos-frame
+  if [ -t 0 ] && [ -t 1 ] && [[ $TERM != linux ]] && [ -x "$_frame" ] && command -v python3 >/dev/null; then
+    exec "$_frame" bash "$MENU_FILE"
+  fi
+fi
 
 STAT_ROW=0     # zero-indexed row where stats start -- computed fresh in draw_menu()
 STATS_PID=""   # background live-stats loop, running only while the menu waits for input
@@ -56,14 +68,13 @@ SUDO_KEEPALIVE_PID=""
 ensure_sudo() {
   [ "$SUDO_READY" -eq 1 ] && return 0
   if ! sudo -n true 2>/dev/null; then
-    echo ""
     printf "  ${YLW}Sudo password required for this action.${RST}\n"
     sudo -v || { printf "  ${RED}Authentication failed.${RST}\n"; return 1; }
   fi
   # keep the sudo credential cache alive for the rest of the session so
   # later actions (updates, system care, permissions, reboot...)
   # don't prompt again
-  ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 60; done ) &
+  ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 60; done ) < /dev/null > /dev/null 2>&1 &
   disown
   SUDO_KEEPALIVE_PID=$!
   SUDO_READY=1
@@ -411,14 +422,13 @@ show_cpu_hogs() {
       else col=$GRN; fi
       crow "  $(printf '%-7s  %-12s' "$pid" "$user")  ${col}$(printf '%-6s' "$cpu")${RST}  $(printf '%-6s  %-6s  %-9s  %s' "$mem" "$stat" "$time" "$cmd")"
     done < <(ps aux --sort=-%cpu | awk 'NR>1 {print $1,$2,$3,$4,$8,$10,$11}' | head -20)
-    printf '%s\n' "$BOT"
-    echo ""
-    printf "  ${YLW}Press R to refresh, K to kill a process, Q to quit:${RST} "
+    printf '%s\n' "$MID"
+    box_prompt "Press R to refresh, K to kill a process, Q to quit:"
     read -rn1 key
-    echo ""
+    printf '\n\n'
     case "$key" in
       [Qq]) break ;;
-      [Kk]) kill_process ;;
+      [Kk]) BOX_BELOW=1 box_run "END A PROCESS" kill_process ;;
     esac
   done
 }
@@ -431,18 +441,17 @@ show_cpu_hogs() {
 # session that's driving the menu.
 kill_process() {
   local pid pname powner confirm sig target_pgid
-  echo ""
   printf "  ${YLW}PID to kill (blank to cancel):${RST} "
   read -r pid
   [ -z "$pid" ] && return
   if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
-    printf "  ${RED}Not a valid PID.${RST}\n"; sleep 1; return
+    printf "  ${RED}Not a valid PID.${RST}\n"; return
   fi
   if ! kill -0 "$pid" 2>/dev/null && ! sudo kill -0 "$pid" 2>/dev/null; then
-    printf "  ${RED}No such process (PID %s).${RST}\n" "$pid"; sleep 1; return
+    printf "  ${RED}No such process (PID %s).${RST}\n" "$pid"; return
   fi
   if [ "$pid" -eq 1 ]; then
-    printf "  ${RED}Refusing to kill PID 1 (init) -- this would take down the whole system.${RST}\n"; sleep 2; return
+    printf "  ${RED}Refusing to kill PID 1 (init) -- this would take down the whole system.${RST}\n"; return
   fi
   # Walk up from this menu's own PID through its parents (shell, sudo
   # keepalive) -- refuses killing any process this session's own control
@@ -450,7 +459,7 @@ kill_process() {
   target_pgid=$$
   while [ -n "$target_pgid" ] && [ "$target_pgid" -ne 0 ]; do
     if [ "$pid" -eq "$target_pgid" ]; then
-      printf "  ${RED}Refusing to kill PID %s -- it's part of this menu's own process tree.${RST}\n" "$pid"; sleep 2; return
+      printf "  ${RED}Refusing to kill PID %s -- it's part of this menu's own process tree.${RST}\n" "$pid"; return
     fi
     target_pgid=$(ps -o ppid= -p "$target_pgid" 2>/dev/null | tr -d ' ')
   done
@@ -460,7 +469,7 @@ kill_process() {
   printf "  ${GRN}PID %s${RST}  %s  ${DIM}(owner: %s)${RST}\n" "$pid" "${pname:-?}" "${powner:-?}"
   printf "  ${YLW}Send SIGTERM? (y/N):${RST} "
   read -r confirm
-  [[ "$confirm" =~ ^[Yy]$ ]] || { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; return; }
+  [[ "$confirm" =~ ^[Yy]$ ]] || { printf "  ${DIM}Cancelled.${RST}\n"; return; }
 
   sig=TERM
   if [ "$powner" != "$(whoami)" ]; then
@@ -484,11 +493,9 @@ kill_process() {
   else
     printf "  ${GRN}Terminated.${RST}\n"
   fi
-  sleep 1
 }
 
 copy_network() {
-  echo ""
   printf "  ${YLW}What to copy?  [1] File   [2] Folder   [0] Cancel:${RST} "
   read -r type_choice
   case $type_choice in
@@ -498,8 +505,8 @@ copy_network() {
     2) src=$(zenity --file-selection --directory \
          --title="Select folder to copy" \
          --filename="$HOME/" 2>/dev/null) ;;
-    0|"") printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; return ;;
-    *)    printf "  ${RED}Invalid.${RST}\n"; sleep 1; return ;;
+    0|"") printf "  ${DIM}Cancelled.${RST}\n"; return ;;
+    *)    printf "  ${RED}Invalid.${RST}\n"; return ;;
   esac
   [ -z "$src" ] && printf "  ${DIM}Cancelled.${RST}\n" && return
   printf "  ${GRN}Selected:${RST} %s\n" "$src"
@@ -513,9 +520,7 @@ copy_network() {
   printf "  ${CYN}Copying '%s'  ->  %s:%s ...${RST}\n\n" "$src" "$RHOST" "$rdest"
   rsync -avh --progress -e "ssh -o StrictHostKeyChecking=accept-new" "$src" "${RHOST}:${rdest}"
   local rc=$?
-  echo ""
   [ $rc -eq 0 ] && printf "  ${GRN}Done.${RST}\n" || printf "  ${RED}rsync failed (exit %d).${RST}\n" "$rc"
-  read -rp "  Press Enter to return to menu..."
 }
 
 show_network() {
@@ -551,10 +556,10 @@ show_network() {
         printf "%-5s  %s\n", $1, $5
       }' | sort -t: -k2 -n
     )
-    printf '%s\n' "$BOT"
-    echo ""
-    printf "  ${YLW}Press R to refresh, Q to quit:${RST} "
+    printf '%s\n' "$MID"
+    box_prompt "Press R to refresh, Q to quit:"
     read -rn1 key
+    printf '\n\n'
     [[ "$key" =~ ^[Qq]$ ]] && break
   done
 }
@@ -567,6 +572,52 @@ menu_prompt() {
   printf -v gap '%*s' "$((IW / 2 - 14))" ""
   crow "  ${YLW}Select option:${RST}${gap}${1:-}"
   printf '%s\033[1A\r\033[%dC' "$BOT" "$PROMPT_COL"
+}
+
+# A question on the last row inside the box, the cursor after it; "read" next.
+box_prompt() {
+  crow "  ${YLW}$1${RST}"
+  printf '%s\033[1A\r\033[%dC' "$BOT" "$((5 + ${#1}))"
+}
+box_wait() { box_prompt "Press Enter to return"; read -r; printf '\n'; }
+
+# Opens a box with TITLE; what follows is drawn with crow or framed.
+box_open() {
+  # Below what is there now, when that is still needed.
+  [ -n "${BOX_BELOW:-}" ] || clear
+  borders
+  border_line "$TOP"
+  crow "  ${WHT}$1${RST}   ${DIM}${2:-}${RST}"
+  border_line "$MID"
+}
+
+# Runs a command or function with everything it shows, asks and gets typed drawn
+# inside the box; returns its result.
+framed() {
+  local rc
+  if [ -z "${REYOS_FRAME:-}" ]; then "$@"; return; fi
+  # Programs get the width inside the border.
+  stty cols "$((IW - 2))" 2>/dev/null
+  printf '\033]7777;on;%s;%s\007' "$IW" "$FRAME_SGR"
+  "$@"; rc=$?
+  # The mark last: after it the frame gives the window's real size back.
+  stty cols "$TERM_COLS" 2>/dev/null
+  printf '\033]7777;off\007'
+  return "$rc"
+}
+
+# Asks for the password first, then runs the command.
+as_admin() { ensure_sudo && "$@"; }
+
+# A whole option: box with TITLE, the command inside it, Enter to go back.
+box_run() {
+  local rc
+  box_open "$1"
+  shift
+  framed "$@"; rc=$?
+  border_line "$MID"
+  box_wait
+  return "$rc"
 }
 
 draw_updates_menu() {
@@ -593,10 +644,10 @@ move_menu() {
     clear
     borders
     border_line "$TOP"
-    crow "  ${WHT}MOVE TO A NEW COMPUTER${RST}   ${DIM}both on the same network, both with ReyOS${RST}"
+    crow "  ${WHT}MOVE TO A NEW COMPUTER${RST}   ${DIM}both on the same network${RST}"
     border_line "$MID"
     crow "  ${DIM}On the NEW computer${RST}"
-    crow "  ${CYN}[1]${RST}  Get ready to receive"
+    crow "  ${CYN}[1]${RST}  Get ready to receive (with Ubuntu, Arch or Fedora, start at 2)"
     crow "  ${DIM}On the OLD computer${RST}"
     crow "  ${CYN}[2]${RST}  Copy to a new computer (nothing is deleted here)"
     crow "  ${DIM}On the NEW computer, after the copy${RST}"
@@ -609,14 +660,13 @@ move_menu() {
     read -r ch
     printf '\n\n'
     case $ch in
-      1) ensure_sudo && "$tool" receive ;;
-      2) "$tool" send ;;
-      3) ensure_sudo && "$tool" apps ;;
-      4) ensure_sudo && "$tool" stop ;;
+      1) box_run "GET READY TO RECEIVE" as_admin "$tool" receive ;;
+      2) box_run "COPY TO A NEW COMPUTER" "$tool" send ;;
+      3) box_run "INSTALL THE APPS" as_admin "$tool" apps ;;
+      4) box_run "STOP RECEIVING" as_admin "$tool" stop ;;
       0|"") return ;;
-      *) printf "  Invalid selection.\n" ;;
+      *) printf "  Invalid selection.\n"; sleep 1 ;;
     esac
-    read -rp "  Press Enter to return..."
   done
 }
 
@@ -636,29 +686,28 @@ fix_menu() {
     mpair " 9" "Printer"            "$CYN"  "10" "Disk health"            "$CYN"
     msec "Good to do"
     mpair "11" "Free up space"      "$CYN"  "12" "Make a snapshot now"    "$CYN"
-    crow  "  ${CYN}[13]${RST}  Save a problem report to send to someone who helps"
+    crow  "  ${CYN}[13]${RST}  Write down what's wrong (a file for whoever helps you)"
     border_line "$MID"
     menu_prompt "${CYN}[ 0]${RST}  Back"
     read -r ch
     printf '\n\n'
     case $ch in
-      1) ensure_sudo && "$bin/reyos-fix.sh" check ;;
-      2) ensure_sudo && "$bin/reyos-fix.sh" updates ;;
-      3) ensure_sudo && "$bin/reyos-fix.sh" snapshot ;;
-      4) repair_login_menu; continue ;;
-      5) "$bin/reyos-fix-devices.sh" internet ;;
-      6) "$bin/reyos-fix-devices.sh" sound ;;
-      7) "$bin/reyos-fix-devices.sh" desktop ;;
-      8) "$bin/reyos-fix-devices.sh" bluetooth ;;
-      9) "$bin/reyos-fix-devices.sh" printer ;;
-      10) ensure_sudo && "$bin/reyos-care.sh" disk ;;
-      11) ensure_sudo && "$bin/reyos-care.sh" space ;;
-      12) ensure_sudo && "$bin/reyos-care.sh" snapshot ;;
-      13) ensure_sudo && "$bin/reyos-report" ;;
+      1) box_run "CHECK EVERYTHING" as_admin "$bin/reyos-fix.sh" check ;;
+      2) box_run "UPDATES ARE STUCK OR FAIL" as_admin "$bin/reyos-fix.sh" updates ;;
+      3) box_run "GO BACK TO A SNAPSHOT" as_admin "$bin/reyos-fix.sh" snapshot ;;
+      4) repair_login_menu ;;
+      5) box_run "INTERNET" "$bin/reyos-fix-devices.sh" internet ;;
+      6) box_run "SOUND" "$bin/reyos-fix-devices.sh" sound ;;
+      7) box_run "PANEL OR DESKTOP" "$bin/reyos-fix-devices.sh" desktop ;;
+      8) box_run "BLUETOOTH" "$bin/reyos-fix-devices.sh" bluetooth ;;
+      9) box_run "PRINTER" "$bin/reyos-fix-devices.sh" printer ;;
+      10) box_run "DISK HEALTH" as_admin "$bin/reyos-care.sh" disk ;;
+      11) box_run "FREE UP SPACE" as_admin "$bin/reyos-care.sh" space ;;
+      12) box_run "MAKE A SNAPSHOT NOW" as_admin "$bin/reyos-care.sh" snapshot ;;
+      13) box_run "PROBLEM REPORT" as_admin "$bin/reyos-report" ;;
       0|"") return ;;
-      *) printf "  Invalid selection.\n" ;;
+      *) printf "  Invalid selection.\n"; sleep 1 ;;
     esac
-    read -rp "  Press Enter to return..."
   done
 }
 
@@ -682,15 +731,22 @@ repair_login_menu() {
     read -r ch
     printf '\n\n'
     case $ch in
-      1) "$tool" check ;;
-      2) ensure_sudo && "$tool" repair ;;
-      3) system_updates; continue ;;
-      4) ensure_sudo && "$tool" desktop ;;
+      1) box_run "WHAT'S WRONG WITH THE LOGIN SCREEN" "$tool" check ;;
+      2) box_run "LOGIN SCREEN REPAIR" as_admin "$tool" repair ;;
+      3) system_updates ;;
+      # Starts a whole desktop, so not in a box.
+      4) ensure_sudo && "$tool" desktop; read -rp "  Press Enter to return..." ;;
       0|"") return ;;
-      *) printf "  Invalid selection.\n" ;;
+      *) printf "  Invalid selection.\n"; sleep 1 ;;
     esac
-    read -rp "  Press Enter to return..."
   done
+}
+
+remove_old_packages() {
+  local confirm
+  printf "  Removes packages nothing needs anymore and deletes downloaded\n  copies of old package versions (frees disk space).\n"
+  printf "  ${YLW}Remove old packages now? (y/N):${RST} "; read -r confirm
+  if [[ "$confirm" =~ ^[Yy]$ ]]; then as_admin pkg_clean; else printf "  ${DIM}Cancelled.${RST}\n"; fi
 }
 
 system_updates() {
@@ -701,41 +757,44 @@ system_updates() {
     # Enter left the cursor on the box's bottom border; start below it.
     printf '\n'
     case $upd_choice in
-      1) printf "\n  ${CYN}Checking for updates...${RST}\n"
+      1) box_open "CHECK FOR UPDATES" "nothing is installed"
+         crow "  Checking..."
          updates=$(pkg_check_updates); update_rc=$?
-         if [ "$update_rc" -eq 0 ]; then printf "%s\n" "$updates"; elif [ "$update_rc" -eq 2 ]; then printf "  Your packages are up to date.\n"; else printf "  Could not check updates. Verify your network connection.\n"; fi
-         read -rp "  Press Enter to return..." ;;
-      2) ensure_sudo || continue
-         log_before=$(wc -l < /var/log/pacman.log 2>/dev/null || echo 0)
-         printf "\n  ${CYN}Updating the whole system from your update channel...${RST}\n\n"
-         if pkg_full; then
+         if [ "$update_rc" -eq 0 ]; then
+           crow "  ${GRN}$(grep -c . <<< "$updates") update(s) available:${RST}"
+           framed printf '%s\n' "$updates"
+         elif [ "$update_rc" -eq 2 ]; then crow "  ${GRN}Your packages are up to date.${RST}"
+         else crow "  ${RED}Could not check updates.${RST} Verify your network connection."; fi
+         border_line "$MID"
+         box_wait ;;
+      2) log_before=$(wc -l < /var/log/pacman.log 2>/dev/null || echo 0)
+         box_open "INSTALLING UPDATES" "please don't turn the computer off"
+         framed as_admin pkg_full; update_rc=$?
+         border_line "$MID"
+         changed=0
+         if [ "$update_rc" -eq 0 ]; then
            touch "$UPDATE_STAMP"
            # Only what this run actually upgraded/installed counts (pacman
            # says "there is nothing to do" otherwise).
            changed=$(tail -n +"$((log_before + 1))" /var/log/pacman.log 2>/dev/null | grep -cE '\[ALPM\] (upgraded|installed|reinstalled|downgraded) ')
            if [ "${changed:-0}" -eq 0 ]; then
-             printf "\n  ${GRN}Already up to date${RST} -- nothing to install.\n"
+             crow "  ${GRN}Already up to date${RST} -- nothing to install."
            else
-             printf "\n  ${GRN}Updates installed:${RST} %s package(s).\n" "$changed"
-           fi
-           # Same restart prompt as Control Center's Updates page.
-           if [ "${changed:-0}" -gt 0 ]; then
-             printf "\n  ${YLW}Restart to finish updating${RST} -- the desktop and your apps keep\n  using the old versions until you restart. Save any open work first.\n"
-             printf "  Restart now? (y/N): "; read -r confirm
+             crow "  ${GRN}Updates installed:${RST} $changed package(s)."
+             # Same restart prompt as Control Center's Updates page.
+             crow "  ${YLW}Restart to finish updating${RST} -- the desktop and your apps keep"
+             crow "  using the old versions until you restart. Save any open work first."
+             box_prompt "Restart now? (y/N):"; read -r confirm; printf '\n'
              if [[ "$confirm" =~ ^[Yy]$ ]]; then
                qdbus6 org.kde.Shutdown /Shutdown org.kde.Shutdown.logoutAndReboot 2>/dev/null || systemctl reboot
                return
              fi
            fi
-         else printf "\n  ${RED}Update failed${RST} -- see the messages above.\n"; fi
-         read -rp "  Press Enter to return..."
+         else crow "  ${RED}Update failed${RST} -- see the messages above."; fi
+         [ "${changed:-0}" -gt 0 ] || box_wait
          # The main menu then opens its new version.
          menu_was_updated && return ;;
-      3) ensure_sudo || continue
-         printf "\n  Removes packages nothing needs anymore and deletes downloaded\n  copies of old package versions (frees disk space).\n"
-         printf "  Remove old packages now? (y/N): "; read -r confirm
-         if [[ "$confirm" =~ ^[Yy]$ ]]; then pkg_clean; else printf "  ${DIM}Cancelled.${RST}\n"; fi
-         read -rp "  Press Enter to return..." ;;
+      3) box_run "REMOVE OLD PACKAGES" remove_old_packages ;;
       0|"") return ;;
       *) printf "  Invalid selection.\n"; sleep 1 ;;
     esac
@@ -773,18 +832,16 @@ show_disk() {
                --exclude='.cache' \
                "$HOME"/* 2>/dev/null \
              | sort -rh | head -15)
-    printf '%s\n' "$BOT"
-    echo ""
-    printf "  ${YLW}Press R to refresh, Q to quit:${RST} "
+    printf '%s\n' "$MID"
+    box_prompt "Press R to refresh, Q to quit:"
     read -rn1 key
+    printf '\n\n'
     [[ "$key" =~ ^[Qq]$ ]] && break
   done
 }
 
-package_inspector() {
-  local term matches count idx choice pkg action confirm required_by
-  echo ""
-  printf "  ${WHT}Package Inspector${RST}\n\n"
+# Sets pkg (package_inspector's) to the installed package that was chosen.
+package_search() {
   printf "  ${YLW}Package name or search term (blank to cancel): ${RST}"
   read -r term
   [ -z "$term" ] && { printf "  ${DIM}Cancelled.${RST}\n"; return; }
@@ -807,7 +864,34 @@ package_inspector() {
     [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$count" ] || { printf "  ${DIM}Cancelled.${RST}\n"; return; }
     pkg="${matches[$((choice - 1))]}"
   fi
+}
 
+# Returns 0 when the package is gone.
+package_remove() {
+  local confirm required_by
+  required_by=$(pacman -Qi -- "$pkg" 2>/dev/null | awk -F': ' '/^Required By/{print $2}')
+  if [ -n "$required_by" ] && [ "$required_by" != "None" ]; then
+    printf "  ${RED}Warning: other installed packages depend on this one:${RST}\n  %s\n" "$required_by"
+  fi
+  printf "  ${RED}Remove %s and its unused dependencies? Type the package name to confirm: ${RST}" "$pkg"
+  read -r confirm
+  if [ "$confirm" != "$pkg" ]; then
+    printf "  ${DIM}Cancelled -- typed name didn't match.${RST}\n"
+    return 1
+  fi
+  if as_admin sudo pacman -Rns --noconfirm -- "$pkg"; then
+    printf "  ${GRN}Removed: %s${RST}\n" "$pkg"
+  else
+    printf "  ${RED}Removal failed -- see pacman's output above.${RST}\n"
+    return 1
+  fi
+}
+
+package_inspector() {
+  local term matches count idx choice pkg="" action
+  box_open "PACKAGE INSPECTOR"
+  framed package_search
+  if [ -z "$pkg" ]; then border_line "$MID"; box_wait; return; fi
   while true; do
     clear
     borders
@@ -819,35 +903,14 @@ package_inspector() {
     while IFS= read -r info_line; do
       row "$info_line"
     done < <(pacman -Qi -- "$pkg" 2>/dev/null)
-    printf '%s\n' "$BOT"
-    echo ""
-    printf "  ${RED}[D]${RST}  Delete this package    ${YLW}[Q]${RST}  Back to menu\n"
-    printf "  ${YLW}Select: ${RST}"
+    printf '%s\n' "$MID"
+    crow "  ${RED}[D]${RST}  Delete this package    ${YLW}[Q]${RST}  Back to menu"
+    box_prompt "Select:"
     read -rn1 action
-    echo ""
+    printf '\n\n'
     case $action in
       [Dd])
-        required_by=$(pacman -Qi -- "$pkg" 2>/dev/null | awk -F': ' '/^Required By/{print $2}')
-        echo ""
-        if [ -n "$required_by" ] && [ "$required_by" != "None" ]; then
-          printf "  ${RED}Warning: other installed packages depend on this one:${RST}\n  %s\n" "$required_by"
-        fi
-        printf "  ${RED}Remove %s and its unused dependencies? Type the package name to confirm: ${RST}" "$pkg"
-        read -r confirm
-        if [ "$confirm" != "$pkg" ]; then
-          printf "  ${DIM}Cancelled -- typed name didn't match.${RST}\n"
-          read -rp "  Press Enter to return..."
-          continue
-        fi
-        ensure_sudo || { read -rp "  Press Enter to return..."; continue; }
-        if sudo pacman -Rns --noconfirm -- "$pkg"; then
-          printf "  ${GRN}Removed: %s${RST}\n" "$pkg"
-          read -rp "  Press Enter to return to menu..."
-          return
-        else
-          printf "  ${RED}Removal failed -- see pacman's output above.${RST}\n"
-          read -rp "  Press Enter to return..."
-        fi
+        box_run "DELETE $pkg" package_remove && return
         ;;
       [Qq]) return ;;
       *) ;;
@@ -873,20 +936,19 @@ show_service_list() {
       [ "$active_state" = "active" ] && col=$GRN || col=$DIM
       crow "  $(printf '%-45s' "$unit")  ${col}${active_state:-inactive}${RST}"
     done < <(systemctl list-unit-files --type=service --type=socket --type=timer --state="$state" --no-legend --plain 2>/dev/null | awk '{print $1}' | sort)
-    printf '%s\n' "$BOT"
-    echo ""
-    printf "  ${YLW}Press R to refresh, Q to quit:${RST} "
+    printf '%s\n' "$MID"
+    box_prompt "Press R to refresh, Q to quit:"
     read -rn1 key
+    printf '\n\n'
     [[ "$key" =~ ^[Qq]$ ]] && break
   done
 }
 
 toggle_service() {
   local action="$1" svc_input matches count idx choice unit confirm cur_state verb
-  echo ""
   printf "  ${YLW}Service name (or part of it): ${RST}"
   read -r svc_input
-  [ -z "$svc_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; return; }
+  [ -z "$svc_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; return; }
 
   # service+socket+timer covers everything normally toggled by hand
   # (mount/path/device/slice units are managed by their owning service, not
@@ -899,7 +961,6 @@ toggle_service() {
   count=${#matches[@]}
   if [ "$count" -eq 0 ]; then
     printf "  ${RED}No unit matches \"%s\".${RST}\n" "$svc_input"
-    sleep 2
     return
   elif [ "$count" -eq 1 ]; then
     unit="${matches[0]}"
@@ -911,7 +972,7 @@ toggle_service() {
     done
     printf "  ${RED}[ 0]${RST}  Cancel\n\n  Select: "
     read -r choice
-    [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$count" ] || { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; return; }
+    [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$count" ] || { printf "  ${DIM}Cancelled.${RST}\n"; return; }
     unit="${matches[$((choice - 1))]}"
   fi
 
@@ -927,9 +988,9 @@ toggle_service() {
     printf "  ${YLW}%s %s now? (y/N):${RST} " "$verb" "$unit"
   fi
   read -r confirm
-  [[ "$confirm" =~ ^[Yy]$ ]] || { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; return; }
+  [[ "$confirm" =~ ^[Yy]$ ]] || { printf "  ${DIM}Cancelled.${RST}\n"; return; }
 
-  ensure_sudo || { sleep 2; return; }
+  ensure_sudo || return
   if [ "$action" = "enable" ] && [ "$cur_state" = "masked" ]; then
     sudo systemctl unmask -- "$unit"
   fi
@@ -942,7 +1003,6 @@ toggle_service() {
   else
     printf "  ${RED}Failed -- see systemctl's output above.${RST}\n"
   fi
-  read -rp "  Press Enter to return..."
 }
 
 services_menu() {
@@ -965,20 +1025,54 @@ services_menu() {
     case $svc_choice in
       1) show_service_list enabled ;;
       2) show_service_list disabled ;;
-      3) toggle_service enable ;;
-      4) toggle_service disable ;;
+      3) box_run "ENABLE A SERVICE" toggle_service enable ;;
+      4) box_run "DISABLE A SERVICE" toggle_service disable ;;
       0|"") return ;;
       *) printf "  ${RED}Invalid selection.${RST}\n"; sleep 1 ;;
     esac
   done
 }
 
+firewall_change() {
+  local rule_input
+  case $1 in
+    enable)
+      ensure_sudo || return
+      # Enabling with default-deny-incoming and no SSH rule cuts off the
+      # very session used to enable it if sshd is running -- keep 22/tcp
+      # open automatically, same safety the GUI's Firewall page applies.
+      if sudo systemctl is-active --quiet sshd 2>/dev/null; then
+        if ! sudo ufw allow 22/tcp > /dev/null 2>&1; then
+          printf "  ${RED}Could not keep SSH open, so the firewall was not enabled.${RST}\n"
+          return 1
+        fi
+        printf "  ${DIM}SSH access on 22/tcp kept open automatically.${RST}\n"
+      fi
+      sudo ufw --force enable && printf "  ${GRN}Firewall enabled.${RST}\n" || { printf "  ${RED}Failed to enable firewall.${RST}\n"; return 1; } ;;
+    disable)
+      ensure_sudo || return
+      sudo ufw disable && printf "  ${GRN}Firewall disabled.${RST}\n" || { printf "  ${RED}Failed to disable firewall.${RST}\n"; return 1; } ;;
+    allow|deny)
+      printf "  ${YLW}Port/service to $1 (e.g. 22, 8080/tcp, ssh): ${RST}"; read -r rule_input
+      [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; return; }
+      ensure_sudo || return
+      if sudo ufw "$1" "$rule_input"; then printf "  ${GRN}Done: $1 %s${RST}\n" "$rule_input"; else printf "  ${RED}Failed to add rule.${RST}\n"; return 1; fi ;;
+    delete)
+      ensure_sudo || return
+      sudo ufw status numbered 2>/dev/null | grep '^\[' | while IFS= read -r l; do printf "  %s\n" "$l"; done
+      printf "  ${YLW}Rule number to delete (blank to cancel): ${RST}"; read -r rule_input
+      [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; return; }
+      [[ "$rule_input" =~ ^[0-9]+$ ]] || { printf "  ${RED}Invalid -- enter the number shown in brackets.${RST}\n"; return 1; }
+      sudo ufw --force delete "$rule_input" && printf "  ${GRN}Rule removed.${RST}\n" || { printf "  ${RED}Failed to remove rule.${RST}\n"; return 1; } ;;
+  esac
+}
+
 firewall_menu() {
-  local fw_choice rule_input confirm status_line
+  local fw_choice status_line
+  # The password first, in its own box, so the question can't split this one.
+  if ! sudo -n true 2>/dev/null; then box_open "FIREWALL"; framed ensure_sudo; fi
   while true; do
-    echo ""
-    # Ask for the password before drawing, so the question can't split the box.
-    status_line=$(sudo ufw status verbose 2>/dev/null | head -1)
+    status_line=$(sudo -n ufw status verbose 2>/dev/null | head -1)
     clear
     borders
     border_line "$TOP"
@@ -996,41 +1090,11 @@ firewall_menu() {
     read -r fw_choice
     printf '\n'
     case $fw_choice in
-      1) ensure_sudo || { sleep 2; continue; }
-         # Enabling with default-deny-incoming and no SSH rule cuts off the
-         # very session used to enable it if sshd is running -- keep 22/tcp
-         # open automatically, same safety the GUI's Firewall page applies.
-         if sudo systemctl is-active --quiet sshd 2>/dev/null; then
-           if ! sudo ufw allow 22/tcp > /dev/null 2>&1; then
-             printf "  ${RED}Could not keep SSH open, so the firewall was not enabled.${RST}\n"
-             read -rp "  Press Enter to return..."; continue
-           fi
-           printf "  ${DIM}SSH access on 22/tcp kept open automatically.${RST}\n"
-         fi
-         sudo ufw --force enable && printf "  ${GRN}Firewall enabled.${RST}\n" || printf "  ${RED}Failed to enable firewall.${RST}\n"
-         read -rp "  Press Enter to return..." ;;
-      2) ensure_sudo || { sleep 2; continue; }
-         sudo ufw disable && printf "  ${GRN}Firewall disabled.${RST}\n" || printf "  ${RED}Failed to disable firewall.${RST}\n"
-         read -rp "  Press Enter to return..." ;;
-      3) printf "  ${YLW}Port/service to allow (e.g. 22, 8080/tcp, ssh): ${RST}"; read -r rule_input
-         [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; continue; }
-         ensure_sudo || { sleep 2; continue; }
-         sudo ufw allow "$rule_input" && printf "  ${GRN}Allowed: %s${RST}\n" "$rule_input" || printf "  ${RED}Failed to add rule.${RST}\n"
-         read -rp "  Press Enter to return..." ;;
-      4) printf "  ${YLW}Port/service to deny (e.g. 22, 8080/tcp, ssh): ${RST}"; read -r rule_input
-         [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; continue; }
-         ensure_sudo || { sleep 2; continue; }
-         sudo ufw deny "$rule_input" && printf "  ${GRN}Denied: %s${RST}\n" "$rule_input" || printf "  ${RED}Failed to add rule.${RST}\n"
-         read -rp "  Press Enter to return..." ;;
-      5) ensure_sudo || { sleep 2; continue; }
-         echo ""
-         sudo ufw status numbered 2>/dev/null | grep '^\[' | while IFS= read -r l; do printf "  %s\n" "$l"; done
-         echo ""
-         printf "  ${YLW}Rule number to delete (blank to cancel): ${RST}"; read -r rule_input
-         [ -z "$rule_input" ] && { printf "  ${DIM}Cancelled.${RST}\n"; sleep 1; continue; }
-         [[ "$rule_input" =~ ^[0-9]+$ ]] || { printf "  ${RED}Invalid -- enter the number shown in brackets.${RST}\n"; sleep 2; continue; }
-         sudo ufw --force delete "$rule_input" && printf "  ${GRN}Rule removed.${RST}\n" || printf "  ${RED}Failed to remove rule.${RST}\n"
-         read -rp "  Press Enter to return..." ;;
+      1) box_run "ENABLE FIREWALL" firewall_change enable ;;
+      2) box_run "DISABLE FIREWALL" firewall_change disable ;;
+      3) box_run "ALLOW A PORT OR SERVICE" firewall_change allow ;;
+      4) box_run "DENY A PORT OR SERVICE" firewall_change deny ;;
+      5) box_run "REMOVE A RULE" firewall_change delete ;;
       0|"") return ;;
       *) printf "  ${RED}Invalid selection.${RST}\n"; sleep 1 ;;
     esac
@@ -1039,8 +1103,6 @@ firewall_menu() {
 
 fix_permissions() {
   local mode choice target canonical file_count pm_type pm_val confirm
-  echo ""
-  printf "  ${WHT}Fix Permissions${RST}\n\n"
   printf "  ${YLW}[1]${RST}  Fix a folder inside your home directory\n"
   printf "  ${YLW}[2]${RST}  Make a file executable inside your home directory\n"
   printf "  ${CYN}[0]${RST}  Cancel\n\n"
@@ -1142,6 +1204,131 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+balanced_defaults() {
+  ensure_sudo || return
+  printf "  ${YLW}Applying balanced ReyOS defaults...${RST}\n"
+  if compgen -G "/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor" > /dev/null; then
+    BALANCED_GOV="schedutil"
+    # Newer processors only have performance and powersave; there powersave is the balanced one.
+    for gov in schedutil ondemand powersave; do
+      if grep -qw "$gov" /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null; then BALANCED_GOV=$gov; break; fi
+    done
+    for cpu_path in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+      echo "$BALANCED_GOV" | sudo tee "$cpu_path" > /dev/null 2>&1 || { printf "  ${RED}The processor mode couldn't be set.${RST}\n"; return 1; }
+    done
+    GOVERNOR="$BALANCED_GOV"
+  else
+    printf "  ${DIM}No CPU power controls available on this system (common in VMs).${RST}\n"
+  fi
+  sudo sysctl -w vm.swappiness=60 > /dev/null && persist_swappiness 60 ||
+    { printf "  ${RED}The memory setting couldn't be saved.${RST}\n"; return 1; }
+  SWAPPINESS=60
+  printf "  ${GRN}Balanced defaults applied.${RST} Normal memory behavior now persists across reboots.\n"
+}
+
+cpu_power_mode() {
+  printf "  ${YLW}Select CPU power mode - [1] balanced (schedutil)  [2] responsive (ondemand)  [3] saver:${RST} "
+  read -r gov_choice
+  case $gov_choice in
+    1) GOV="schedutil" ;;
+    2) GOV="ondemand" ;;
+    3) GOV="powersave" ;;
+    *) printf "  ${RED}Invalid.${RST}\n"; return 1 ;;
+  esac
+  ensure_sudo || return
+  if compgen -G "/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor" > /dev/null; then
+    for cpu_path in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+      echo "$GOV" | sudo tee "$cpu_path" > /dev/null 2>&1 ||
+        { printf "  ${RED}This processor doesn't have that mode (${GOV}). It has: %s${RST}\n" "$(cat "${cpu_path%governor}available_governors" 2>/dev/null)"; return 1; }
+    done
+    printf "  ${GRN}Governor set to: ${GOV}${RST}\n"
+  else
+    printf "  ${DIM}No cpufreq scaling available on this system (common in VMs) - skipped.${RST}\n"
+  fi
+}
+
+memory_behavior() {
+  printf "  ${YLW}Current swappiness: ${SWAPPINESS}. New value (0-100):${RST} "
+  read -r new_swap
+  if [[ "$new_swap" =~ ^[0-9]+$ ]] && [ "$new_swap" -ge 0 ] && [ "$new_swap" -le 100 ]; then
+    ensure_sudo || return
+    sudo sysctl -w vm.swappiness="$new_swap" > /dev/null && persist_swappiness "$new_swap" ||
+      { printf "  ${RED}That couldn't be set.${RST}\n"; return 1; }
+    printf "  ${GRN}Swappiness set to: ${new_swap} (persists across reboots)${RST}\n"
+  else
+    printf "  ${RED}Invalid. Must be 0-100.${RST}\n"; return 1
+  fi
+}
+
+reclaim_memory() {
+  ensure_sudo || return
+  printf "  ${YLW}Dropping caches...${RST}\n"
+  sync
+  sudo /usr/share/reyos/bin/reyos-admin drop-caches || { printf "  ${RED}That didn't work.${RST}\n"; return 1; }
+  read -r _ _ MEM_FREE _ < <(free -m | grep '^Mem:')
+  printf "  ${GRN}Done. Free RAM: ${MEM_FREE} MB${RST}\n"
+}
+
+swap_control() {
+  local back=""
+  ensure_sudo || return
+  SWAP_ON=$(swapon --show 2>/dev/null | tail -n +2 | grep -c ".")
+  if [ "$SWAP_ON" -gt 0 ]; then
+    printf "  ${YLW}Disabling swap...${RST}\n"
+    # swapoff -a only affects the running session -- systemd regenerates
+    # the swap unit from fstab on every boot, so mask it (an
+    # /etc/systemd/system mask always wins over that generated unit)
+    # instead of editing fstab directly.
+    mapfile -t SWAP_UNITS < <(swapon --show=NAME --noheadings 2>/dev/null | \
+      while read -r dev; do systemd-escape --path --suffix=swap "$dev"; done)
+    sudo swapoff -a || { printf "  ${RED}Not all swap could be turned off (is there enough free memory?). After a restart it's as before.${RST}\n"; return 1; }
+    for unit in "${SWAP_UNITS[@]}"; do
+      [ -z "$unit" ] || sudo systemctl mask "$unit" > /dev/null 2>&1 || back=1
+    done
+    if [ -n "$back" ]; then printf "  ${YLW}Swap is off now, but some of it comes back after a restart.${RST}\n"; return 1; fi
+    printf "  ${GRN}Swap disabled${RST} (stays off after reboot)\n"
+  else
+    printf "  ${YLW}Enabling swap...${RST}\n"
+    mapfile -t MASKED_UNITS < <(systemctl list-unit-files --type=swap --state=masked \
+      --no-legend --plain 2>/dev/null | awk '{print $1}')
+    for unit in "${MASKED_UNITS[@]}"; do
+      [ -n "$unit" ] && sudo systemctl unmask "$unit" > /dev/null 2>&1
+    done
+    sudo swapon -a && printf "  ${GRN}Swap enabled.${RST}\n" || { printf "  ${RED}Swap couldn't be turned on.${RST}\n"; return 1; }
+  fi
+}
+
+empty_trash() {
+  TRASH_SIZE=$(du -sh ~/.local/share/Trash/files/ 2>/dev/null | cut -f1)
+  printf "  ${DIM}Trash size: ${TRASH_SIZE:-0}${RST}\n"
+  find ~/.local/share/Trash/files -mindepth 1 -maxdepth 1 -printf '    %f\n' 2>/dev/null
+  printf "  ${YLW}Empty trash? (y/N):${RST} "
+  read -r confirm
+  if [[ "$confirm" =~ ^[Yy]$ ]]; then
+    rm -rf ~/.local/share/Trash/files/* ~/.local/share/Trash/info/* 2>/dev/null
+    printf "  ${GRN}Trash emptied.${RST}\n"
+  else
+    printf "  ${DIM}Cancelled.${RST}\n"
+  fi
+}
+
+flatpak_updates() {
+  if flatpak update -y --noninteractive; then printf "  ${GRN}Done.${RST}\n"; else printf "  ${RED}Some couldn't be updated.${RST}\n"; return 1; fi
+}
+
+restart_machine() {
+  local confirm
+  printf "  ${RED}Restart machine? (y/N):${RST} "
+  read -r confirm
+  if [[ "$confirm" =~ ^[Yy]$ ]]; then
+    ensure_sudo || return
+    printf "  ${YLW}Restarting...${RST}\n"
+    sudo reboot
+  else
+    printf "  ${DIM}Cancelled.${RST}\n"
+  fi
+}
+
 # Someone's own additions: a script that starts this menu can name a file with
 # MENU_TITLE, extra_rows (draws rows with crow) and extra_choice (gets what was
 # typed; returns 1 if it isn't one of its own).
@@ -1161,128 +1348,25 @@ while true; do
 
   case $choice in
     1) htop ;;
-    2) echo ""
-       ensure_sudo || { read -rp "  Press Enter to return to menu..."; continue; }
-       printf "  ${YLW}Applying balanced ReyOS defaults...${RST}\n"
-       if compgen -G "/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor" > /dev/null; then
-         BALANCED_GOV="schedutil"
-         grep -qw "$BALANCED_GOV" /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null || BALANCED_GOV="ondemand"
-         for cpu_path in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-           echo "$BALANCED_GOV" | sudo tee "$cpu_path" > /dev/null
-         done
-         GOVERNOR="$BALANCED_GOV"
-       else
-         printf "  ${DIM}No CPU power controls available on this system (common in VMs).${RST}\n"
-       fi
-       sudo sysctl -w vm.swappiness=60 > /dev/null
-       persist_swappiness 60
-       SWAPPINESS=60
-       printf "  ${GRN}Balanced defaults applied.${RST} Normal memory behavior now persists across reboots.\n"
-       read -rp "  Press Enter to return to menu..." ;;
+    2) box_run "BALANCED DEFAULTS" balanced_defaults ;;
     3) show_cpu_hogs ;;
-    4) echo ""
-       printf "  ${YLW}Select CPU power mode - [1] balanced (schedutil)  [2] responsive (ondemand)  [3] saver:${RST} "
-       read -r gov_choice
-       case $gov_choice in
-         1) GOV="schedutil" ;;
-         2) GOV="ondemand" ;;
-         3) GOV="powersave" ;;
-         *) printf "  ${RED}Invalid.${RST}\n"; sleep 1; continue ;;
-       esac
-       ensure_sudo || { read -rp "  Press Enter to return to menu..."; continue; }
-       if compgen -G "/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor" > /dev/null; then
-         for cpu_path in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-           echo "$GOV" | sudo tee "$cpu_path" > /dev/null
-         done
-         printf "  ${GRN}Governor set to: ${GOV}${RST}\n"
-       else
-         printf "  ${DIM}No cpufreq scaling available on this system (common in VMs) - skipped.${RST}\n"
-       fi
-       read -rp "  Press Enter to return to menu..." ;;
-    5) echo ""
-       printf "  ${YLW}Current swappiness: ${SWAPPINESS}. New value (0-100):${RST} "
-       read -r new_swap
-       if [[ "$new_swap" =~ ^[0-9]+$ ]] && [ "$new_swap" -ge 0 ] && [ "$new_swap" -le 100 ]; then
-         ensure_sudo || { read -rp "  Press Enter to return to menu..."; continue; }
-         sudo sysctl -w vm.swappiness="$new_swap" > /dev/null
-         persist_swappiness "$new_swap"
-         printf "  ${GRN}Swappiness set to: ${new_swap} (persists across reboots)${RST}\n"
-       else
-         printf "  ${RED}Invalid. Must be 0-100.${RST}\n"
-       fi
-       read -rp "  Press Enter to return to menu..." ;;
-    6) echo ""
-       ensure_sudo || { read -rp "  Press Enter to return to menu..."; continue; }
-       printf "  ${YLW}Dropping caches...${RST}\n"
-       sync
-       sudo /usr/share/reyos/bin/reyos-admin drop-caches
-       read -r _ _ MEM_FREE _ < <(free -m | grep '^Mem:')
-       printf "  ${GRN}Done. Free RAM: ${MEM_FREE} MB${RST}\n"
-       read -rp "  Press Enter to return to menu..." ;;
-    7) echo ""
-       ensure_sudo || { read -rp "  Press Enter to return to menu..."; continue; }
-       SWAP_ON=$(swapon --show 2>/dev/null | tail -n +2 | grep -c ".")
-       if [ "$SWAP_ON" -gt 0 ]; then
-         printf "  ${YLW}Disabling swap...${RST}\n"
-         # swapoff -a only affects the running session -- systemd regenerates
-         # the swap unit from fstab on every boot, so mask it (an
-         # /etc/systemd/system mask always wins over that generated unit)
-         # instead of editing fstab directly.
-         mapfile -t SWAP_UNITS < <(swapon --show=NAME --noheadings 2>/dev/null | \
-           while read -r dev; do systemd-escape --path --suffix=swap "$dev"; done)
-         sudo swapoff -a && printf "  ${GRN}Swap disabled${RST} (stays off after reboot)\n"
-         for unit in "${SWAP_UNITS[@]}"; do
-           [ -n "$unit" ] && sudo systemctl mask "$unit" > /dev/null 2>&1
-         done
-       else
-         printf "  ${YLW}Enabling swap...${RST}\n"
-         mapfile -t MASKED_UNITS < <(systemctl list-unit-files --type=swap --state=masked \
-           --no-legend --plain 2>/dev/null | awk '{print $1}')
-         for unit in "${MASKED_UNITS[@]}"; do
-           [ -n "$unit" ] && sudo systemctl unmask "$unit" > /dev/null 2>&1
-         done
-         sudo swapon -a  && printf "  ${GRN}Swap enabled.${RST}\n"
-       fi
-       read -rp "  Press Enter to return to menu..." ;;
+    4) box_run "CPU POWER MODE" cpu_power_mode ;;
+    5) box_run "MEMORY BEHAVIOR" memory_behavior ;;
+    6) box_run "RECLAIM MEMORY" reclaim_memory ;;
+    7) box_run "SWAP CONTROL" swap_control ;;
     8) system_updates ;;
-    9) echo ""
-       printf "  ${CYN}Running flatpak update...${RST}\n\n"
-       flatpak update -y
-       read -rp "  Press Enter to return to menu..." ;;
-    10) echo ""
-       TRASH_SIZE=$(du -sh ~/.local/share/Trash/files/ 2>/dev/null | cut -f1)
-       printf "  ${DIM}Trash size: ${TRASH_SIZE:-0}${RST}\n"
-       find ~/.local/share/Trash/files -mindepth 1 -maxdepth 1 -printf '    %f\n' 2>/dev/null
-       printf "  ${YLW}Empty trash? (y/N):${RST} "
-       read -r confirm
-       if [[ "$confirm" =~ ^[Yy]$ ]]; then
-         rm -rf ~/.local/share/Trash/files/* ~/.local/share/Trash/info/* 2>/dev/null
-         printf "  ${GRN}Trash emptied.${RST}\n"
-       else
-         printf "  ${DIM}Cancelled.${RST}\n"
-       fi
-       read -rp "  Press Enter to return to menu..." ;;
-    11) fix_permissions
-       read -rp "  Press Enter to return to menu..." ;;
+    9) box_run "UPDATE FLATPAK APPS" flatpak_updates ;;
+    10) box_run "EMPTY TRASH" empty_trash ;;
+    11) box_run "FIX PERMISSIONS" fix_permissions ;;
     12) show_network ;;
-    13) copy_network ;;
+    13) box_run "SEND FILES OVER LAN" copy_network ;;
     14) show_disk ;;
     15) package_inspector ;;
     16) firewall_menu ;;
     17) services_menu ;;
     18) fix_menu ;;
     19) move_menu ;;
-    r|R) echo ""
-       printf "  ${RED}Restart machine? (y/N):${RST} "
-       read -r confirm
-       if [[ "$confirm" =~ ^[Yy]$ ]]; then
-         ensure_sudo || continue
-         printf "  ${YLW}Restarting...${RST}\n"
-         sudo reboot
-       else
-         printf "  ${DIM}Cancelled.${RST}\n"
-         sleep 1
-       fi ;;
+    r|R) box_run "RESTART MACHINE" restart_machine ;;
     0) printf "\n  ${GRN}Goodbye!${RST}\n\n"; exit 0 ;;
     "") : ;;
     *) if ! declare -F extra_choice >/dev/null || ! extra_choice "$choice"; then

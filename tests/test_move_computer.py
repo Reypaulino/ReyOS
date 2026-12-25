@@ -3,6 +3,7 @@ was opened, and only apps (never drivers or system packages) are installed.
 The copy itself was tested between two containers (docs/fixes.md)."""
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -96,9 +97,56 @@ class Move(unittest.TestCase):
     def test_bad_addresses_never_reach_ssh(self):
         (self.t / "bin/ssh").write_text('#!/bin/bash\necho ssh >> "$T/calls"\n')
         (self.t / "bin/ssh").chmod(0o755)
-        for answers in ("\n", "-oProxyCommand=x\nhost\n2\n", "rey\n-oProxyCommand=x\n2\n", "rey\na b\n2\n"):
+        for answers in ("\n", "1\n\n", "1\n-oProxyCommand=x\nhost\n2\n", "2\nrey\n-oProxyCommand=x\n2\n", "4\nrey\na b\n2\n"):
             self.run_tool("send", answers)
         self.assertEqual(self.calls(), "")
+
+    def test_other_systems_are_told_what_to_type(self):
+        for choice, words in (("2", "apt install"), ("3", "pacman -Syu"), ("4", "dnf install")):
+            self.assertIn(words, self.run_tool("send", f"{choice}\n\n")[1])
+
+    def other_system(self, packages, tools, name):
+        """reyos-move-apps.sh with only TOOLS as the system's own programs."""
+        (self.t / "os").write_text(f"ID={name}\n")
+        home = self.t / "apps"
+        home.mkdir()
+        (home / "packages").write_text(packages)
+        (home / "flatpaks").write_text("org.have.App\norg.new.App\n--bad\n")
+        (home / "reyos-move-apps.sh").write_bytes((BIN / "reyos-move-apps.sh").read_bytes())
+        only = self.t / "only"
+        only.mkdir()
+        for tool in ("bash", "dirname", "readlink", "id", "sed", "grep", "fold", "cat", "echo"):
+            (only / tool).symlink_to(shutil.which(tool))
+        for name, body in {**tools, "sudo": FAKES["sudo"], "flatpak": FAKES["flatpak"]}.items():
+            (only / name).write_text(f"#!{shutil.which('bash')}\n{body}\n")
+            (only / name).chmod(0o755)
+        run = lambda answer: subprocess.run([shutil.which("bash"), str(home / "reyos-move-apps.sh")], input=answer, text=True,
+                                            capture_output=True, env={"PATH": str(only), "OS_RELEASE": str(self.t / "os"), "T": str(self.t), "HOME": str(self.t)}).stdout
+        self.assertNotIn("install -", (run("n\n"), self.calls())[1])
+        return run("y\n"), self.calls()
+
+    PACKAGES = "htop\nfd\ngithub-cli\nfirefox\nlibyaml\npython-requests\nodd-one\n--root=/x\n$(touch x)\n"
+
+    def test_apps_on_ubuntu_or_debian(self):
+        out, calls = self.other_system(self.PACKAGES, {
+            "apt-get": 'echo "apt-get $*" >> "$T/calls"', "dpkg-query": 'printf "ii  htop\\nrc  fd-find\\n"',
+            "apt-cache": 'printf "Package: %s\\n" htop fd-find gh firefox-esr libyaml',
+            "pacman": 'echo "pacman $*" >> "$T/calls"'}, "ubuntu")
+        self.assertNotIn("pacman", calls)
+        self.assertIn("apt-get install -y --no-remove -o DPkg::Lock::Timeout=900 -- fd-find gh firefox-esr\n", calls)
+        self.assertIn("flathub org.new.App\n", calls)
+        self.assertIn("odd-one", out)
+        self.assertNotIn("--root", calls + out)
+
+    def test_apps_on_fedora(self):
+        out, calls = self.other_system(self.PACKAGES, {
+            "dnf": 'case $* in *repoquery*) printf "%s\\n" htop fd-find gh firefox ;; *) echo "dnf $*" >> "$T/calls" ;; esac', "rpm": "echo htop"}, "fedora")
+        self.assertIn("dnf install -y -- fd-find gh firefox\n", calls)
+
+    def test_apps_on_arch(self):
+        out, calls = self.other_system("htop\nlibyaml\ngone\n", {
+            "pacman": 'case $1 in -Qq) echo htop ;; -Slq) printf "htop\\nlibyaml\\n" ;; *) echo "pacman $*" >> "$T/calls" ;; esac'}, "arch")
+        self.assertIn("pacman -Syu --needed --noconfirm -- libyaml\n", calls)
 
 
 class MenuExtras(unittest.TestCase):

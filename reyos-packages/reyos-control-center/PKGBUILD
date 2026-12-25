@@ -1,7 +1,7 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-control-center
 pkgver=1.0.0
-pkgrel=37
+pkgrel=38
 pkgdesc="ReyOS System Tools — terminal quick-launcher for system care, updates, network, and disk utilities"
 arch=('any')
 license=('MIT')
@@ -20,7 +20,7 @@ package() {
         "$pkgdir/usr/share/reyos/bin/reyos-repair-login.sh"
     install -Dm755 "$startdir/files/usr/share/reyos/bin/reyos-fix.sh" \
         "$pkgdir/usr/share/reyos/bin/reyos-fix.sh"
-    for f in reyos-fix-devices.sh reyos-care.sh reyos-report; do
+    for f in reyos-fix-devices.sh reyos-care.sh reyos-report reyos-move-apps.sh reyos-frame; do
         install -Dm755 "$startdir/files/usr/share/reyos/bin/$f" "$pkgdir/usr/share/reyos/bin/$f"
     done
     install -Dm644 "$startdir/files/usr/share/reyos/bin/reyos-fix-lib.sh" \

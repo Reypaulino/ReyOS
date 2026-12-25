@@ -2,6 +2,14 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-25 — System Tools: results inside the border; move to Ubuntu, Arch or Fedora (reyos-control-center 1.0.0-38)
+
+- **Owner's request.** What an option shows (updates, repairs, lists, questions, passwords) is drawn inside the menu's border, wrapped at words. New program `reyos-frame` runs the menu in a terminal of its own and draws the border around marked parts, so pacman, sudo and ssh still have a real terminal. Not on the plain text screen (Ctrl+Alt+F3); there it looks as before. Htop and "Start the desktop once" stay outside the box.
+- **[19] Move to a new PC** also sends to Ubuntu/Debian/Mint, Arch and Fedora. It says what to type there first. Files and apps' settings go along; ReyOS's own desktop settings don't. `reyos-move-apps.sh` travels along and installs the same apps there with apt, dnf or pacman and Flatpak, after asking. apt never removes something for it.
+- A file whose copy was cut off no longer stands in for the good one (`--partial-dir`).
+- Options that fail now say so: processor mode, swappiness, memory, firewall, Flatpak. **Bug found on the way:** when swap couldn't be turned off, it was still turned off for the next start.
+- Tests: `tests/test_frame.py`, `tests/test_move_computer.py`. Tried with real apt, dnf and pacman systems in containers.
+
 ## 2026-12-24 — Update reminder that stopped; System Tools shows updates (reyos-control-center 1.0.0-37, reyos-update-notifier 1.0.0-5)
 
 - **The "ReyOS updates are ready" message could stop for a whole session.** `reyos-update-check.timer` had `OnBootSec=2min` and `Persistent=true`. With the last run remembered from before the restart, a login more than 2 minutes after boot made systemd take the first run as already done (`active (elapsed)`, no next run). Reproduced with a copy of the timer. Now `OnActiveSec=2min` (from login), without `Persistent`. Works after the update and a restart.

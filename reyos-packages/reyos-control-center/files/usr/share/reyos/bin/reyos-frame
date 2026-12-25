@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Runs ReyOS Tools in a terminal of its own and passes everything through.
+Between the menu's "frame on" and "frame off" marks, whatever is shown (also by
+programs, sudo and ssh, and what is typed) is drawn inside the menu's border.
+
+  reyos-frame COMMAND...      REYOS_FRAME is set to the inner terminal's name
+
+Marks:  ESC ] 7777 ; on ; WIDTH ; COLOUR BEL     ESC ] 7777 ; off BEL
+WIDTH is the text width; COLOUR the border's SGR numbers."""
+import codecs
+import fcntl
+import os
+import pty
+import re
+import select
+import signal
+import struct
+import sys
+import termios
+import tty
+import unicodedata
+
+MARK = b"\x1b]7777;"
+CSI = re.compile(r"\x1b\[([0-9;:?<=>]*)[ -/]*([@-~])")
+# Something that may still become a whole sequence with the next piece.
+PARTIAL = re.compile(r"\x1b(\[[0-9;:?<=>]*[ -/]*|\][^\x07\x1b]*\x1b?|[()#%]?)?\Z")
+
+
+class Frame:
+    def __init__(self, width, colour):
+        self.width, self.colour = width, f"\x1b[{colour}m"
+        self.decode = codecs.getincrementaldecoder("utf8")("replace").decode
+        self.sgr, self.rest = "", ""
+        self.out = []
+        self.open()
+
+    def open(self, margin=None):
+        """A new empty row with both borders, the cursor at its start."""
+        # MARGIN: where text starts; known from the row's first character.
+        self.col, self.used, self.margin, self.word = 0, False, margin, ""
+        self.indent, self.leading = 0, True   # spaces the row starts with
+        self.out.append(f"\r{self.colour}│\x1b[0m {' ' * self.width} {self.colour}│\x1b[0m\r\x1b[2C{self.sgr}")
+
+    def newline(self):
+        self.out.append("\x1b[0m\r\n")
+        self.open()
+
+    def wrap(self):
+        """Goes on in the next row, taking the word that didn't fit along."""
+        word, margin, indent = self.word, self.margin or 0, min(self.indent, self.width // 3)
+        if word and len(word) <= self.width // 2 and self.col - len(word) > margin + indent:
+            self.move(self.col - margin - len(word))
+            self.out.append(" " * len(word))
+        else:
+            word = ""
+        self.out.append("\x1b[0m\r\n")
+        self.open(margin)
+        if margin:
+            self.move(0)
+        for ch in " " * indent + word:
+            self.put(ch)
+
+    def move(self, col):
+        """To column COL of the row's text."""
+        self.word = ""
+        self.col = max(0, min(col + (self.margin or 0), self.width))
+        self.out.append(f"\r\x1b[{2 + self.col}C")
+
+    def narrow(self, width):
+        """The window got smaller: rows from here on fit it."""
+        self.width = max(10, width)
+        if self.col > self.width:
+            self.newline()
+
+    def put(self, ch):
+        if unicodedata.combining(ch) or ch in "\u200b\u200d\ufe0e\ufe0f":
+            self.out.append(ch)
+            return
+        if self.margin is None:
+            # The menu's own texts start with two spaces; put other programs' below them.
+            self.margin = 0 if ch == " " else 2
+            if self.margin:
+                self.move(self.col)
+        size = 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+        if self.col + size > self.width:
+            if ch == " ":
+                self.word = ""   # the space between two rows
+                return
+            self.wrap()
+        if ch != " ":
+            self.leading = False
+        elif self.leading:
+            self.indent += 1
+        self.out.append(ch)
+        self.col += size
+        self.word = "" if ch == " " or size != 1 else self.word + ch
+        self.used = True
+
+    def feed(self, data):
+        text = self.rest + self.decode(data)
+        self.rest = ""
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            if ch == "\x1b":
+                if len(text) - i < 4096 and PARTIAL.match(text, i):
+                    self.rest = text[i:]
+                    break
+                i = self.escape(text, i)
+                continue
+            i += 1
+            if ch == "\n":
+                self.newline()
+            elif ch == "\r":
+                self.move(0)
+            elif ch == "\b":
+                self.move(self.col - (self.margin or 0) - 1)
+            elif ch == "\t":
+                for _ in range(8 - (self.col - (self.margin or 0)) % 8):
+                    if self.col < self.width:
+                        self.put(" ")
+            elif ch == "\x07":
+                self.out.append(ch)
+            elif ch >= " " and ch != "\x7f" and not "\x80" <= ch < "\xa0":
+                self.put(ch)
+
+    def escape(self, text, i):
+        m = CSI.match(text, i)
+        if m:
+            args, kind = m.group(1), m.group(2)
+            n = int(args) if args.isdigit() else 0
+            if kind == "m" and re.fullmatch(r"[0-9;:]*", args):
+                # Colours go on after a border was drawn. Kept short: a reset forgets the rest.
+                self.sgr = "" if args in ("", "0") else (self.sgr + m.group(0))[-400:] if not args.startswith("0;") else m.group(0)
+                self.out.append(m.group(0))
+            elif kind == "K":
+                margin = self.margin or 0
+                left, right = (margin, self.width) if n == 2 else (margin, self.col) if n == 1 else (self.col, self.width)
+                here = self.col
+                self.move(left - margin)
+                self.out.append(" " * (right - left))
+                self.move(here - margin)
+            elif kind == "C":
+                self.move(self.col - (self.margin or 0) + max(n, 1))
+            elif kind == "D":
+                self.move(self.col - (self.margin or 0) - max(n, 1))
+            elif kind == "G":
+                self.move(max(n, 1) - 1)
+            # Anything that moves to another row or clears the screen would break the border.
+            return m.end()
+        m = re.compile(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[PX^_].*?\x1b\\|\x1b[ -/]*[0-~]", re.S).match(text, i)
+        return m.end() if m else i + 1
+
+    def close(self):
+        """Leaves the cursor at the start of a free row."""
+        if self.used:
+            self.out.append("\x1b[0m\r\n")
+        else:
+            self.out.append("\x1b[0m\r\x1b[2K")
+
+    def take(self):
+        done = "".join(self.out).encode("utf8", "replace")
+        self.out = []
+        return done
+
+
+class Screen:
+    """The menu's output, with the marked parts put in a frame."""
+    def __init__(self):
+        self.frame, self.held, self.width = None, b"", 0
+
+    def feed(self, data):
+        data = self.held + data
+        self.held, out = b"", b""
+        while data:
+            at = data.find(MARK)
+            if at < 0:
+                # The start of a mark may be at the end of this piece.
+                keep = next((n for n in range(min(len(MARK) - 1, len(data)), 0, -1) if MARK.startswith(data[-n:])), 0)
+                if keep:
+                    self.held, data = data[-keep:], data[:-keep]
+                out += self.show(data)
+                break
+            out += self.show(data[:at])
+            end = data.find(b"\x07", at)
+            if end < 0:
+                if len(data) - at < 200:
+                    self.held = data[at:]
+                    break
+                end = at + len(MARK) - 1
+            out += self.mark(data[at + len(MARK):end].decode("ascii", "replace").split(";", 2))
+            data = data[end + 1:]
+        return out
+
+    def show(self, data):
+        if not self.frame:
+            return data
+        self.frame.feed(data)
+        return self.frame.take()
+
+    def mark(self, parts):
+        out = b""
+        if self.frame:
+            self.frame.close()
+            out, self.frame = self.frame.take(), None
+        if parts[0] == "on" and len(parts) == 3 and parts[1].isdigit() and 10 <= int(parts[1]) <= 500 \
+                and re.fullmatch(r"[0-9;]*", parts[2]):
+            self.width = int(parts[1])
+            self.frame = Frame(self.width, parts[2])
+            out += self.frame.take()
+        return out
+
+    def end(self):
+        out, self.held = self.show(self.held), b""
+        return out + self.mark(["off"])
+
+
+def write_all(fd, data):
+    while data:
+        data = data[os.write(fd, data):]
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("usage: reyos-frame COMMAND...", file=sys.stderr)
+        return 2
+    size = fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8)
+    before = termios.tcgetattr(0)
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, size)
+            termios.tcsetattr(0, termios.TCSANOW, before)
+            os.environ["REYOS_FRAME"] = os.ttyname(0)
+            os.execvp(sys.argv[1], sys.argv[1:])
+        finally:
+            os._exit(127)
+    screen = Screen()
+    # A signal ends the wait below through this pipe.
+    wake_r, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    signal.set_wakeup_fd(wake_w)
+    signal.signal(signal.SIGWINCH, lambda *_: None)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda n, _: sys.exit(128 + n))   # closes the inner terminal: the menu gets a hangup
+    # What was typed or pasted waits here until the program reads it, so its output is never held up.
+    keys, typed = True, b""
+    os.set_blocking(master, False)
+    try:
+        tty.setraw(0)
+        while True:
+            ready, writable, _ = select.select([master, wake_r] + ([0] if keys and len(typed) < 1 << 20 else []), [master] if typed else [], [])
+            if wake_r in ready:
+                os.read(wake_r, 100)
+            now = fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8)
+            if screen.frame:   # the menu sets the width itself before a frame starts
+                if now != size:
+                    size = now
+                    rows, cols, x, y = struct.unpack("HHHH", now)
+                    if cols:
+                        screen.frame.narrow(min(cols - 5, screen.width))
+                    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, screen.frame.width - 2, x, y))
+            elif now != size:
+                size = now
+                fcntl.ioctl(master, termios.TIOCSWINSZ, size)
+            if writable:
+                try:
+                    typed = typed[os.write(master, typed):]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    typed = b""
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                write_all(1, screen.feed(data))
+                if b"\x07" in data and not screen.frame:   # a frame may have ended: the real size again
+                    fcntl.ioctl(master, termios.TIOCSWINSZ, size)
+            if 0 in ready:
+                data = os.read(0, 4096)
+                if data:
+                    typed += data
+                else:
+                    keys = False
+                    typed += b"\x04"
+        write_all(1, screen.end())
+    finally:
+        try:
+            termios.tcsetattr(0, termios.TCSADRAIN, before)
+        except termios.error:
+            pass
+        os.close(master)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    return code if code >= 0 else 128 - code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
