@@ -1,0 +1,86 @@
+# Claude handoff — ReyRemote v0.1 (2026-12-27)
+
+## Scope and boundaries
+
+Standalone Linux developer preview at `tools/reyremote`.
+Keep on `feature/reyremote-v0.1`. Do not merge, add to stable ReyOS packages,
+alter the ISO, deploy a new RustDesk host, or release until Reynaldo approves.
+Existing ReyOS Connect, KDE preferences and RustDesk configuration remain
+untouched. The user owns a Tailscale-connected ReyOS/Ubuntu environment,
+Raspberry Pi 5 and an NVIDIA 940MX laptop; prioritize those machines.
+
+### Source map
+
+- `src/lib.rs`: validated target model, local atomic JSON storage,
+  peer discovery with bounded subprocess, launch arguments and diagnostics.
+- `src/main.rs`: native egui/eframe dashboard and four views; real actions,
+  no demo devices by default.
+- `tests/core.rs`: six core tests including exact argv against a fake
+  RustDesk executable. A UI smoke test in main.rs renders/tessellates all
+  four views at two viewport sizes without a display.
+- `Cargo.lock`: locked Rust dependencies.
+- `install-local.sh`: developer opt-in user-local installation only.
+- `assets/`: desktop entry and icon.
+
+### Verification by ChatGPT
+
+- Rust stable 1.101.0: `cargo check --locked`, `cargo build --locked`,
+  `cargo test --locked` (7 tests passed), and
+  `cargo clippy --locked --all-targets -- -D warnings` passed.
+- Headless egui UI construction and tessellation: passed.
+- `cargo build --release --locked`: passed (stripped x86_64 ELF; 7.6 MiB; GLIBC_2.39 minimum).
+- `bash -n install-local.sh` and installation into isolated temporary HOME/XDG_DATA_HOME: passed; installed executable matched the built binary.
+- Actual Xorg display unavailable in the build sandbox, so no claimed
+  native screenshot or visual QA on desktop hardware.
+- No RustDesk/Tailscale service or authorized remote host was available
+  to prove a live remote session. Mocked CLI verifies exact arguments,
+  not remote accessibility or security. No claims of improved framerate.
+
+## Gate 1 — on Ubuntu developer machine
+
+1. From a checked-out branch, run locked Cargo tests/clippy/build; report
+   OS, Rust, eframe and RustDesk versions.
+2. Start the native UI and capture 1030x700 and 850x540.
+   Check layout with very long host names, error messages, and high DPI.
+3. Test Add, Favorite, Remove (confirm), persistence across relaunch,
+   missing RustDesk, disconnected/expired Tailscale, and corrupt config.
+4. Use two personally authorized machines and verify ID and file-transfer
+   requests trigger RustDesk's usual permission/authentication behavior.
+   On trusted tailnet only, enable direct IP access on target manually,
+   restrict the TCP 21118 firewall/ACL to authorized sources, and verify
+   requested connection. Disable after tests if no longer needed.
+5. Check no credentials are stored/passed by ReyRemote, no unexpected
+   network requests, no service creation, and no ports are opened.
+6. Verify user-local installer with a temporary HOME/XDG_DATA_HOME and
+   then on developer machine. Do not add stable packages.
+
+## Gate 2 — Wayland/black or green screen triage
+
+Run on ReyOS KDE Plasma Wayland and X11 if available; Ubuntu as comparative
+baseline. Use the 940MX and, if available, Intel/AMD systems. Test a valid
+authorized session, monitor switching, resize, lock/unlock and suspend/resume.
+Record RustDesk capture backend, codec settings, GPU driver version,
+session type, portal/PipeWire status, frames, CPU and GPU use, and latency.
+Compare hardware codec on/off in actual RustDesk settings. Capture only
+non-sensitive logs and redact IDs, device addresses, and tokens.
+Do not make display-server, driver, firewall, or systemd changes without
+explicit authorization. Report reproducible errors and isolate upstream
+RustDesk bugs before proposing a targeted patch.
+
+## Gate 3 — next implementation
+
+- Add connection profiles, explicit manual endpoint edit, accessibility,
+  route diagnostics, secure opt-in retry and accurate real session status
+  only with a confirmed upstream event API.
+- Decide whether a fork is necessary after the benchmark. If yes, implement
+  in a dedicated fork respecting RustDesk AGPL source obligations; do not
+  copy RustDesk source into this MPL launcher without license review.
+- Investigate integration into existing ReyOS Connect only after tests;
+  share one launch API rather than duplicating unattended credentials.
+- Evaluate Pi 5 relay deployment using the upstream RustDesk server on a
+  private Tailscale network if needed; no public exposure or automatic
+  deployment. Keep relay separate from other services.
+- Consider Windows and mobile clients after desktop validation.
+
+Report changed files, pass/fail evidence, remaining bugs and next action.
+Do not proceed into a stable update or new ISO automatically.

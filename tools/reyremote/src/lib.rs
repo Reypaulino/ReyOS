@@ -1,0 +1,437 @@
+//! Original ReyRemote launcher. Remote authentication, transport and capture remain in RustDesk.
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{self, Read, Write},
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const DIRECT_PORT: u16 = 21118;
+const MAX_JSON: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Target {
+    RustDeskId(String),
+    PrivateIp(Ipv4Addr),
+}
+impl Target {
+    pub fn parse(value: &str) -> Result<Self, &'static str> {
+        let value = value.trim();
+        if let Ok(ip) = value.parse::<Ipv4Addr>() {
+            return if (ip.is_private() || is_tailnet(ip)) && !ip.is_unspecified() {
+                Ok(Self::PrivateIp(ip))
+            } else {
+                Err("Direct IP must be a private LAN or Tailscale IPv4 address.")
+            };
+        }
+        let id = value.replace(' ', "");
+        if (6..=32).contains(&id.len())
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            && id.as_bytes()[0].is_ascii_alphanumeric()
+            && id.bytes().any(|c| c.is_ascii_digit())
+        {
+            Ok(Self::RustDeskId(id))
+        } else {
+            Err("Enter a RustDesk ID or private IPv4 address (no URLs, ports or passwords).")
+        }
+    }
+    pub fn value(&self) -> String {
+        match self {
+            Self::RustDeskId(id) => id.clone(),
+            Self::PrivateIp(ip) => ip.to_string(),
+        }
+    }
+    pub fn route(&self) -> &'static str {
+        match self {
+            Self::RustDeskId(_) => "RustDesk ID",
+            Self::PrivateIp(ip) if is_tailnet(*ip) => "Tailscale IPv4",
+            Self::PrivateIp(_) => "Private LAN IPv4",
+        }
+    }
+    pub fn is_valid(&self) -> bool {
+        Self::parse(&self.value()).as_ref() == Ok(self)
+    }
+}
+pub fn is_tailnet(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 100 && (64..=127).contains(&b)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Device {
+    pub name: String,
+    pub target: Target,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub last_requested: Option<u64>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Store {
+    pub devices: Vec<Device>,
+}
+impl Store {
+    pub fn add(&mut self, name: &str, group: &str, target: Target) -> Result<(), &'static str> {
+        let name = name.trim();
+        let group = group.trim();
+        if name.is_empty()
+            || name.chars().count() > 80
+            || name.chars().any(char::is_control)
+            || group.chars().count() > 50
+            || group.chars().any(char::is_control)
+        {
+            return Err(
+                "Enter a device name (1–80 characters) and a group of up to 50 characters.",
+            );
+        }
+        if !target.is_valid() {
+            return Err("Invalid connection target.");
+        }
+        if self.devices.len() >= 500 {
+            return Err("Saved device limit reached.");
+        }
+        if self.devices.iter().any(|d| d.target == target) {
+            return Err("This device is already saved.");
+        }
+        self.devices.push(Device {
+            name: name.into(),
+            group: group.into(),
+            target,
+            favorite: false,
+            last_requested: None,
+        });
+        Ok(())
+    }
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let f = match fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut bytes = Vec::new();
+        f.take((MAX_JSON + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_JSON {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Device file too large",
+            ));
+        }
+        let s: Self = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let mut validated = Self::default();
+        for d in s.devices {
+            validated
+                .add(&d.name, &d.group, d.target.clone())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let entry = validated.devices.last_mut().unwrap();
+            entry.favorite = d.favorite;
+            entry.last_requested = d.last_requested;
+        }
+        Ok(validated)
+    }
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing parent directory"))?;
+        fs::create_dir_all(dir)?;
+        let temp = dir.join(format!(
+            ".devices-{}-{}.tmp",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let result = (|| {
+            let mut file = opts.open(&temp)?;
+            serde_json::to_writer_pretty(&mut file, self).map_err(io::Error::other)?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            fs::rename(&temp, path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result
+    }
+}
+pub fn store_path() -> io::Result<PathBuf> {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".config"))
+        })
+        .ok_or_else(|| io::Error::other("No user configuration directory"))?;
+    Ok(base.join("reyremote/devices.json"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub os: String,
+    pub online: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Status {
+    #[serde(default)]
+    backend_state: String,
+    #[serde(default)]
+    peer: Option<BTreeMap<String, PeerWire>>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PeerWire {
+    #[serde(default)]
+    host_name: String,
+    #[serde(default, rename = "DNSName")]
+    dns_name: String,
+    #[serde(default, rename = "OS")]
+    os: String,
+    #[serde(default, rename = "TailscaleIPs")]
+    tailscale_ips: Option<Vec<String>>,
+    #[serde(default)]
+    online: bool,
+}
+pub fn parse_tailnet(bytes: &[u8]) -> Result<Vec<Peer>, String> {
+    if bytes.len() > MAX_JSON {
+        return Err("Tailscale status exceeds size limit".into());
+    }
+    let status: Status = serde_json::from_slice(bytes)
+        .map_err(|_| "Invalid Tailscale status response".to_string())?;
+    if status.backend_state != "Running" {
+        return Err(format!(
+            "Tailscale is not running ({})",
+            status.backend_state
+        ));
+    }
+    let mut peers = Vec::new();
+    for p in status.peer.unwrap_or_default().into_values() {
+        if let Some(ip) = p
+            .tailscale_ips
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s.parse::<Ipv4Addr>().ok())
+            .find(|ip| is_tailnet(*ip))
+        {
+            let raw = if p.host_name.is_empty() {
+                p.dns_name.trim_end_matches('.').to_string()
+            } else {
+                p.host_name
+            };
+            let name: String = raw.chars().filter(|c| !c.is_control()).take(80).collect();
+            peers.push(Peer {
+                name: if name.is_empty() {
+                    ip.to_string()
+                } else {
+                    name
+                },
+                ip,
+                os: p.os.chars().filter(|c| !c.is_control()).take(32).collect(),
+                online: p.online,
+            });
+        }
+    }
+    peers.sort_by(|a, b| {
+        b.online
+            .cmp(&a.online)
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then(a.ip.cmp(&b.ip))
+    });
+    peers.dedup_by_key(|p| p.ip);
+    Ok(peers)
+}
+
+/// Bounded local child process. No shell, no login, no remote settings changes.
+pub fn read_command(program: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let pipe = child.stdout.take().ok_or("No output pipe")?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = pipe
+            .take((MAX_JSON + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = tx.send(result);
+    });
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return Err(format!("Command failed ({status})"));
+                }
+                let bytes = rx
+                    .recv_timeout(Duration::from_secs(1))
+                    .map_err(|_| "Command output timed out")?
+                    .map_err(|e| e.to_string())?;
+                if bytes.len() > MAX_JSON {
+                    return Err("Command output too large".into());
+                }
+                return Ok(bytes);
+            }
+            Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(30)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Command timed out".into());
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
+    }
+}
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    env::var_os("PATH")
+        .into_iter()
+        .flat_map(|v| env::split_paths(&v).collect::<Vec<_>>())
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(name))
+        .find(|p| {
+            let Ok(meta) = p.metadata() else { return false };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                meta.is_file() && meta.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            {
+                meta.is_file()
+            }
+        })
+}
+pub fn discover() -> Result<Vec<Peer>, String> {
+    let path = find_program("tailscale").ok_or("Tailscale CLI not installed")?;
+    parse_tailnet(&read_command(
+        &path,
+        &["status", "--json"],
+        Duration::from_secs(5),
+    )?)
+}
+pub fn launch(target: &Target, mode: Mode) -> Result<Child, String> {
+    let program = find_program("rustdesk").ok_or("RustDesk is not installed or not on PATH")?;
+    launch_with(&program, target, mode)
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Desktop,
+    Files,
+}
+pub fn launch_with(program: &Path, target: &Target, mode: Mode) -> Result<Child, String> {
+    if !target.is_valid() {
+        return Err("Invalid connection target".into());
+    }
+    let verb = match mode {
+        Mode::Desktop => "--connect",
+        Mode::Files => "--file-transfer",
+    };
+    Command::new(program)
+        .arg(verb)
+        .arg(target.value())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+pub fn diagnostics() -> Vec<(String, String)> {
+    let session = env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| {
+        if env::var_os("WAYLAND_DISPLAY").is_some() {
+            "wayland".into()
+        } else if env::var_os("DISPLAY").is_some() {
+            "x11".into()
+        } else {
+            "unknown".into()
+        }
+    });
+    let mut result = vec![
+        ("Desktop session".into(), session),
+        (
+            "RustDesk engine".into(),
+            find_program("rustdesk")
+                .map(|_| "Installed".into())
+                .unwrap_or("Not found".into()),
+        ),
+        (
+            "Tailscale CLI".into(),
+            find_program("tailscale")
+                .map(|_| "Installed".into())
+                .unwrap_or("Not found".into()),
+        ),
+    ];
+    for (label, path) in [
+        ("PipeWire socket", "pipewire-0"),
+        ("Session D-Bus socket", "bus"),
+    ] {
+        let exists = env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .is_some_and(|p| p.join(path).exists());
+        result.push((
+            label.into(),
+            if exists { "Detected" } else { "Not detected" }.into(),
+        ));
+    }
+    let mut gpu = Vec::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            let name = ent.file_name().to_string_lossy().to_string();
+            if !name.starts_with("card") || name.contains('-') {
+                continue;
+            }
+            if let Ok(v) = fs::read_to_string(p.join("device/vendor")) {
+                let vendor = match v.trim() {
+                    "0x10de" => "NVIDIA",
+                    "0x1002" => "AMD",
+                    "0x8086" => "Intel",
+                    _ => "Other",
+                };
+                gpu.push(format!("{name}: {vendor}"));
+            }
+        }
+    }
+    gpu.sort();
+    result.push((
+        "Graphics adapters".into(),
+        if gpu.is_empty() {
+            "Not detected".into()
+        } else {
+            gpu.join(", ")
+        },
+    ));
+    result
+}

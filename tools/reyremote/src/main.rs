@@ -1,0 +1,608 @@
+use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, Vec2};
+use reyremote::{Device, Mode, Peer, Store, Target};
+use std::{
+    path::PathBuf,
+    process::Child,
+    sync::mpsc::{self, Receiver},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const COPPER: Color32 = Color32::from_rgb(224, 151, 102);
+const INK: Color32 = Color32::from_rgb(18, 20, 24);
+const SURFACE: Color32 = Color32::from_rgb(29, 32, 38);
+const MUTED: Color32 = Color32::from_rgb(151, 158, 170);
+const GREEN: Color32 = Color32::from_rgb(128, 211, 161);
+const LINE: Color32 = Color32::from_rgb(51, 55, 63);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Devices,
+    Favorites,
+    Tailnet,
+    Diagnostics,
+}
+struct Editor {
+    name: String,
+    group: String,
+    address: String,
+}
+struct App {
+    view: View,
+    store: Store,
+    path: Option<PathBuf>,
+    storage_issue: Option<String>,
+    query: String,
+    quick: String,
+    editor: Option<Editor>,
+    delete: Option<Target>,
+    peers: Vec<Peer>,
+    discovery: Option<Receiver<Result<Vec<Peer>, String>>>,
+    tailnet_note: String,
+    tailnet_fresh: bool,
+    messages: Vec<(bool, String)>,
+    children: Vec<Child>,
+    diagnostic: Vec<(String, String)>,
+}
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let (path, store, storage_issue) = match reyremote::store_path() {
+            Ok(path) => match Store::load(&path) {
+                Ok(s) => (Some(path), s, None),
+                Err(e) => (
+                    Some(path),
+                    Store::default(),
+                    Some(format!(
+                        "Saved devices could not be read. Original file left unchanged: {e}"
+                    )),
+                ),
+            },
+            Err(e) => (None, Store::default(), Some(e.to_string())),
+        };
+        Self::from_store(&cc.egui_ctx, path, store, storage_issue)
+    }
+    fn from_store(
+        ctx: &egui::Context,
+        path: Option<PathBuf>,
+        store: Store,
+        storage_issue: Option<String>,
+    ) -> Self {
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = INK;
+        visuals.window_fill = SURFACE;
+        visuals.extreme_bg_color = Color32::from_rgb(12, 14, 17);
+        visuals.widgets.inactive.bg_fill = SURFACE;
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(54, 59, 69);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(73, 57, 49);
+        visuals.selection.bg_fill = Color32::from_rgb(96, 63, 43);
+        visuals.selection.stroke = Stroke::new(1_f32, COPPER);
+        ctx.set_visuals(visuals);
+        let mut style = (*ctx.style()).clone();
+        style.spacing.item_spacing = Vec2::new(10., 10.);
+        style.spacing.button_padding = Vec2::new(14., 8.);
+        ctx.set_style(style);
+        Self {
+            view: View::Devices,
+            store,
+            path,
+            storage_issue,
+            query: String::new(),
+            quick: String::new(),
+            editor: None,
+            delete: None,
+            peers: vec![],
+            discovery: None,
+            tailnet_note: "Refresh to list devices from your own Tailscale network.".into(),
+            tailnet_fresh: false,
+            messages: vec![],
+            children: vec![],
+            diagnostic: reyremote::diagnostics(),
+        }
+    }
+    fn message(&mut self, ok: bool, msg: impl Into<String>) {
+        self.messages.push((ok, msg.into()));
+        if self.messages.len() > 5 {
+            self.messages.remove(0);
+        }
+    }
+    fn change(&mut self, f: impl FnOnce(&mut Store) -> Result<(), &'static str>) {
+        if self.storage_issue.is_some() {
+            self.message(
+                false,
+                "Saved-device storage is read-only until the configuration issue is resolved.",
+            );
+            return;
+        }
+        let mut next = self.store.clone();
+        if let Err(e) = f(&mut next) {
+            self.message(false, e);
+            return;
+        }
+        let Some(path) = &self.path else {
+            self.message(false, "No saved-device path");
+            return;
+        };
+        match next.save(path) {
+            Ok(()) => {
+                self.store = next;
+                self.message(true, "Saved devices updated.");
+            }
+            Err(e) => self.message(false, format!("Could not save devices: {e}")),
+        }
+    }
+    fn connect(&mut self, target: Target, mode: Mode) {
+        match reyremote::launch(&target, mode) {
+            Ok(child) => {
+                self.children.push(child);
+                if self.store.devices.iter().any(|d| d.target == target)
+                    && self.storage_issue.is_none()
+                {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    self.change(|s| {
+                        if let Some(d) = s.devices.iter_mut().find(|d| d.target == target) {
+                            d.last_requested = Some(now);
+                        }
+                        Ok(())
+                    });
+                }
+                self.message(true,format!("{} request opened in RustDesk. Complete authentication in RustDesk; session status is not tracked here.",target.route()));
+            }
+            Err(e) => self.message(false, e),
+        }
+    }
+    fn quick_connect(&mut self) {
+        match Target::parse(&self.quick) {
+            Ok(target) => self.connect(target, Mode::Desktop),
+            Err(e) => self.message(false, e),
+        }
+    }
+    fn refresh(&mut self, ctx: &egui::Context) {
+        if self.discovery.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        self.discovery = Some(rx);
+        self.tailnet_fresh = false;
+        self.tailnet_note = "Reading local Tailscale status…".into();
+        std::thread::spawn(move || {
+            let _ = tx.send(reyremote::discover());
+            ctx.request_repaint();
+        });
+    }
+    fn poll(&mut self, ctx: &egui::Context) {
+        let event = self.discovery.as_ref().map(|rx| rx.try_recv());
+        match event {
+            Some(Ok(Ok(peers))) => {
+                self.discovery = None;
+                self.tailnet_note = format!(
+                    "{} devices reported by Tailscale. Online status is not RustDesk reachability.",
+                    peers.len()
+                );
+                self.peers = peers;
+                self.tailnet_fresh = true;
+            }
+            Some(Ok(Err(e))) => {
+                self.discovery = None;
+                self.tailnet_note = format!("Refresh failed: {e}");
+                self.tailnet_fresh = false;
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.discovery = None;
+                self.tailnet_note = "Discovery stopped unexpectedly.".into();
+                self.tailnet_fresh = false;
+            }
+            _ => {}
+        }
+        let mut index = 0;
+        while index < self.children.len() {
+            match self.children[index].try_wait() {
+                Ok(None) => index += 1,
+                Ok(Some(status)) => {
+                    let mut child = self.children.swap_remove(index);
+                    let _ = child.wait();
+                    if !status.success() {
+                        self.message(
+                            false,
+                            format!("RustDesk exited with {status}. Check its window or logs."),
+                        );
+                    }
+                }
+                Err(e) => {
+                    let mut child = self.children.swap_remove(index);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    self.message(false, format!("Unable to track launched process: {e}"));
+                }
+            }
+        }
+        if self.discovery.is_some() || !self.children.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+    fn nav(&mut self, ui: &mut egui::Ui, label: &str, view: View) {
+        if ui
+            .add_sized(
+                [ui.available_width(), 35.],
+                egui::Button::new(RichText::new(label).size(15.)).selected(self.view == view),
+            )
+            .clicked()
+        {
+            self.view = view;
+            self.query.clear();
+        }
+    }
+    fn device_card(&mut self, ui: &mut egui::Ui, d: Device) {
+        egui::Frame::new()
+            .fill(SURFACE)
+            .stroke(Stroke::new(1_f32, LINE))
+            .corner_radius(10.)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("▣").size(25.).color(COPPER));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&d.name).size(17.).strong());
+                        ui.label(
+                            RichText::new(format!("{}  ·  {}", d.target.route(), d.target.value()))
+                                .color(MUTED),
+                        );
+                        if !d.group.is_empty() {
+                            ui.label(RichText::new(&d.group).small().color(MUTED));
+                        }
+                        if d.last_requested.is_some() {
+                            ui.label(RichText::new("Previously requested").small().color(MUTED));
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("Remove").clicked() {
+                            self.delete = Some(d.target.clone());
+                        }
+                        if ui
+                            .small_button(if d.favorite { "★" } else { "☆" })
+                            .on_hover_text("Toggle favorite")
+                            .clicked()
+                        {
+                            self.change(|s| {
+                                if let Some(item) =
+                                    s.devices.iter_mut().find(|item| item.target == d.target)
+                                {
+                                    item.favorite = !item.favorite;
+                                }
+                                Ok(())
+                            });
+                        }
+                        if ui.button("Files").clicked() {
+                            self.connect(d.target.clone(), Mode::Files);
+                        }
+                        if ui.add(primary("Connect")).clicked() {
+                            self.connect(d.target, Mode::Desktop);
+                        }
+                    });
+                });
+            });
+    }
+    fn peer_card(&mut self, ui: &mut egui::Ui, p: Peer) {
+        egui::Frame::new()
+            .fill(SURFACE)
+            .stroke(Stroke::new(1_f32, LINE))
+            .corner_radius(10.)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("●").color(if p.online && self.tailnet_fresh {
+                        GREEN
+                    } else {
+                        MUTED
+                    }));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&p.name).size(17.).strong());
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  ·  {}  ·  {}",
+                                p.ip,
+                                p.os,
+                                if !self.tailnet_fresh {
+                                    "Stale"
+                                } else if p.online {
+                                    "Online on tailnet"
+                                } else {
+                                    "Offline on tailnet"
+                                }
+                            ))
+                            .color(MUTED),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let target = Target::PrivateIp(p.ip);
+                        if ui
+                            .add_enabled(
+                                self.tailnet_fresh
+                                    && !self.store.devices.iter().any(|d| d.target == target),
+                                egui::Button::new("Save"),
+                            )
+                            .clicked()
+                        {
+                            self.editor = Some(Editor {
+                                name: p.name.clone(),
+                                group: "Tailscale".into(),
+                                address: p.ip.to_string(),
+                            });
+                        }
+                        if ui
+                            .add_enabled(self.tailnet_fresh && p.online, primary("Connect"))
+                            .clicked()
+                        {
+                            self.connect(target, Mode::Desktop);
+                        }
+                    });
+                });
+            });
+    }
+    fn editor_window(&mut self, ctx: &egui::Context) {
+        if let Some(mut e) = self.editor.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Save a device")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(380.)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label("Device name");
+                    ui.text_edit_singleline(&mut e.name);
+                    ui.label("RustDesk ID or private IPv4");
+                    ui.text_edit_singleline(&mut e.address);
+                    ui.label("Group (optional)");
+                    ui.text_edit_singleline(&mut e.group);
+                    ui.label(
+                        RichText::new("Passwords and approvals stay in RustDesk.")
+                            .color(MUTED)
+                            .small(),
+                    );
+                    ui.horizontal(|ui| {
+                        cancel = ui.button("Cancel").clicked();
+                        save = ui.add(primary("Save device")).clicked();
+                    });
+                });
+            if save {
+                match Target::parse(&e.address) {
+                    Ok(t) => {
+                        let before = self.store.devices.len();
+                        self.change(|s| s.add(&e.name, &e.group, t));
+                        if self.store.devices.len() == before {
+                            self.editor = Some(e);
+                        }
+                    }
+                    Err(err) => {
+                        self.message(false, err);
+                        self.editor = Some(e);
+                    }
+                }
+            } else if open && !cancel {
+                self.editor = Some(e);
+            }
+        }
+        if let Some(target) = self.delete.take() {
+            let mut open = true;
+            let mut confirm = false;
+            let mut cancel = false;
+            egui::Window::new("Remove saved device?")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(
+                        "This removes only the local shortcut. The remote computer is unchanged.",
+                    );
+                    ui.horizontal(|ui| {
+                        cancel = ui.button("Cancel").clicked();
+                        confirm = ui.button("Remove").clicked();
+                    });
+                });
+            if confirm {
+                self.change(|s| {
+                    s.devices.retain(|d| d.target != target);
+                    Ok(())
+                });
+            } else if open && !cancel {
+                self.delete = Some(target);
+            }
+        }
+    }
+}
+fn primary(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).strong().color(INK)).fill(COPPER)
+}
+fn heading(ui: &mut egui::Ui, title: &str, desc: &str) {
+    ui.label(RichText::new(title).size(29.).strong());
+    ui.label(RichText::new(desc).color(MUTED).size(14.));
+    ui.add_space(10.);
+}
+impl App {
+    fn render(&mut self, ctx: &egui::Context) {
+        self.poll(ctx);
+        egui::SidePanel::left("sidebar")
+            .exact_width(205.)
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .inner_margin(egui::Margin::same(17)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("◈").size(28.).color(COPPER));
+                    ui.label(RichText::new("ReyRemote").size(22.).strong());
+                });
+                ui.label(
+                    RichText::new("ReyOS  /  Remote access")
+                        .color(MUTED)
+                        .small(),
+                );
+                ui.add_space(24.);
+                self.nav(ui, "Devices", View::Devices);
+                self.nav(ui, "Favorites", View::Favorites);
+                self.nav(ui, "Tailscale network", View::Tailnet);
+                self.nav(ui, "Diagnostics", View::Diagnostics);
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.label(
+                        RichText::new("v0.1  •  Linux developer preview")
+                            .color(MUTED)
+                            .small(),
+                    );
+                    ui.separator();
+                    ui.label(
+                        RichText::new("RustDesk handles the session.")
+                            .color(MUTED)
+                            .small(),
+                    );
+                });
+            });
+        egui::TopBottomPanel::bottom("messages")
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .inner_margin(egui::Margin::same(10)),
+            )
+            .show(ctx, |ui| {
+                if let Some((ok, msg)) = self.messages.last().cloned() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(if ok { "●" } else { "!" }).color(if ok {
+                            GREEN
+                        } else {
+                            COPPER
+                        }));
+                        ui.label(msg);
+                        if ui.small_button("Dismiss").clicked() {
+                            self.messages.clear();
+                        }
+                    });
+                } else {
+                    ui.label(
+                        RichText::new(
+                            "Ready  •  No automatic connections or background host services",
+                        )
+                        .color(MUTED)
+                        .small(),
+                    );
+                }
+            });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(INK).inner_margin(egui::Margin::same(24))).show(ctx,|ui|{
+            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
+                if let Some(msg)=&self.storage_issue{ui.colored_label(COPPER,msg);}
+                match self.view{
+                    View::Devices|View::Favorites=>{
+                        let is_fav=self.view==View::Favorites;
+                        heading(ui,if is_fav{"Favorites"}else{"Your devices"},"Open remote desktops or transfer files with the installed RustDesk client.");
+                        if !is_fav {
+                            egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32,LINE)).corner_radius(12.).inner_margin(egui::Margin::same(18)).show(ui,|ui|{
+                                ui.label(RichText::new("Quick connect").strong().size(18.));
+                                ui.horizontal(|ui|{
+                                    let edit=ui.add_sized([ui.available_width().max(230.)-120.,34.],egui::TextEdit::singleline(&mut self.quick).hint_text("RustDesk ID or private IPv4"));
+                                    let enter=edit.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
+                                    if ui.add(primary("Connect")).clicked()||enter{self.quick_connect();}
+                                });
+                                ui.label(RichText::new("Direct IP: enable on the target and allow TCP 21118 only on trusted interfaces.").small().color(MUTED));
+                            });
+                            ui.add_space(10.);
+                        }
+                        ui.horizontal(|ui|{ui.label(RichText::new("Saved devices").strong().size(19.));ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if ui.add_enabled(self.storage_issue.is_none(),primary("+ Add device")).clicked(){self.editor=Some(Editor{name:String::new(),group:String::new(),address:self.quick.clone()});}});});
+                        ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search name, group, or address").desired_width(330.));
+                        let q=self.query.to_lowercase();let mut devices:Vec<_>=self.store.devices.iter().filter(|d|(!is_fav||d.favorite)&&(d.name.to_lowercase().contains(&q)||d.group.to_lowercase().contains(&q)||d.target.value().to_lowercase().contains(&q))).cloned().collect();
+                        devices.sort_by(|a,b|b.favorite.cmp(&a.favorite).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+                        if devices.is_empty(){ui.add_space(30.);ui.label(RichText::new(if self.query.is_empty(){if is_fav{"No favorites yet. Star a saved device to keep it here."}else{"No saved devices yet. Add a RustDesk ID or discover your Tailscale network."}}else{"No matching devices."}).color(MUTED));}
+                        for d in devices { self.device_card(ui,d); }
+                    }
+                    View::Tailnet=>{
+                        heading(ui,"Tailscale network","Discover peers from the local Tailscale CLI. No network scan, port forwarding or public exposure.");
+                        ui.horizontal(|ui|{if ui.add_enabled(self.discovery.is_none(),primary("Refresh devices")).clicked(){self.refresh(ctx);}
+ if self.discovery.is_some(){ui.spinner();}});
+                        ui.label(RichText::new(&self.tailnet_note).color(MUTED));ui.add_space(8.);
+                        let peers=self.peers.clone();for p in peers {self.peer_card(ui,p);}
+                        ui.add_space(8.);ui.label(RichText::new("Only peers with Tailscale IPv4 addresses appear. RustDesk and direct IP must be enabled by the remote owner.").color(MUTED).small());
+                    }
+                    View::Diagnostics=>{
+                        heading(ui,"Connection diagnostics","Read-only checks to help troubleshoot the Linux desktop. They do not change the capture backend.");
+                        if ui.button("Refresh local checks").clicked(){self.diagnostic=reyremote::diagnostics();}
+                        for (key,value) in &self.diagnostic {egui::Frame::new().fill(SURFACE).corner_radius(8.).inner_margin(egui::Margin::same(12)).show(ui,|ui|{ui.horizontal(|ui|{ui.label(RichText::new(key).strong());ui.with_layout(Layout::right_to_left(Align::Center),|ui|{ui.label(RichText::new(value).color(MUTED));});});});}
+                        ui.add_space(10.);ui.label(RichText::new("Blank or green screen?").strong().size(19.));
+                        ui.label("Check the remote owner’s desktop session. On Wayland, verify the screen-sharing permission and PipeWire/portal service. Compare the same connection in an X11 session if available. Test hardware codec off vs. on using RustDesk’s own settings. Do not disable authentication or force a compositor restart.");
+                        ui.label(RichText::new("A detected socket or GPU does not establish that capture or hardware decoding works.").color(MUTED).small());
+                    }
+                }
+            });
+        });
+        self.editor_window(ctx);
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.render(ctx);
+    }
+}
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1030., 700.])
+            .with_min_inner_size([850., 540.])
+            .with_title("ReyRemote"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "ReyRemote",
+        options,
+        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+    )
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    #[test]
+    fn all_views_render_headlessly_at_minimum_and_default_window_sizes() {
+        let ctx = egui::Context::default();
+        let mut store = Store::default();
+        store
+            .add(
+                "Office PC with a deliberately long test name",
+                "Home office",
+                Target::parse("100.70.4.3").unwrap(),
+            )
+            .unwrap();
+        store.devices[0].favorite = true;
+        let mut app = App::from_store(&ctx, None, store, None);
+        app.peers = vec![Peer {
+            name: "Raspberry Pi".into(),
+            ip: "100.70.0.1".parse().unwrap(),
+            os: "linux".into(),
+            online: true,
+        }];
+        app.tailnet_fresh = true;
+        for size in [[850., 540.], [1030., 700.]] {
+            for view in [
+                View::Devices,
+                View::Favorites,
+                View::Tailnet,
+                View::Diagnostics,
+            ] {
+                app.view = view;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::from(size),
+                    )),
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| app.render(ctx));
+                assert!(!output.shapes.is_empty());
+                let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+                assert!(!primitives.is_empty());
+            }
+        }
+    }
+}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=ReyRemote
+Comment=Launch remote desktop connections with RustDesk and Tailscale
+Exec=reyremote
+Icon=reyremote
+Terminal=false
+Type=Application
+Categories=Network;RemoteAccess;
+StartupNotify=true
