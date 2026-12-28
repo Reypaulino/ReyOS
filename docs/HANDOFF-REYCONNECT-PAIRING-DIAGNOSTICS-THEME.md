@@ -1,7 +1,7 @@
 # ReyOS Connect — Bluetooth, diagnostics, and system Look fix
 **Claude first-read handoff · 2026-12-28**
 
-**Status (Claude, 2026-12-28): checked on the owner's laptop, two root problems fixed. Not merged, installed or published.**
+**Status (Claude, 2026-12-28): checked on the owner's laptop, two root problems fixed. Owner approved the release on 2026-12-28.**
 
 ## Results on real hardware
 
@@ -15,15 +15,17 @@ ReyOS laptop, reyos-connect 1.0.0-23 (same as main), Plasma 6.8.4 Wayland, PySid
 | Adapter on, one paired accessory (game controller) | shown, matches `bluetoothctl` |
 | Diagnostics | 13 rows; 23 shows none |
 | Pair new device | `kcmshell6 kcm_bluetooth` exists and opens |
-| Looks | fresh start Crimson and Light; live change to Forest, Light, Violet: colors follow |
+| Looks | fresh start and live changes in all six Looks and Light; narrow window; 2x scale |
 | Close during checks | clean exit (aborted before) |
-| Unit tests | 37 pass, Codex review |
+| Default Look never changed | was light blue with the first candidate (KDE stores no colors until a Look is applied); fixed in `look_colors.py`, first live change works too |
+| Unit tests | 41 pass, Codex review |
+| Update 23 to 24 and back to 23 | pass, clean container on the stable snapshot |
 
 The app ran in a private offscreen session with its own settings, so KDE Connect shows "not running" there. In that session 23 fell back to plain Qt colors; what 23 does on the real desktop was not compared.
 
-**Not tested:** pairing a real phone, Connect/Disconnect, the phone test, adapter off or missing on hardware, WireGuard connected, Copper/Graphite/Slate, high DPI, the installed package on the real desktop.
+**Not tested:** pairing a real phone, Connect/Disconnect, the phone test, adapter off or missing on hardware, WireGuard connected, the installed package on the real desktop.
 
-**Note:** WireGuard shows a red "Fail" when it is only switched off while Tailscale works. Suggest "Not connected" in grey.
+A VPN that is off or not set up shows a grey "Not connected" instead of a red "Fail".
 
 ## User report and branch
 

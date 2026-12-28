@@ -104,9 +104,14 @@ def collect(kde_running, bluetooth, vpn, ssh_status, check_firewall=firewall_sta
                 continue
 
             def vpn_check():
-                connected = bool(getter()[connected_key])
-                status(name, connected, "VPN is connected.", "VPN is not connected.")
-                return connected
+                state = getter()
+                if state.get("serviceActive") and not state.get("backendState"):
+                    # Tailscale runs but gave no usable answer: not the same as "off".
+                    raise RuntimeError("no status")
+                connected = bool(state[connected_key])
+                # Both VPNs are optional: switched off is a choice, not a fault.
+                add(name, "PASS" if connected else "NOT_CONNECTED",
+                    "VPN is connected." if connected else "VPN is not connected or not set up.")
 
             attempt(name, vpn_check)
     add("Remote route", "NOT_TESTED",

@@ -63,7 +63,7 @@ Kirigami.ScrollablePage {
                             Layout.fillWidth: true
                             Controls.Label { text: modelData.check; font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
                             StatusPill {
-                                text: modelData.result === "PASS" ? "Pass" : modelData.result === "FAIL" ? "Fail" : modelData.result === "ERROR" ? "Error" : "Not tested"
+                                text: modelData.result === "PASS" ? "Pass" : modelData.result === "FAIL" ? "Fail" : modelData.result === "ERROR" ? "Error" : modelData.result === "NOT_CONNECTED" ? "Not connected" : "Not tested"
                                 tone: modelData.result === "PASS" ? "positive" : (modelData.result === "FAIL" || modelData.result === "ERROR") ? "negative" : "muted"
                             }
                         }

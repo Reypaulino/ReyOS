@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
 import kdeconnect_dbus as kdc
+import look_colors
 from providers import bluetooth_provider as bt
 from providers import connection_diagnostics
 from providers import linked_devices
@@ -751,6 +752,7 @@ def main():
     app.setApplicationName("ReyOS Connect")
     app.setDesktopFileName("org.reyos.Connect")
     app.setOrganizationName("ReyOS")
+    look_colors.follow(app)
 
     engine = QQmlApplicationEngine()
     backend = Backend()

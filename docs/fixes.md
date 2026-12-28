@@ -2,6 +2,14 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-28 — ReyOS Connect: Bluetooth and Diagnostics pages work again (reyos-connect 1.0.0-24)
+
+- **Bug (owner's report):** Bluetooth said "isn't available" and Diagnostics stayed empty. PySide6 returns BlueZ's device list as a `QDBusArgument` Python can't read (`TypeError: 'QDBusArgument' object is not iterable`), and one failing check emptied the whole Diagnostics page. The list now comes from `busctl --json`, and every check stands alone.
+- **New:** Pair new device (opens KDE's Bluetooth settings). A VPN that is off shows "Not connected", not "Fail".
+- **Looks:** the app uses KDE's own controls and follows a Look change while open. KDE stores no colors until a Look is applied, so a never-changed default would have been light blue: `look_colors.py` reads the Look's color file until then.
+- Closing the app during a check aborted it (a running QThread was destroyed). The phone test used a D-Bus path's text form, so contacts could never be read.
+- **Tested:** laptop with a real adapter and paired controller, private session, all Looks, narrow and 2x; 41 tests; update 23 to 24 and back in a container. Codex FIX x4, then SHIP. Not tested: pairing a real phone, Connect/Disconnect. Details in `HANDOFF-REYCONNECT-PAIRING-DIAGNOSTICS-THEME.md`.
+
 ## 2026-12-25 — System Tools: results inside the border; move to Ubuntu, Arch or Fedora (reyos-control-center 1.0.0-38)
 
 - **Owner's request.** What an option shows (updates, repairs, lists, questions, passwords) is drawn inside the menu's border, wrapped at words. New program `reyos-frame` runs the menu in a terminal of its own and draws the border around marked parts, so pacman, sudo and ssh still have a real terminal. Not on the plain text screen (Ctrl+Alt+F3); there it looks as before. Htop and "Start the desktop once" stay outside the box.

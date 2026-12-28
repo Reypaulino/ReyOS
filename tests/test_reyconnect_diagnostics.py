@@ -57,9 +57,15 @@ class DiagnosticsTests(unittest.TestCase):
 
     def test_independent_vpn_providers(self):
         rows = self.rows()
-        self.assertEqual(rows["Tailscale"]["result"], "FAIL")
+        self.assertEqual(rows["Tailscale"]["result"], "NOT_CONNECTED")
         self.assertEqual(rows["WireGuard"]["result"], "PASS")
         self.assertEqual(rows["Remote route"]["result"], "NOT_TESTED")
+
+    def test_tailscale_without_an_answer_is_an_error_not_off(self):
+        self.vpn.tailscale_status = lambda: {"connected": False, "serviceActive": True, "backendState": ""}
+        self.assertEqual(self.rows()["Tailscale"]["result"], "ERROR")
+        self.vpn.tailscale_status = lambda: {"connected": False, "serviceActive": True, "backendState": "Stopped"}
+        self.assertEqual(self.rows()["Tailscale"]["result"], "NOT_CONNECTED")
 
     def test_failed_providers_preserve_other_rows(self):
         self.bt.adapter_status = fail
