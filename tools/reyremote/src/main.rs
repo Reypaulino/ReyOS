@@ -26,6 +26,9 @@ const DEVICE_BUTTONS: f32 = 300.;
 const TAILNET_FRESH_FOR: Duration = Duration::from_secs(60);
 const PEER_BUTTONS: f32 = 190.;
 
+/// Answers when the last Stop host is done.
+static STOPPING: std::sync::Mutex<Option<Receiver<()>>> = std::sync::Mutex::new(None);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Devices,
@@ -69,6 +72,8 @@ struct App {
     diagnostic: Vec<(String, String)>,
     host: Option<(RunningHost, u32)>,
     host_checked: std::time::Instant,
+    /// The user selected Stop host; if it still runs then, that is reported.
+    stop_until: Option<std::time::Instant>,
     host_request: Option<Receiver<Option<(RunningHost, u32)>>>,
     /// Start the host when the dashboard opens.
     auto_host: bool,
@@ -91,6 +96,7 @@ impl App {
             Err(e) => (None, Store::default(), Some(e.to_string())),
         };
         let mut app = Self::from_store(&cc.egui_ctx, path, store, storage_issue);
+        std::thread::spawn(reyremote::dismiss_notification);
         app.auto_start_host(&cc.egui_ctx);
         app.screen_approval = reyremote::screen_approval(APP_ID);
         app
@@ -151,6 +157,7 @@ impl App {
             host: reyremote::current_host(),
             host_checked: std::time::Instant::now(),
             host_request: None,
+            stop_until: None,
             auto_host,
             screen_approval: None,
         }
@@ -314,6 +321,30 @@ impl App {
             }
         });
     }
+    fn stop_host(&mut self) {
+        let Some((RunningHost::Ours, pid)) = self.host else {
+            return;
+        };
+        self.stop_until = Some(std::time::Instant::now() + Duration::from_secs(8));
+        self.message(true, "Stopping the host…");
+        let (done, wait) = mpsc::channel();
+        if let Ok(mut stopping) = STOPPING.lock() {
+            *stopping = Some(wait);
+        }
+        std::thread::spawn(move || {
+            // Its window then shows what is still open, or lets the user quit it.
+            let stopped = reyremote::stop_host(pid);
+            let _ = done.send(());
+            if stopped.is_err()
+                && reyremote::current_host().is_some_and(|(_, now)| now == pid)
+                && reyremote::show_host(pid).is_err()
+            {
+                if let Ok(mut child) = reyremote::open_rustdesk() {
+                    let _ = child.wait();
+                }
+            }
+        });
+    }
     /// Notices when the host ends: closing its window is enough for that.
     fn poll_host(&mut self, ctx: &egui::Context) {
         const EVERY: Duration = Duration::from_secs(2);
@@ -341,11 +372,30 @@ impl App {
     }
     fn set_host(&mut self, host: Option<(RunningHost, u32)>) {
         let before = std::mem::replace(&mut self.host, host);
+        if host.is_none() && before.is_some() {
+            // Another dashboard window, closed before, may have left it.
+            std::thread::spawn(reyremote::dismiss_notification);
+        }
         if matches!(host, Some((RunningHost::Other, _))) && self.own_id.take().is_some() {
             self.own_id_note = reyremote::OTHER_HOST.into(); // it has another ID
         }
+        if host.is_none() && self.stop_until.take().is_some() {
+            self.message(
+                true,
+                "Host stopped. Other devices can’t connect to this PC.",
+            );
+            return;
+        }
+        if host.is_some()
+            && self
+                .stop_until
+                .is_some_and(|end| std::time::Instant::now() >= end)
+        {
+            self.stop_until = None;
+            self.message(false, "The host is still running. Close the RustDesk window, and any session window, to stop it.");
+        }
         if host.is_none() && matches!(before, Some((RunningHost::Ours, _))) {
-            self.message(false, "The host was closed, so other devices can’t connect to this PC. Select “Start host” to share it again.");
+            self.message(false, "The host was stopped, so other devices can’t connect to this PC. Select “Start host” to share it again.");
         }
     }
     fn start_host(&mut self, ctx: &egui::Context, show: bool) {
@@ -359,10 +409,9 @@ impl App {
         }
         match reyremote::open_rustdesk() {
             Ok(child) => {
-                if !show {
-                    std::thread::spawn(reyremote::minimize_new_host);
-                }
+                std::thread::spawn(move || reyremote::tuck_away_new_host(show));
                 self.host_request = None; // an answer from before the start
+                self.stop_until = None;
                 self.host = reyremote::current_host();
                 self.host_checked = std::time::Instant::now();
                 self.children.push(child);
@@ -373,7 +422,7 @@ impl App {
                 self.own_id_note = "Waiting for the host to register…".into();
                 self.message(
                     true,
-                    "Host started. Keep the RustDesk window minimized: closing it stops sharing.",
+                    "Host started. It keeps running until you select “Stop host” or close its window.",
                 );
                 ctx.request_repaint_after(Duration::from_secs(2));
             }
@@ -432,10 +481,11 @@ impl App {
             ui.horizontal_wrapped(|ui|{
                 if self.host.is_none() && ui.add(primary("Start host")).clicked(){self.start_host(ctx,false);}
                 if ui.button("Open host window").clicked(){self.open_host_window(ctx);}
+                if matches!(self.host,Some((RunningHost::Ours,_))) && ui.button("Stop host").clicked(){self.stop_host();}
                 if ui.button("Password & security").clicked(){self.view=View::Security;}
                 if self.view!=View::Remote && ui.button("Phone & browser").clicked(){self.view=View::Remote;}
             });
-            ui.label(RichText::new("The host is the RustDesk included in ReyOS Remote; nothing else to install. It uses RustDesk’s network by default. Closing its window stops sharing; minimize it instead.").small().color(MUTED));
+            ui.label(RichText::new("The host is the RustDesk included in ReyOS Remote; nothing else to install. It uses RustDesk’s network by default. It keeps running after ReyOS Remote is closed, until you stop it.").small().color(MUTED));
         });
     }
     fn about(&mut self, ui: &mut egui::Ui) {
@@ -512,7 +562,7 @@ impl App {
                 }
             });
         }
-        ui.label("ReyOS Remote does not install a boot service. Stay logged in, and keep the host running: closing the RustDesk window stops access to this PC. If you also installed RustDesk’s own system service, that keeps accepting connections until you stop it.");
+        ui.label("ReyOS Remote does not install a boot service. Stay logged in, and keep the host running: “Stop host” or closing the RustDesk window stops access to this PC. If you also installed RustDesk’s own system service, that keeps accepting connections until you stop it.");
     }
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_own_id();
@@ -871,7 +921,7 @@ impl App {
                 } else {
                     ui.label(
                         RichText::new(
-                            "Review incoming access in the host window. Closing the dashboard does not stop the host; closing the host window does.",
+                            "Review incoming access in the host window. Closing the dashboard does not stop the host; “Stop host” does.",
                         )
                         .color(MUTED)
                         .small(),
@@ -958,11 +1008,24 @@ fn main() -> eframe::Result {
             .with_icon(logo()),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "ReyOS Remote",
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
-    )
+    );
+    // Closed right after Stop host: let that finish first.
+    let stopping = STOPPING.lock().ok().and_then(|mut s| s.take());
+    if let Some(wait) = stopping {
+        let _ = wait.recv_timeout(Duration::from_secs(10));
+    }
+    match reyremote::current_host() {
+        Some((RunningHost::Ours, pid)) => {
+            let _ = reyremote::leave_host_running(APP_ID, pid);
+        }
+        Some((RunningHost::Other, _)) => {}
+        None => reyremote::dismiss_notification(),
+    }
+    result
 }
 
 #[cfg(test)]
@@ -1016,6 +1079,22 @@ mod ui_tests {
         }
         app.set_host(Some((RunningHost::Other, 1)));
         assert!(app.own_id.is_none()); // not the ID of the one that runs
+    }
+    #[test]
+    fn stopping_the_host_says_how_it_went() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_store(&ctx, None, Store::default(), None);
+        let now = std::time::Instant::now();
+        app.host = Some((RunningHost::Ours, 1));
+        app.stop_until = Some(now + Duration::from_secs(60));
+        app.set_host(app.host);
+        assert!(app.messages.is_empty()); // give it time
+        app.set_host(None);
+        assert!(app.messages.last().unwrap().0 && app.stop_until.is_none());
+        app.host = Some((RunningHost::Ours, 1));
+        app.stop_until = Some(now);
+        app.set_host(app.host);
+        assert!(!app.messages.last().unwrap().0 && app.stop_until.is_none());
     }
     #[test]
     fn peer_list_becomes_stale() {

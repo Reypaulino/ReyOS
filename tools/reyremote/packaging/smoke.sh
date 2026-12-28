@@ -7,14 +7,14 @@ trap 'rm -rf -- "$work"' EXIT
 export HOME="$work/clean home" XDG_DATA_HOME="$work/clean data" XDG_CONFIG_HOME="$work/config"
 mkdir -p "$HOME" "$work/empty"
 tar -xzf "$archive" -C "$work"
-cd "$work/ReyRemote-0.2.5-linux-x86_64"
+cd "$work/ReyRemote-0.2.6-linux-x86_64"
 sha256sum --check --quiet MANIFEST.sha256
 PATH="$work/empty" ./reyremote --check-bundle
 bash install.sh
 test -f "$XDG_DATA_HOME/applications/com.reyos.Remote.desktop"
 test -f "$XDG_DATA_HOME/icons/hicolor/scalable/apps/com.reyos.Remote.svg"
 grep -qx "Icon=com.reyos.Remote" "$XDG_DATA_HOME/applications/com.reyos.Remote.desktop"
-cd "$HOME/.local/opt/reyremote-0.2.5"
+cd "$HOME/.local/opt/reyremote-0.2.6"
 PATH="$work/empty" ./reyremote --check-bundle
 test ! -e "$HOME/.config/systemd/user"
 test ! -e "$XDG_CONFIG_HOME/autostart"

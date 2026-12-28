@@ -675,15 +675,18 @@ pub fn current_host() -> Option<(RunningHost, u32)> {
 }
 /// Calls KDE's window manager. A program can't minimize or raise another program's
 /// window on Wayland itself.
-fn kwin(object: &str, interface: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+fn kwin_scripting(args: &[&str]) -> Result<Vec<u8>, String> {
+    session_call(
+        &["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting"],
+        args,
+    )
+}
+fn session_call(object: &[&str], args: &[&str]) -> Result<Vec<u8>, String> {
     let busctl = find_program("busctl").ok_or("busctl is missing")?;
     let mut all = vec!["--user", "--json=short", "--timeout=2", "call"];
-    all.extend(["org.kde.KWin", object, interface]);
+    all.extend(object);
     all.extend(args);
     read_command(&busctl, &all, Duration::from_secs(3))
-}
-fn kwin_scripting(args: &[&str]) -> Result<Vec<u8>, String> {
-    kwin("/Scripting", "org.kde.kwin.Scripting", args)
 }
 /// Runs a script there and unloads it after `keep`. If this program ends before that, the
 /// script stays loaded until logout, so it must stop doing anything by itself.
@@ -708,12 +711,10 @@ fn kwin_script(name: &str, script: &str, keep: Duration) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let result = kwin_scripting(&["loadScript", "ss", path, name]).and_then(|reply| {
         let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap_or_default();
-        let id = reply["data"][0].as_u64().ok_or("KWin refused the script")?;
-        kwin(
-            &format!("/Scripting/Script{id}"),
-            "org.kde.kwin.Script",
-            &["run"],
-        )
+        reply["data"][0].as_u64().ok_or("KWin refused the script")?;
+        // Runs what was loaded and not yet run. Not by that number: KWin gives it out
+        // again while an older script still has it.
+        kwin_scripting(&["start"])
     });
     // KWin reads the file just after it answered.
     if result.is_ok() {
@@ -729,9 +730,9 @@ fn kwin_script(name: &str, script: &str, keep: Duration) -> Result<(), String> {
 fn hide_script(pid: u32) -> String {
     format!("reyos-remote-hide-{pid}")
 }
-/// Minimizes the window of the host that was just started. Without KDE it just stays
-/// open. Not for the window's thread.
-pub fn minimize_new_host() -> Result<(), String> {
+/// Keeps the window of the host that was just started out of the taskbar, and minimized
+/// unless `show`. Without KDE it is a normal window. Not for the window's thread.
+pub fn tuck_away_new_host(show: bool) -> Result<(), String> {
     // With Flatpak the host isn't the started process, and takes a moment to appear.
     let start = Instant::now();
     let pid = loop {
@@ -741,11 +742,25 @@ pub fn minimize_new_host() -> Result<(), String> {
             _ => thread::sleep(Duration::from_millis(50)),
         }
     };
-    // RustDesk shows its window again about a second after it appeared.
+    // Only the first window: later ones are sessions the user opened. RustDesk shows its
+    // window again about a second after it appeared.
     let script = r"const until = Date.now() + 20000;
+let found = false;
 function hide(w) {
-    if (!w || w.pid !== PID || !w.normalWindow || Date.now() > until) return;
+    if (found || !w || w.pid !== PID || !w.normalWindow || Date.now() > until) return;
+    found = true;
     const settled = Date.now() + 5000;
+    const tuck = () => { w.skipTaskbar = w.skipPager = w.skipSwitcher = true; };
+    // On X11 the program sets this again itself.
+    const tuckAgain = new QTimer();
+    tuckAgain.singleShot = true;
+    tuckAgain.interval = 150;
+    tuckAgain.timeout.connect(tuck);
+    w.skipTaskbarChanged.connect(() => {
+        if (!w.skipTaskbar && Date.now() < settled) tuckAgain.start();
+    });
+    tuck();
+    if (SHOW) return;
     const again = new QTimer();
     again.singleShot = true;
     again.interval = 150;
@@ -758,11 +773,12 @@ function hide(w) {
 workspace.windowList().forEach(hide);
 workspace.windowAdded.connect(hide);
 "
-    .replace("PID", &pid.to_string());
+    .replace("PID", &pid.to_string())
+    .replace("SHOW", if show { "true" } else { "false" });
     kwin_script(&hide_script(pid), &script, Duration::from_secs(25))
 }
-/// Brings the window of a running host to the front. Not for the window's thread.
-pub fn show_host(pid: u32) -> Result<(), String> {
+/// Does `action` with `w`, the main window of a running host.
+fn with_host_window(pid: u32, name: &str, action: &str) -> Result<(), String> {
     // A background host (`--server`) has no window of its own.
     let line = fs::read(format!("/proc/{pid}/cmdline")).map_err(|e| e.to_string())?;
     if line.split(|b| *b == 0).filter(|a| !a.is_empty()).count() > 1 {
@@ -770,16 +786,91 @@ pub fn show_host(pid: u32) -> Result<(), String> {
     }
     // A window that is still to come then stays open.
     kwin_scripting(&["unloadScript", "s", &hide_script(pid)])?;
-    let script =
-        r"workspace.windowList().filter(w => w.pid === PID && w.normalWindow).forEach(w => {
-    w.minimized = false;
-    workspace.activeWindow = w;
-});
+    // Sessions opened from here can be windows of the same process.
+    let script = r"const all = workspace.windowList().filter(w => w.pid === PID && w.normalWindow);
+const w = all.find(w => w.caption === 'RustDesk') || all[0];
+if (w) { ACTION }
 "
-        .replace("PID", &pid.to_string());
-    let name = format!("reyos-remote-show-{pid}");
+    .replace("PID", &pid.to_string())
+    .replace("ACTION", action);
+    let name = format!("reyos-remote-{name}-{pid}");
     let _ = kwin_scripting(&["unloadScript", "s", &name]); // a second click
     kwin_script(&name, &script, Duration::ZERO)
+}
+/// Brings the window of a running host to the front. Not for the window's thread.
+pub fn show_host(pid: u32) -> Result<(), String> {
+    with_host_window(
+        pid,
+        "show",
+        "w.minimized = false; workspace.activeWindow = w;",
+    )
+}
+/// Closes the window of a running host, which ends it. An error if it still runs then.
+/// Not for the window's thread.
+pub fn stop_host(pid: u32) -> Result<(), String> {
+    with_host_window(
+        pid,
+        "stop",
+        "if (w.caption === 'RustDesk') w.closeWindow();",
+    )?;
+    let start = Instant::now();
+    while current_host().is_some_and(|(_, now)| now == pid) {
+        if start.elapsed() > Duration::from_secs(4) {
+            return Err("The host is still running".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+/// Says that the host still runs: nothing else shows it once the dashboard is gone. If that
+/// can't be said, the host's window goes back into the taskbar.
+pub fn leave_host_running(app: &str, pid: u32) -> Result<(), String> {
+    notify_still_running(app).or_else(|_| {
+        with_host_window(
+            pid,
+            "taskbar",
+            "w.skipTaskbar = w.skipPager = w.skipSwitcher = false;",
+        )
+    })
+}
+const NOTIFICATIONS: [&str; 3] = [
+    "org.freedesktop.Notifications",
+    "/org/freedesktop/Notifications",
+    "org.freedesktop.Notifications",
+];
+/// Holds the number of the notification that is shown, until logout.
+fn notification_file() -> Option<PathBuf> {
+    env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("reyos-remote-notification"))
+}
+fn notify_still_running(app: &str) -> Result<(), String> {
+    dismiss_notification(); // of another dashboard window
+    let mut args = vec!["Notify", "susssasa{sv}i", "ReyOS Remote", "0", app];
+    args.push("The remote access host is still running");
+    args.push("Other devices may still connect to this PC. To stop it, open ReyOS Remote and select “Stop host”.");
+    // The last 0: it stays until it is dismissed.
+    args.extend(["0", "1", "desktop-entry", "s", app, "0"]);
+    let reply = session_call(&NOTIFICATIONS, &args)?;
+    let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap_or_default();
+    if let (Some(id), Some(file)) = (reply["data"][0].as_u64(), notification_file()) {
+        let _ = fs::write(file, id.to_string());
+    }
+    Ok(())
+}
+/// Takes the notification away: the dashboard is open and shows the state itself.
+pub fn dismiss_notification() {
+    let Some(file) = notification_file() else {
+        return;
+    };
+    let id = fs::read_to_string(&file)
+        .ok()
+        .and_then(|id| id.parse::<u32>().ok());
+    if let Some(id) = id {
+        let _ = fs::remove_file(&file);
+        let _ = session_call(&NOTIFICATIONS, &["CloseNotification", "u", &id.to_string()]);
+    }
 }
 /// Open RustDesk's own UI for incoming permissions and temporary password.
 pub fn open_rustdesk() -> Result<Child, String> {
