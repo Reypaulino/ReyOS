@@ -1,3 +1,9 @@
+# Active handoff: ReyRemote v0.3
+
+**Claude: start with [CLAUDE_HANDOFF_V0.3.md](CLAUDE_HANDOFF_V0.3.md)** for the native Rust engine, new logo, ReyConnect, Tailscale/WireGuard, phone and browser scope. The notes below record the working 0.2.1 baseline; do not interpret them as v0.3 completion.
+
+---
+
 # ReyRemote v0.2.0 • portable Linux preview
 
 Current branch `feature/reyremote-standalone-v0.2` builds on Claude's fixes and the v0.1.1 dashboard. Earlier notes below are historical. The owner now uses ReyOS. Prioritize that system. The optional Pi backend is separate.

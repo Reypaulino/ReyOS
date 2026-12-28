@@ -1,6 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="30" fill="#1d2026"/>
-  <rect x="23" y="28" width="82" height="58" rx="10" fill="none" stroke="#e09766" stroke-width="6"/>
-  <path d="M64 51 84 61 64 71 44 61Z" fill="#e09766"/>
-  <path d="M64 86v12m-21 0h42" stroke="#e09766" stroke-width="6" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">ReyRemote — desktop and phone</title>
+  <defs>
+    <linearGradient id="tile" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#30353d"/>
+      <stop offset="1" stop-color="#171b21"/>
+    </linearGradient>
+    <linearGradient id="copper" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffd0a6"/>
+      <stop offset=".55" stop-color="#e09766"/>
+      <stop offset="1" stop-color="#b96a42"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="484" height="484" rx="112" fill="url(#tile)" stroke="#42464c" stroke-width="3"/>
+  <g fill="none" stroke="url(#copper)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="85" y="112" width="268" height="193" rx="30"/>
+    <path d="M219 306v50m-56 0h112"/>
+    <path d="M143 190h136l-31-30 M279 228H143l31 30" stroke-width="17"/>
+  </g>
+  <rect x="299" y="246" width="130" height="169" rx="27" fill="#22262d" stroke="url(#copper)" stroke-width="20"/>
+  <path d="M346 385h36" stroke="#e09766" stroke-width="10" stroke-linecap="round"/>
 </svg>
