@@ -1,6 +1,30 @@
 # ReyOS Connect — Bluetooth, diagnostics, and system Look fix
 **Claude first-read handoff · 2026-12-28**
 
+**Status (Claude, 2026-12-28): checked on the owner's laptop, two root problems fixed. Not merged, installed or published.**
+
+## Results on real hardware
+
+ReyOS laptop, reyos-connect 1.0.0-23 (same as main), Plasma 6.8.4 Wayland, PySide6 6.12.1.
+
+- **Root cause of both empty pages:** PySide6 returns BlueZ's `GetManagedObjects` as a `QDBusArgument` Python can't read. 23 logs `TypeError: 'QDBusArgument' object is not iterable`; Bluetooth then says "isn't available" and Diagnostics is empty. The first candidate (3379aa4) would only have shown an error. The inventory now comes from `busctl --json` (systemd, read-only, time limit).
+- Also fixed: abort when the app closes during a check; phone test used the text form of an object path, so contacts could never work; device names shown as plain text; Connect can't be pressed twice; firewall check reads rule action, direction and protocol; a powered adapter wins if there are several. A phone's Bluetooth address and name are removed from the code comment and `docs/connect.md` (still in git history).
+
+| Check | Result |
+|---|---|
+| Adapter on, one paired accessory (game controller) | shown, matches `bluetoothctl` |
+| Diagnostics | 13 rows; 23 shows none |
+| Pair new device | `kcmshell6 kcm_bluetooth` exists and opens |
+| Looks | fresh start Crimson and Light; live change to Forest, Light, Violet: colors follow |
+| Close during checks | clean exit (aborted before) |
+| Unit tests | 37 pass, Codex review |
+
+The app ran in a private offscreen session with its own settings, so KDE Connect shows "not running" there. In that session 23 fell back to plain Qt colors; what 23 does on the real desktop was not compared.
+
+**Not tested:** pairing a real phone, Connect/Disconnect, the phone test, adapter off or missing on hardware, WireGuard connected, Copper/Graphite/Slate, high DPI, the installed package on the real desktop.
+
+**Note:** WireGuard shows a red "Fail" when it is only switched off while Tailscale works. Suggest "Not connected" in grey.
+
 ## User report and branch
 
 Owner says Bluetooth pairing and the Diagnostics screen are not showing up, and ReyConnect does not follow ReyOS themes. Candidate on `fix/reyconnect-pairing-diagnostics-theme`, based on stable main `dc55edf3a66f1fd135edd838914ce39efa148c0f`. Proposed update package `reyos-connect 1.0.0-24`. No changes to main, ISO, OS version, VPN setup, pairing records, or ReyRemote.

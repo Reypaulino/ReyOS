@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 try:
@@ -124,6 +125,13 @@ class Backend(QObject):
         self._rustdesk = rustdesk_provider.RustDesk(self)
         self._rustdesk.changed.connect(self.rustdeskChanged.emit)
         self._known_ids = set(self._watcher.list_device_ids())
+
+    def finish_workers(self, seconds=3):
+        """Give running background checks a moment to end. Qt aborts the whole
+        program if one of its threads is destroyed while it still runs."""
+        deadline = time.monotonic() + seconds
+        workers = [w for w in [*vars(self).values(), *self._workers] if isinstance(w, QThread)]
+        return all([w.wait(max(0, int((deadline - time.monotonic()) * 1000))) for w in workers])
 
     def _on_share_received(self, device_id, local_path):
         name = kdc.get_property(kdc._device_path(device_id), kdc.DEVICE_IFACE, "name", device_id)
@@ -764,7 +772,12 @@ def main():
 
     QTimer.singleShot(200, try_activate)
 
-    return app.exec()
+    code = app.exec()
+    if not backend.finish_workers():
+        # A check is stuck in a slow system call. Leave without Qt's cleanup.
+        logging.shutdown()
+        os._exit(code)
+    return code
 
 
 if __name__ == "__main__":

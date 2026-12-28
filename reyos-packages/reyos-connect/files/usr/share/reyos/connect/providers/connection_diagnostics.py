@@ -1,5 +1,6 @@
 """Independent, bounded connection checks; no phone data access on page open."""
 import logging
+import re
 import subprocess
 
 log = logging.getLogger("reyos-connect.diagnostics")
@@ -13,9 +14,23 @@ def firewall_status():
     if result.returncode:
         return None
     output = result.stdout
-    if "inactive" in output.lower():
+    if "status: inactive" in output.lower():
         return True
-    return any(marker in output for marker in ("1714:1764", "KDEConnect", "KDE Connect"))
+    return kde_connect_allowed(output)
+
+
+def kde_connect_allowed(output):
+    """True if `ufw status` lists incoming allow rules for KDE Connect, TCP and UDP."""
+    allowed = set()
+    for line in output.splitlines():
+        rule = re.match(r"(KDE ?Connect|1714:1764(?:/(tcp|udp))?)( \(v6\))?\s+(\w+)( OUT| FWD)?\s", line)
+        if not rule or rule[3] or rule[5]:  # IPv4 incoming only, what a home network uses
+            continue
+        if rule[4] in ("DENY", "REJECT"):
+            return False
+        if rule[4] in ("ALLOW", "LIMIT"):
+            allowed |= {rule[2]} if rule[2] else {"tcp", "udp"}
+    return allowed == {"tcp", "udp"}
 
 
 def collect(kde_running, bluetooth, vpn, ssh_status, check_firewall=firewall_status):

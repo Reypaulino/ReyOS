@@ -87,6 +87,16 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(rows["Firewall"]["result"], "NOT_TESTED")
         self.assertEqual(self.rows(firewall=lambda: False)["Firewall"]["result"], "FAIL")
 
+    def test_firewall_rules(self):
+        allowed = diag.kde_connect_allowed
+        self.assertTrue(allowed("Status: active\nKDEConnect                 ALLOW       Anywhere\n"))
+        self.assertTrue(allowed("1714:1764/tcp ALLOW IN Anywhere\n1714:1764/udp ALLOW IN Anywhere\n"))
+        self.assertFalse(allowed("1714:1764/tcp              ALLOW       Anywhere\n"))
+        self.assertFalse(allowed("KDEConnect                 DENY        Anywhere\n"))
+        self.assertFalse(allowed("KDEConnect                 ALLOW OUT   Anywhere\n"))
+        self.assertFalse(allowed("1714:1764/tcp ALLOW Anywhere\n1714:1764/udp (v6) ALLOW Anywhere (v6)\n"))
+        self.assertFalse(allowed("Status: active\n"))
+
     def test_firewall_timeout_and_permission_error(self):
         with patch.object(diag.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="")):
             self.assertIsNone(diag.firewall_status())

@@ -17,10 +17,14 @@ game controller, not a phone. UUID-to-capability mapping below is checked
 against ground truth (both report HID-only capabilities, nothing
 phone-related), not merely against the spec written to a spec sheet.
 """
+import json
 import logging
+import subprocess
 
 from PySide6.QtCore import QObject, SLOT, Signal, Slot
-from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage, QDBusServiceWatcher
+from PySide6.QtDBus import (
+    QDBusConnection, QDBusInterface, QDBusMessage, QDBusObjectPath, QDBusServiceWatcher,
+)
 
 log = logging.getLogger("reyos-connect.bluetooth")
 
@@ -62,13 +66,29 @@ def bluez_available():
     return QDBusConnection.systemBus().interface().isServiceRegistered(SERVICE).value()
 
 
+def _read_managed_objects():
+    # PySide6 returns this nested a{oa{sa{sv}}} reply as a QDBusArgument that
+    # Python can't decode (confirmed with 6.12.1: "QDBusArgument object is not
+    # iterable"). busctl is part of systemd, prints it as JSON and has a timeout.
+    result = subprocess.run(
+        ["busctl", "--system", "--json=short", "--timeout=5", "--auto-start=no",
+         "--allow-interactive-authorization=no", "call", SERVICE, ROOT_PATH,
+         OBJECT_MANAGER_IFACE, "GetManagedObjects"],
+        capture_output=True, text=True, timeout=8, check=True,
+    )
+    return {
+        path: {
+            iface: {name: value["data"] for name, value in props.items()}
+            for iface, props in ifaces.items()
+        }
+        for path, ifaces in json.loads(result.stdout)["data"][0].items()
+    }
+
+
 def _managed_objects(strict=False):
     try:
-        result = _call(SERVICE, ROOT_PATH, OBJECT_MANAGER_IFACE, "GetManagedObjects")
-        if result is None:
-            raise RuntimeError("BlueZ object inventory could not be read")
-        return dict(result)
-    except (RuntimeError, TypeError, ValueError):
+        return _read_managed_objects()
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError):
         if strict:
             raise
         log.warning("BlueZ object inventory could not be read")
@@ -78,16 +98,18 @@ def _managed_objects(strict=False):
 def adapter_status(strict=False):
     if not bluez_available():
         return {"available": False, "hasAdapter": False, "powered": False, "discoverable": False}
-    for path, ifaces in _managed_objects(strict=strict).items():
-        if ADAPTER_IFACE in ifaces:
-            props = ifaces[ADAPTER_IFACE]
-            return {
-                "available": True,
-                "hasAdapter": True,
-                "powered": bool(props.get("Powered", False)),
-                "discoverable": bool(props.get("Discoverable", False)),
-                "name": str(props.get("Alias", "")),
-            }
+    adapters = [ifaces[ADAPTER_IFACE] for ifaces in _managed_objects(strict=strict).values()
+                if ADAPTER_IFACE in ifaces]
+    if adapters:
+        # With several adapters, report one that is switched on.
+        props = next((a for a in adapters if a.get("Powered")), adapters[0])
+        return {
+            "available": True,
+            "hasAdapter": True,
+            "powered": bool(props.get("Powered", False)),
+            "discoverable": bool(props.get("Discoverable", False)),
+            "name": str(props.get("Alias", "")),
+        }
     return {"available": True, "hasAdapter": False, "powered": False, "discoverable": False}
 
 
@@ -152,7 +174,7 @@ def disconnect_device(mac):
 # -- the spec explicitly forbids treating that as PASS. These functions
 # actually exercise the profile against a real paired device and report
 # what happened. Real, on this iPhone (2026-09-02, host's real BlueZ +
-# obexd, iPhone AC:45:00:3D:8A:4E "Reyrubi Iphone"): PBAP connects but the
+# obexd, a real iPhone): PBAP connects but the
 # phonebook is empty (no consent prompt ever appears), MAP is refused
 # outright (OBEX error 0x43, Forbidden). Both match a well-documented iOS
 # restriction -- full PBAP/MAP access is only granted to devices Apple
@@ -177,6 +199,11 @@ def _obex_call(path, iface, method, *args):
     return (out[0] if len(out) == 1 else out), None
 
 
+def _object_path(value):
+    # str() of a QDBusObjectPath is its Python repr, not the path.
+    return value.path() if isinstance(value, QDBusObjectPath) else str(value)
+
+
 def _obex_session(mac, target):
     return _obex_call(OBEX_ROOT, OBEX_CLIENT_IFACE, "CreateSession", mac, {"Target": target})
 
@@ -185,9 +212,8 @@ def probe_contacts(mac):
     session, err = _obex_session(mac, "PBAP")
     if err:
         return {"result": "UNAVAILABLE", "detail": f"PBAP session failed: {err}"}
-    session = str(session)
     try:
-        pbap = QDBusInterface(OBEX_SERVICE, session, "org.bluez.obex.PhonebookAccess1", QDBusConnection.sessionBus())
+        pbap = QDBusInterface(OBEX_SERVICE, _object_path(session), "org.bluez.obex.PhonebookAccess1", QDBusConnection.sessionBus())
         pbap.setTimeout(5000)
         select_reply = pbap.call("Select", "int", "pb")
         if select_reply.type() == QDBusMessage.MessageType.ErrorMessage:
@@ -198,7 +224,7 @@ def probe_contacts(mac):
         args = size_reply.arguments()
         size = int(args[0]) if args else 0
     finally:
-        _obex_call(OBEX_ROOT, OBEX_CLIENT_IFACE, "RemoveSession", session)
+        _obex_call(OBEX_ROOT, OBEX_CLIENT_IFACE, "RemoveSession", QDBusObjectPath(_object_path(session)))
     if size > 0:
         return {"result": "AVAILABLE", "detail": f"{size} phonebook entries reachable via PBAP."}
     return {
@@ -214,11 +240,11 @@ def probe_messages(mac):
     if err:
         return {
             "result": "UNAVAILABLE",
-            "detail": (f"MAP session refused: {err} -- iOS reserves message access for "
-                       "MFi-certified car-kit accessories, not a generic Bluetooth pairing."),
+            "detail": (f"MAP session failed: {err}. iPhones normally refuse message access "
+                       "to computers."),
         }
-    _obex_call(OBEX_ROOT, OBEX_CLIENT_IFACE, "RemoveSession", str(session))
-    return {"result": "AVAILABLE", "detail": "MAP session established -- message folders reachable."}
+    _obex_call(OBEX_ROOT, OBEX_CLIENT_IFACE, "RemoveSession", QDBusObjectPath(_object_path(session)))
+    return {"result": "AVAILABLE", "detail": "The phone accepted a message session. Reading messages was not tested."}
 
 
 def probe_calls():

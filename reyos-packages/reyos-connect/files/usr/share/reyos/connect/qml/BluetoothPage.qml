@@ -8,27 +8,29 @@ Kirigami.ScrollablePage {
 
     property var adapter: ({available: false, hasAdapter: false, powered: false})
     property var devices: []
-    property bool busy: false
+    property bool checking: false
+    property bool acting: false       // a Connect/Disconnect is still running
+    readonly property bool busy: checking || acting
     property string statusError: ""
     property bool loaded: false
     property var probeResults: ({})   // mac -> {contacts, messages, calls}
     property var probingMac: ""
 
-    function refresh() { busy = true; backend.refreshBluetoothStatus() }
+    function refresh() { checking = true; backend.refreshBluetoothStatus() }
 
     Component.onCompleted: refresh()
 
     Connections {
         target: backend
         function onBluetoothStatusReady(info) {
-            busy = false
+            checking = false
             statusError = info.error || ""
             if (statusError.length) return
             loaded = true
             adapter = info.adapter || {available: false, hasAdapter: false, powered: false}
             devices = info.devices || []
         }
-        function onActionFinished(ok, message) { refresh() }
+        function onActionFinished(ok, message) { acting = false; refresh() }
         function onPhoneCapabilitiesReady(mac, result) {
             probingMac = ""
             var updated = Object.assign({}, probeResults)
@@ -162,7 +164,7 @@ Kirigami.ScrollablePage {
                         ColumnLayout {
                             spacing: 0
                             Layout.fillWidth: true
-                            Controls.Label { text: modelData.name; font.bold: true }
+                            Controls.Label { text: modelData.name; textFormat: Text.PlainText; font.bold: true }
                             Controls.Label {
                                 opacity: 0.6
                                 font.pointSize: 9
@@ -173,7 +175,7 @@ Kirigami.ScrollablePage {
                             text: modelData.connected ? "Disconnect" : "Connect"
                             enabled: !busy && !statusError.length && adapter.powered
                             onClicked: {
-                                busy = true
+                                acting = true
                                 if (modelData.connected) backend.disconnectBluetoothDevice(modelData.mac)
                                 else backend.connectBluetoothDevice(modelData.mac)
                             }
@@ -224,6 +226,7 @@ Kirigami.ScrollablePage {
                                     wrapMode: Text.Wrap
                                     opacity: 0.7
                                     font.pointSize: 8
+                                    textFormat: Text.PlainText
                                     text: modelData.r.detail
                                 }
                             }
