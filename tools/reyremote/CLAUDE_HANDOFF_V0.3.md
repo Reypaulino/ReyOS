@@ -3,7 +3,7 @@
 
 **Status: Gate 0 done, see [GATE0_V0.3.md](GATE0_V0.3.md). Gate 1 waits for the owner (2026-12-28: not now).**
 
-**New logo in use since 0.2.2 (2026-12-28):** menu, window icon, sidebar and a new About page; `assets/reyremote.png` is rendered from the SVG. The Wayland app ID now matches the menu entry `reyremote-preview`, so the taskbar can find the icon. Not checked by eye on real KDE yet. The tray icon is still RustDesk's (needs Gate 1). 15 tests, clippy, smoke test, Codex SHIP. Installed on the owner's laptop; 0.2.1 kept.
+**New logo in use since 0.2.2 (2026-12-28):** menu, window icon, sidebar and a new About page; `assets/reyremote.png` is rendered from the SVG. The Wayland app ID now matches the menu entry `reyremote-preview`, so the taskbar can find the icon. Seen in the taskbar on real KDE. A running panel keeps the old picture for a known icon name, so the installer uses `reyremote-preview-2`; raise the number when the logo changes. The tray icon is still RustDesk's (needs Gate 1). 15 tests, clippy, smoke test, Codex SHIP. Installed on the owner's laptop; 0.2.1 kept.
 
 ## Baseline and scope
 

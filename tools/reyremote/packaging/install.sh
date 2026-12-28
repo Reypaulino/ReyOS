@@ -17,7 +17,9 @@ trap 'rm -rf -- "$tmp"' EXIT
 cp -a engine assets licenses source START_HERE.md reyremote MANIFEST.sha256 install.sh "$tmp/"
 (cd "$tmp"; sha256sum --check --quiet MANIFEST.sha256)
 mv -T "$tmp" "$dest"
-install -m644 assets/reyremote.svg "$data/icons/hicolor/scalable/apps/reyremote-preview.svg"
+# A running panel keeps showing the old picture of a known icon name. Use a new
+# number here whenever the logo changes.
+install -m644 assets/reyremote.svg "$data/icons/hicolor/scalable/apps/reyremote-preview-2.svg"
 python3 - "$dest/reyremote" "$data/applications/reyremote-preview.desktop" <<'PY'
 from pathlib import Path
 import sys
@@ -25,7 +27,7 @@ exe, desktop=sys.argv[1:]
 if any(c in exe for c in '\r\n'):
     raise ValueError("Unsupported install location")
 exe=exe.replace('\\','\\\\\\\\').replace('"','\\\\"').replace('$','\\\\$').replace(chr(96),'\\\\'+chr(96)).replace('%','%%')
-text=Path("assets/reyremote.desktop").read_text().replace('Exec=reyremote','Exec="'+exe+'"').replace('Icon=reyremote','Icon=reyremote-preview').replace('Name=ReyRemote','Name=ReyRemote Preview')
+text=Path("assets/reyremote.desktop").read_text().replace('Exec=reyremote','Exec="'+exe+'"').replace('Icon=reyremote','Icon=reyremote-preview-2').replace('Name=ReyRemote','Name=ReyRemote Preview')
 Path(desktop).write_text(text)
 PY
 echo "Installed ReyRemote Preview in your application menu and $dest"

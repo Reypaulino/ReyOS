@@ -12,7 +12,8 @@ sha256sum --check --quiet MANIFEST.sha256
 PATH="$work/empty" ./reyremote --check-bundle
 bash install.sh
 test -f "$XDG_DATA_HOME/applications/reyremote-preview.desktop"
-test -f "$XDG_DATA_HOME/icons/hicolor/scalable/apps/reyremote-preview.svg"
+test -f "$XDG_DATA_HOME/icons/hicolor/scalable/apps/reyremote-preview-2.svg"
+grep -qx "Icon=reyremote-preview-2" "$XDG_DATA_HOME/applications/reyremote-preview.desktop"
 cd "$HOME/.local/opt/reyremote-0.2.2"
 PATH="$work/empty" ./reyremote --check-bundle
 test ! -e "$HOME/.config/systemd/user"

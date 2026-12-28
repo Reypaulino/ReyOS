@@ -47,4 +47,4 @@ The script verifies the pinned official Debian asset before extraction, then pac
 
 ## Remove the preview
 
-Quit both windows. Remove the versioned application folder, the reyremote-preview.desktop application entry and the reyremote-preview.svg scalable icon from your user data directory. Existing shortcut data at `~/.config/reyremote` and the RustDesk profile are deliberately retained. Keep any existing credentials private.
+Quit both windows. Remove the versioned application folder, the reyremote-preview.desktop application entry and the reyremote-preview*.svg scalable icons from your user data directory. Existing shortcut data at `~/.config/reyremote` and the RustDesk profile are deliberately retained. Keep any existing credentials private.
