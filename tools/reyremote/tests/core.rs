@@ -285,4 +285,11 @@ fn screen_approval_is_read_for_this_app_only() {
         b"not json",
         "com.reyos.Remote"
     ));
+    let list = |reply: &[u8]| reyremote::lists_remote_desktop(reply);
+    assert_eq!(
+        list(br#"{"type":"as","data":[["remote-desktop"]]}"#),
+        Some(true)
+    );
+    assert_eq!(list(br#"{"type":"as","data":[[]]}"#), Some(false));
+    assert_eq!(list(b""), None);
 }

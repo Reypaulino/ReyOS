@@ -341,7 +341,7 @@ impl App {
         );
         ui.label("The ReyOS Remote dashboard is licensed under MPL-2.0.");
         ui.label(format!(
-            "The portable version includes RustDesk {}, unmodified, licensed under AGPL-3.0. RustDesk makes the connection and shows its own windows and tray icon.",
+            "It includes RustDesk {}, unmodified, licensed under AGPL-3.0. RustDesk makes the connection and shows its own windows and tray icon.",
             reyremote::ENGINE_VERSION
         ));
         ui.label(
@@ -390,7 +390,7 @@ impl App {
                 }
             });
         }
-        ui.label("The portable package does not install a boot service. Stay logged in, and keep the host running: quitting RustDesk stops access to this PC.");
+        ui.label("ReyOS Remote does not install a boot service. Stay logged in, and keep the host running: quitting RustDesk stops access to this PC.");
     }
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_own_id();

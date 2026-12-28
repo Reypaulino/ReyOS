@@ -33,7 +33,10 @@ install -m755 "$binary" "$dest/reyremote"
 cp -r assets/. "$dest/assets/"
 cp packaging/LICENSE-* packaging/SOURCES.txt "$dest/licenses/"
 cp README.md "$dest/START_HERE.md"
-cp -r Cargo.toml Cargo.lock src tests packaging assets README.md install-local.sh "$dest/source/"
+cp -r Cargo.toml Cargo.lock src tests assets README.md install-local.sh "$dest/source/"
+# Files only: makepkg has its work folders and the package in there.
+mkdir "$dest/source/packaging"
+find packaging -maxdepth 1 -type f ! -name '*.pkg.tar*' -exec cp -t "$dest/source/packaging" -- {} +
 cp packaging/install.sh "$dest/install.sh"
 chmod 755 "$dest/install.sh"
 python3 packaging/notices.py "$dest/licenses"

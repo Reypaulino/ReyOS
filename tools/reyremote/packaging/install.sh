@@ -37,5 +37,5 @@ for old in reyremote-preview reyremote; do
     rm -f -- "$entry"
   fi
 done
-rm -f -- "$data"/icons/hicolor/scalable/apps/reyremote-preview*.svg
+rm -f -- "$data"/icons/hicolor/scalable/apps/reyremote-preview{,-2}.svg
 echo "Installed ReyOS Remote in your application menu and $dest"

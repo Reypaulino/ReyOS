@@ -656,16 +656,29 @@ pub fn parse_screen_approval(reply: &[u8], app: &str) -> bool {
         .as_array()
         .is_some_and(|list| list.iter().any(|p| p == "yes"))
 }
+/// Whether the answer to a `List` has an entry for remote control. None: not an answer.
+pub fn lists_remote_desktop(reply: &[u8]) -> Option<bool> {
+    let reply: serde_json::Value = serde_json::from_slice(reply).ok()?;
+    let ids = reply["data"][0].as_array()?;
+    Some(ids.iter().any(|id| id == "remote-desktop"))
+}
 /// KDE's own list of apps that may share and control the screen without its question
-/// (`isAppMegaAuthorized` in xdg-desktop-portal-kde). None on other desktops.
+/// (`isAppMegaAuthorized` in xdg-desktop-portal-kde). None when that can't be told: another
+/// desktop, no answer, or RustDesk from Flatpak, which KDE knows by its own name.
 pub fn screen_approval(app: &str) -> Option<bool> {
     let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    if !desktop.split(':').any(|d| d == "KDE") || find_program("busctl").is_none() {
+    if !desktop.split(':').any(|d| d == "KDE")
+        || matches!(find_engine(), None | Some(Engine::Flatpak(_)))
+    {
         return None;
     }
-    // An error is also the answer when nothing was ever saved.
-    let reply = permission_store(&["Lookup", "ss", "kde-authorized", "remote-desktop"]);
-    Some(reply.is_ok_and(|r| parse_screen_approval(&r, app)))
+    // Lookup fails when nothing was ever saved; the list tells that from a real failure.
+    let saved = permission_store(&["List", "s", "kde-authorized"]).ok()?;
+    if !lists_remote_desktop(&saved)? {
+        return Some(false);
+    }
+    let reply = permission_store(&["Lookup", "ss", "kde-authorized", "remote-desktop"]).ok()?;
+    Some(parse_screen_approval(&reply, app))
 }
 /// Changes the entry of `app` only.
 pub fn set_screen_approval(app: &str, remember: bool) -> Result<(), String> {
