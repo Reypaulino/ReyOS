@@ -6,6 +6,7 @@ Type = Package
 Target = *
 
 [Action]
-Description = Creating a Timeshift snapshot before system update...
+Description = Taking a snapshot if this update changes the system...
 When = PreTransaction
 Exec = /usr/share/reyos/bin/reyos-pre-update-snapshot.sh
+NeedsTargets

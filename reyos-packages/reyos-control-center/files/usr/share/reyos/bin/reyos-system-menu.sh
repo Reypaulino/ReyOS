@@ -87,21 +87,31 @@ persist_swappiness() {
 }
 
 # "Updates available" in the menu's title row. The check runs in the background
-# and leaves the number of updates in UPDATES_FILE, which counts until packages
-# or the update channel change, and is looked up again after 30 minutes.
+# and leaves the number of updates, Flatpak apps too, in UPDATES_FILE, which
+# counts until packages, Flatpaks or the update channel change, and is looked up
+# again after 30 minutes.
 UPDATES_FILE="${XDG_CACHE_HOME:-$HOME/.cache}/reyos/tools-updates"
 UPDATES_PACMAN_DB=/var/lib/pacman/local
 UPDATES_MIRRORS=/etc/pacman.d/reyos-mirrorlist
+# Flatpak touches these at every change.
+UPDATES_FLATPAK=/var/lib/flatpak/.changed
+UPDATES_FLATPAK_USER="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/.changed"
 updates_file_current() {
   [ -f "$UPDATES_FILE" ] && [ ! "$UPDATES_PACMAN_DB" -nt "$UPDATES_FILE" ] &&
-    [ ! "$UPDATES_MIRRORS" -nt "$UPDATES_FILE" ]
+    [ ! "$UPDATES_MIRRORS" -nt "$UPDATES_FILE" ] &&
+    [ ! "$UPDATES_FLATPAK" -nt "$UPDATES_FILE" ] && [ ! "$UPDATES_FLATPAK_USER" -nt "$UPDATES_FILE" ]
+}
+# Flatpak apps with an update. Without a connection to their server: none.
+flatpak_waiting() {
+  command -v flatpak > /dev/null || return 0
+  timeout 90 flatpak remote-ls --updates --app --columns=name 2>/dev/null | grep . | sort -u | sed 's/$/ (Flatpak app)/'
 }
 # checkupdates deletes "$CHECKUPDATES_DB/db.lck" without quotes, so its folder
 # is only used with a plain path.
 updates_path_ok() { [[ $UPDATES_FILE =~ ^/[A-Za-z0-9/._@+-]+$ ]] && mkdir -p "${UPDATES_FILE%/*}" 2>/dev/null; }
-# Prints the updates and keeps their number for the title row; returns what
-# checkupdates does (0 updates, 2 none, 1 failed). Arguments: flock's, for when
-# another check is running.
+# Prints the updates and keeps their number for the title row; returns 0 with
+# updates, 2 without, 1 when the check failed (as checkupdates does).
+# Arguments: flock's, for when another check is running.
 run_update_check() (
   exec 9> "$UPDATES_FILE.lock" && flock "$@" 9 || exit 1
   # An own database: another checkupdates would remove this one's lock. One
@@ -120,10 +130,13 @@ run_update_check() (
   touch "$UPDATES_FILE.start" || exit 1
   list=$(timeout 120 checkupdates --nocolor 2>/dev/null); rc=$?
   case $rc in
-    0) count=$(grep -c . <<< "$list") ;;
-    2) count=0 ;;
+    0|2) ;;
     *) touch "$UPDATES_FILE.failed"; exit 1 ;;
   esac
+  list=$(printf '%s\n' "$list"; flatpak_waiting)
+  list=$(grep . <<< "$list")   # no empty lines
+  count=$(grep -c . <<< "$list")
+  if [ "$count" -gt 0 ]; then rc=0; else rc=2; fi
   rm -f -- "$UPDATES_FILE.failed"
   echo "$count" > "$UPDATES_FILE.new" && touch -r "$UPDATES_FILE.start" "$UPDATES_FILE.new" &&
     mv -f -- "$UPDATES_FILE.new" "$UPDATES_FILE"
@@ -156,7 +169,7 @@ reopen_if_updated() {
   exec bash "$MENU_FILE"
 }
 pkg_check_updates() {
-  if updates_path_ok; then run_update_check -w 130; else checkupdates 2>/dev/null; fi
+  if updates_path_ok; then run_update_check -w 220; else checkupdates 2>/dev/null; fi
 }
 # /run/archiso/airootfs no longer exists on current archiso builds; the boot
 # command line is the reliable live-session marker (same check as Control Center).
@@ -630,7 +643,7 @@ draw_updates_menu() {
   crow "  ${WHT}SYSTEM UPDATES${RST}   ${DIM}${ch:+channel: $ch}${RST}"
   border_line "$MID"
   crow "  ${CYN}[1]${RST}  Check for updates (no changes)"
-  crow "  ${CYN}[2]${RST}  Install updates (whole system, from your update channel)"
+  crow "  ${CYN}[2]${RST}  Install updates (system, ReyOS apps and Flatpak apps)"
   crow "  ${CYN}[3]${RST}  Remove old packages (frees disk space)"
   border_line "$MID"
   crow "  ${CYN}[0]${RST}  Back"
@@ -750,7 +763,7 @@ remove_old_packages() {
 }
 
 system_updates() {
-  local updates update_rc confirm log_before changed
+  local updates update_rc flatpak_rc confirm log_before changed
   while true; do
     draw_updates_menu
     read -r upd_choice
@@ -763,7 +776,7 @@ system_updates() {
          if [ "$update_rc" -eq 0 ]; then
            crow "  ${GRN}$(grep -c . <<< "$updates") update(s) available:${RST}"
            framed printf '%s\n' "$updates"
-         elif [ "$update_rc" -eq 2 ]; then crow "  ${GRN}Your packages are up to date.${RST}"
+         elif [ "$update_rc" -eq 2 ]; then crow "  ${GRN}Everything is up to date.${RST}"
          else crow "  ${RED}Could not check updates.${RST} Verify your network connection."; fi
          border_line "$MID"
          box_wait ;;
@@ -772,7 +785,14 @@ system_updates() {
          # Not as_admin: ReyOS lets an administrator update without a password
          # (as in Control Center). Where it doesn't, sudo itself asks.
          framed pkg_full; update_rc=$?
+         flatpak_rc=0
+         if command -v flatpak > /dev/null && ! is_live_session; then
+           border_line "$MID"
+           crow "  ${WHT}Flatpak apps${RST}"
+           framed flatpak_updates; flatpak_rc=$?
+         fi
          border_line "$MID"
+         [ "$flatpak_rc" -eq 0 ] || crow "  ${RED}Some Flatpak apps couldn't be updated${RST} -- see the messages above."
          changed=0
          if [ "$update_rc" -eq 0 ]; then
            touch "$UPDATE_STAMP"
@@ -780,7 +800,7 @@ system_updates() {
            # says "there is nothing to do" otherwise).
            changed=$(tail -n +"$((log_before + 1))" /var/log/pacman.log 2>/dev/null | grep -cE '\[ALPM\] (upgraded|installed|reinstalled|downgraded) ')
            if [ "${changed:-0}" -eq 0 ]; then
-             crow "  ${GRN}Already up to date${RST} -- nothing to install."
+             crow "  ${GRN}The system is up to date.${RST}"
            else
              crow "  ${GRN}Updates installed:${RST} $changed package(s)."
              # Same restart prompt as Control Center's Updates page.
@@ -793,7 +813,7 @@ system_updates() {
              fi
            fi
          else crow "  ${RED}Update failed${RST} -- see the messages above."; fi
-         [ "${changed:-0}" -gt 0 ] || box_wait
+         [ "${changed:-0}" -gt 0 ] && [ "$flatpak_rc" -eq 0 ] || box_wait
          # The main menu then opens its new version.
          menu_was_updated && return ;;
       3) box_run "REMOVE OLD PACKAGES" remove_old_packages ;;

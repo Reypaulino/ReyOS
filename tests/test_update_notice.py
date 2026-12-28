@@ -26,7 +26,8 @@ class UpdateNotice(unittest.TestCase):
         self.menu = self.t / "menu.sh"
         text = MENU.read_text()
         for old, new in (("UPDATES_PACMAN_DB=/var/lib/pacman/local", f"UPDATES_PACMAN_DB={self.t}/db"),
-                         ("UPDATES_MIRRORS=/etc/pacman.d/reyos-mirrorlist", f"UPDATES_MIRRORS={self.t}/mirrors")):
+                         ("UPDATES_MIRRORS=/etc/pacman.d/reyos-mirrorlist", f"UPDATES_MIRRORS={self.t}/mirrors"),
+                         ("UPDATES_FLATPAK=/var/lib/flatpak/.changed", f"UPDATES_FLATPAK={self.t}/flatpak-changed")):
             self.assertIn(old, text)
             text = text.replace(old, new)
         self.menu.write_text(text)
@@ -34,6 +35,7 @@ class UpdateNotice(unittest.TestCase):
         (self.t / "reyos-frame").write_bytes(frame.read_bytes())
         (self.t / "reyos-frame").chmod(0o755)
         self.result = self.t / "cache/reyos/tools-updates"
+        self.flatpaks("")
         self.updates("a 1 -> 2\\nb 1 -> 2\\n", 0)
 
     def updates(self, output, code):
@@ -41,6 +43,44 @@ class UpdateNotice(unittest.TestCase):
         fake.write_text(f'#!/bin/bash\necho x >> "{self.t}/calls"\n[ -e "$CHECKUPDATES_DB/db.lck" ] && exit 1\n'
                         f'printf "{output}"\nexit {code}\n')
         fake.chmod(0o755)
+
+    def flatpaks(self, names, code=0):
+        fake = self.t / "bin/flatpak"
+        fake.write_text(f'#!/bin/bash\necho "$*" >> "{self.t}/flatpak"\n'
+                        f'[ "$1" = remote-ls ] && printf "{names}"\nexit {code}\n')
+        fake.chmod(0o755)
+
+    def test_flatpak_apps_count(self):
+        self.updates("", 2)
+        self.flatpaks("Opera\\n")
+        self.check()
+        self.assertIn("1 update available: press 8", self.title())
+        self.assertIn("Opera (Flatpak app)", self.functions("pkg_check_updates"))
+        # Updated since, here or elsewhere: look again.
+        (self.t / "flatpak-changed").touch()
+        self.assertNotIn("press", self.title())
+        self.updates("a 1 -> 2\\n", 0)
+        self.check_again()
+        self.assertIn("2 updates available: press 8", self.title())
+        # Flatpak's server can't be reached: the packages still count.
+        self.flatpaks("", 1)
+        self.result.unlink()
+        self.check()
+        self.assertIn("1 update available: press 8", self.title())
+
+    def check_again(self):
+        self.result.unlink()
+        self.check()
+
+    def test_install_updates_flatpaks_too(self):
+        for name in ("sudo", "reyos-channel"):
+            (self.t / "bin" / name).write_text("#!/bin/bash\nexit 1\n")
+            (self.t / "bin" / name).chmod(0o755)
+        out = self.functions("is_live_session() { return 1; }; draw_updates_menu() { :; }; "
+                             "box_wait() { :; }; printf '2\\n0\\n' | system_updates")
+        # Also when the packages failed, and that is still said.
+        self.assertIn("update -y --noninteractive", (self.t / "flatpak").read_text())
+        self.assertIn("Update failed", out)
 
     def calls(self):
         path = self.t / "calls"

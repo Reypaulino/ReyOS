@@ -370,7 +370,8 @@ Kirigami.ApplicationWindow {
         property bool reyosError: false
         property bool installing: false
         property string lastLine: ""
-        title: "Updates are ready"
+        readonly property int count: reyosItems.length + flatpakItems.length + systemCount
+        title: count === 1 ? "1 update available" : count + " updates available"
         modal: true
         anchors.centerIn: Controls.Overlay.overlay
         width: Math.min(appWindow.width * 0.85, 480)

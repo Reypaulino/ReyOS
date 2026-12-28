@@ -2,6 +2,14 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-28 — Updates: no snapshot for app updates, Flatpak counts everywhere (reyos-base 1.1.0-15, reyos-control-center 1.0.0-40, reyos-control-center-gui 1.0.0-168, reyos-update-notifier 1.0.0-6)
+
+- **Owner's request.** An update with only ReyOS apps no longer takes a snapshot; with only two kept, app updates pushed out the one from before the last system update. The pre-update hook now gets the package names (`NeedsTargets`) and skips only when all are on its list of apps. Arch packages, ReyOS's boot, login, base and desktop setup, and any package it doesn't know still get one. `tests/test_update_snapshot.py` fails when a new ReyOS package isn't sorted into either group.
+- **System Tools** counts Flatpak apps in "N updates available", and [8] > [2] installs them after the system and ReyOS apps.
+- **Desktop notification** says "1 update available" / "N updates available" and counts the system too (before: only ReyOS and Flatpak apps). On the rolling channel a changing number of system updates alone is not announced again within a day. Control Center's dialog has the same title.
+- **Bug found on the way:** the fixed timer of notifier 1.0.0-5 only started at the next login; on the laptop it hadn't run since 2026-12-24. The package now reloads it for people who are logged in.
+- **Tested:** new and existing tests, real pacman in a container (app only, login screen, app + system), real counts on the laptop. **Not reviewed by Codex** (usage limit); the owner said to go ahead. Not tested: the timer reload as part of a real update.
+
 ## 2026-12-28 — File Explorer: own Trash, roomier layout (reyos-file-explorer 0.4.0-1)
 
 - **Owner's report:** Trash opened Dolphin. It now opens inside, with the original folder and date, Restore (never replaces a file; unknown origin goes to Home) and Empty Trash with a question. Empty deletes only what was counted. It reads the home Trash itself, because GIO's trash needs gvfs, which ReyOS doesn't ship. Trash on other drives still opens in Dolphin ("Other drives…").

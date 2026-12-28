@@ -1,0 +1,17 @@
+# People who are logged in keep the timer they logged in with until the next
+# login: load the new one now. Never fails the update.
+post_upgrade() {
+  local dir uid user args
+  [ -d /run/systemd/system ] || return 0
+  for dir in /run/user/*; do
+    uid=${dir##*/}
+    [[ $uid =~ ^[0-9]+$ ]] && [ "$uid" -ge 1000 ] || continue
+    user=$(id -un "$uid" 2>/dev/null) || continue
+    # Through the user's own systemd, as that user.
+    for args in "daemon-reload" "try-restart reyos-update-check.timer"; do
+      # shellcheck disable=SC2086
+      timeout 20 runuser -u "$user" -- env XDG_RUNTIME_DIR="$dir" systemctl --user $args < /dev/null > /dev/null 2>&1
+    done
+  done
+  return 0
+}

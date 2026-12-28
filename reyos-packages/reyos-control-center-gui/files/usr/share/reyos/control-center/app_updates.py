@@ -169,15 +169,15 @@ def reyos_updates(remote=None):
     return found
 
 
-def system_update_count():
-    """Waiting updates for the rest of the system (not reyos-*), from
+def system_update_count(listed=()):
+    """Waiting updates for the rest of the system (not reyos-* or `listed`), from
     `checkupdates`, which syncs into a temporary database: pacman's own sync
     databases stay untouched, so this can never set up a partial upgrade."""
     try:
         out = subprocess.run(["checkupdates"], capture_output=True, text=True, timeout=120).stdout
     except (OSError, subprocess.SubprocessError):
         return 0
-    return sum(1 for line in out.splitlines() if line.strip() and not line.startswith("reyos-"))
+    return sum(1 for line in out.splitlines() if line.strip() and not line.startswith("reyos-") and line.split()[0] not in listed)
 
 
 def check():
@@ -194,4 +194,4 @@ def check():
     flatpaks = flatpak_updates.available_updates()
     for u in flatpaks:
         u["text"] = flatpak_updates.describe(u)
-    return {"reyos": reyos, "reyosError": reyos_error, "flatpaks": flatpaks, "system": system_update_count()}
+    return {"reyos": reyos, "reyosError": reyos_error, "flatpaks": flatpaks, "system": system_update_count({u["package"] for u in reyos})}
