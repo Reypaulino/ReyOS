@@ -9,6 +9,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Held by tests that start programs: a script can't be started while a copy of this
+/// process, about to start something else, still has it open for writing.
+static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    STARTS.lock().unwrap_or_else(|e| e.into_inner())
+}
 fn scratch(label: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!(
         "reyremote-test-{label}-{}-{}",
@@ -113,18 +119,27 @@ fn running_host_is_told_from_helpers_and_other_installations() {
     assert_eq!(running_host(&dir, uid, &ours), None);
     let scope = "0::/user.slice/app-flatpak-com.rustdesk.RustDesk-77.scope\n";
     add("6", "rustdesk\0", scope);
-    assert_eq!(running_host(&dir, uid, &ours), Some(RunningHost::Other));
+    assert_eq!(
+        running_host(&dir, uid, &ours),
+        Some((RunningHost::Other, 6))
+    );
     let flatpak = Engine::Flatpak("/usr/bin/flatpak".into());
-    assert_eq!(running_host(&dir, uid, &flatpak), Some(RunningHost::Ours));
+    assert_eq!(
+        running_host(&dir, uid, &flatpak),
+        Some((RunningHost::Ours, 6))
+    );
     #[cfg(unix)]
     std::os::unix::fs::symlink("/app/share/rustdesk/rustdesk", dir.join("6/exe")).unwrap();
     fs::write(dir.join("6/cgroup"), "").unwrap(); // told by its path alone
-    assert_eq!(running_host(&dir, uid, &ours), Some(RunningHost::Other));
+    assert_eq!(
+        running_host(&dir, uid, &ours),
+        Some((RunningHost::Other, 6))
+    );
     add("8", "/x/rustdesk\0--quick_support\0", "");
-    assert_eq!(running_host(&dir, uid, &ours), Some(RunningHost::Ours));
+    assert_eq!(running_host(&dir, uid, &ours), Some((RunningHost::Ours, 8)));
     fs::remove_dir_all(dir.join("8")).unwrap();
     add("7", "/x/engine/rustdesk\0", "0::/app.slice/x.service\n");
-    assert_eq!(running_host(&dir, uid, &ours), Some(RunningHost::Ours));
+    assert_eq!(running_host(&dir, uid, &ours), Some((RunningHost::Ours, 7)));
     assert_eq!(running_host(&dir, uid + 1, &ours), None);
     fs::remove_dir_all(dir).unwrap();
 }
@@ -137,7 +152,12 @@ fn parallel_updates_keep_every_change() {
             let file = &file;
             scope.spawn(move || {
                 let target = Target::parse(&format!("10000000{i}")).unwrap();
-                Store::update(file, |s| s.add(&format!("PC {i}"), "", target)).unwrap();
+                // On a busy disk the others can hold the lock for longer than one waits.
+                while let Err(e) =
+                    Store::update(file, |s| s.add(&format!("PC {i}"), "", target.clone()))
+                {
+                    assert!(e.contains("busy"), "{e}");
+                }
             });
         }
     });
@@ -185,6 +205,7 @@ fn tailnet_json_filters_and_sorts() {
 #[cfg(unix)]
 #[test]
 fn exact_launch_arguments_without_password() {
+    let _alone = alone();
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch("launch");
     let file = dir.join("mock-rustdesk");
@@ -251,6 +272,7 @@ fn engine_prefers_native_and_needs_the_flatpak_app_installed() {
 #[cfg(unix)]
 #[test]
 fn bounded_command_timeout_and_errors() {
+    let _alone = alone();
     assert_eq!(
         read_command(Path::new("/bin/echo"), &["hello"], Duration::from_secs(1)).unwrap(),
         b"hello\n"
@@ -284,6 +306,7 @@ fn only_a_confirmed_id_counts() {
 #[cfg(unix)]
 #[test]
 fn local_id_native_and_flatpak_use_only_get_id() {
+    let _alone = alone();
     use reyremote::local_id_with;
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch("local-id");

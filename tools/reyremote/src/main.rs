@@ -67,6 +67,9 @@ struct App {
     messages: Vec<(bool, String)>,
     children: Vec<Child>,
     diagnostic: Vec<(String, String)>,
+    host: Option<(RunningHost, u32)>,
+    host_checked: std::time::Instant,
+    host_request: Option<Receiver<Option<(RunningHost, u32)>>>,
     /// Start the host when the dashboard opens.
     auto_host: bool,
     /// KDE lets this app share the screen without asking. None: not known.
@@ -88,7 +91,7 @@ impl App {
             Err(e) => (None, Store::default(), Some(e.to_string())),
         };
         let mut app = Self::from_store(&cc.egui_ctx, path, store, storage_issue);
-        app.auto_start_host(&cc.egui_ctx, reyremote::current_host());
+        app.auto_start_host(&cc.egui_ctx);
         app.screen_approval = reyremote::screen_approval(APP_ID);
         app
     }
@@ -145,6 +148,9 @@ impl App {
             messages: vec![],
             children: vec![],
             diagnostic: reyremote::diagnostics(),
+            host: reyremote::current_host(),
+            host_checked: std::time::Instant::now(),
+            host_request: None,
             auto_host,
             screen_approval: None,
         }
@@ -252,8 +258,7 @@ impl App {
         match self.own_id_request.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(Ok(id))) => {
                 self.own_id = Some(id);
-                self.own_id_note =
-                    "Check the host window for Ready status before connecting.".into();
+                self.own_id_note = "Enter this ID on your phone or other computer. If that fails, check for Ready in the host window.".into();
                 self.own_id_request = None;
             }
             Some(Ok(Err(err))) => {
@@ -275,27 +280,101 @@ impl App {
         }
     }
     /// When the dashboard opens: the host accepts connections without another click.
-    fn auto_start_host(&mut self, ctx: &egui::Context, running: Option<RunningHost>) {
-        match running {
-            Some(RunningHost::Other) => self.message(false, reyremote::OTHER_HOST),
+    fn auto_start_host(&mut self, ctx: &egui::Context) {
+        match self.host {
+            Some((RunningHost::Other, _)) => self.message(false, reyremote::OTHER_HOST),
             None if self.auto_host => {
-                self.start_host(ctx);
+                self.start_host(ctx, false);
                 return;
             }
             _ => {}
         }
         self.refresh_own_id(ctx);
     }
-    fn start_host(&mut self, ctx: &egui::Context) {
+    /// The window of the host, which is started if needed.
+    fn open_host_window(&mut self, ctx: &egui::Context) {
+        self.host = reyremote::current_host();
+        let pid = match self.host {
+            Some((RunningHost::Ours, pid)) => pid,
+            Some((RunningHost::Other, _)) => {
+                self.message(false, reyremote::OTHER_HOST);
+                return;
+            }
+            None => {
+                self.start_host(ctx, true);
+                return;
+            }
+        };
+        std::thread::spawn(move || {
+            if reyremote::show_host(pid).is_err() {
+                // Not KDE: a second start asks the running one to show itself.
+                if let Ok(mut child) = reyremote::open_rustdesk() {
+                    let _ = child.wait();
+                }
+            }
+        });
+    }
+    /// Notices when the host ends: closing its window is enough for that.
+    fn poll_host(&mut self, ctx: &egui::Context) {
+        const EVERY: Duration = Duration::from_secs(2);
+        if let Some(answer) = self.host_request.as_ref().map(|rx| rx.try_recv()) {
+            match answer {
+                Ok(host) => {
+                    self.host_request = None;
+                    self.set_host(host);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.host_request = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.host_request.is_none() && self.host_checked.elapsed() >= EVERY {
+            self.host_checked = std::time::Instant::now();
+            let (tx, rx) = mpsc::channel();
+            self.host_request = Some(rx);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(reyremote::current_host());
+                ctx.request_repaint();
+            });
+        }
+        ctx.request_repaint_after(EVERY);
+    }
+    fn set_host(&mut self, host: Option<(RunningHost, u32)>) {
+        let before = std::mem::replace(&mut self.host, host);
+        if matches!(host, Some((RunningHost::Other, _))) && self.own_id.take().is_some() {
+            self.own_id_note = reyremote::OTHER_HOST.into(); // it has another ID
+        }
+        if host.is_none() && matches!(before, Some((RunningHost::Ours, _))) {
+            self.message(false, "The host was closed, so other devices can’t connect to this PC. Select “Start host” to share it again.");
+        }
+    }
+    fn start_host(&mut self, ctx: &egui::Context, show: bool) {
+        // The shown state can be two seconds old.
+        if let Some(running) = reyremote::current_host() {
+            self.set_host(Some(running));
+            if running.0 == RunningHost::Other {
+                self.message(false, reyremote::OTHER_HOST);
+            }
+            return;
+        }
         match reyremote::open_rustdesk() {
             Ok(child) => {
+                if !show {
+                    std::thread::spawn(reyremote::minimize_new_host);
+                }
+                self.host_request = None; // an answer from before the start
+                self.host = reyremote::current_host();
+                self.host_checked = std::time::Instant::now();
                 self.children.push(child);
                 self.own_id_request = None; // an answer from before the host started
                 self.register_until = Some(std::time::Instant::now() + Duration::from_secs(32));
                 self.retry_id_at = Some(std::time::Instant::now() + Duration::from_secs(2));
                 self.own_id = None;
                 self.own_id_note = "Waiting for the host to register…".into();
-                self.message(true,"Check the host window for its Ready status. Quit the host there when you finish sharing.");
+                self.message(
+                    true,
+                    "Host started. Keep the RustDesk window minimized: closing it stops sharing.",
+                );
                 ctx.request_repaint_after(Duration::from_secs(2));
             }
             Err(err) => self.message(false, err),
@@ -339,13 +418,24 @@ impl App {
                 if ui.add_enabled(self.own_id_request.is_none(),egui::Button::new("Refresh")).clicked(){self.refresh_own_id(ctx);}
                 if self.own_id_request.is_some(){ui.spinner();}
             });
-            ui.label(RichText::new(&self.own_id_note).color(MUTED));
             ui.horizontal_wrapped(|ui|{
-                if ui.add(primary("Open host window")).clicked(){self.start_host(ctx);}
+                let (color,text)=match self.host {
+                    Some((RunningHost::Ours,_))=>(GREEN,"Host running"),
+                    Some((RunningHost::Other,_))=>(COPPER,"Another RustDesk is running"),
+                    None=>(COPPER,"Host stopped: other devices can’t connect to this PC"),
+                };
+                dot(ui,color);
+                ui.label(RichText::new(text).strong());
+            });
+            let stopped = self.host.is_none() && (self.own_id.is_some() || self.register_until.is_some());
+            ui.label(RichText::new(if stopped {"Start the host to use this PC’s ID."} else {&self.own_id_note}).color(MUTED));
+            ui.horizontal_wrapped(|ui|{
+                if self.host.is_none() && ui.add(primary("Start host")).clicked(){self.start_host(ctx,false);}
+                if ui.button("Open host window").clicked(){self.open_host_window(ctx);}
                 if ui.button("Password & security").clicked(){self.view=View::Security;}
                 if self.view!=View::Remote && ui.button("Phone & browser").clicked(){self.view=View::Remote;}
             });
-            ui.label(RichText::new("The host is the RustDesk included in ReyOS Remote; nothing else to install. It uses RustDesk’s network by default. Review incoming requests there. Quit the host separately to stop sharing.").small().color(MUTED));
+            ui.label(RichText::new("The host is the RustDesk included in ReyOS Remote; nothing else to install. It uses RustDesk’s network by default. Closing its window stops sharing; minimize it instead.").small().color(MUTED));
         });
     }
     fn about(&mut self, ui: &mut egui::Ui) {
@@ -382,7 +472,7 @@ impl App {
                 ui.set_min_width(ui.available_width());
                 ui.label(RichText::new(title).strong().size(18.));
                 ui.label(description);
-                if ui.button("Open host window").clicked(){self.start_host(ui.ctx());}
+                if ui.button("Open host window").clicked(){self.open_host_window(ui.ctx());}
             });
         }
         egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE)).corner_radius(10.).inner_margin(egui::Margin::same(16)).show(ui,|ui|{
@@ -422,10 +512,11 @@ impl App {
                 }
             });
         }
-        ui.label("ReyOS Remote does not install a boot service. Stay logged in, and keep the host running: quitting RustDesk stops access to this PC.");
+        ui.label("ReyOS Remote does not install a boot service. Stay logged in, and keep the host running: closing the RustDesk window stops access to this PC. If you also installed RustDesk’s own system service, that keeps accepting connections until you stop it.");
     }
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_own_id();
+        self.poll_host(ctx);
         if let Some(at) = self.retry_id_at {
             let now = std::time::Instant::now();
             // Keeps reading for the whole time: the host may still change its ID.
@@ -780,7 +871,7 @@ impl App {
                 } else {
                     ui.label(
                         RichText::new(
-                            "Review incoming access in the host window. Closing the dashboard does not stop the host.",
+                            "Review incoming access in the host window. Closing the dashboard does not stop the host; closing the host window does.",
                         )
                         .color(MUTED)
                         .small(),
@@ -895,14 +986,36 @@ mod ui_tests {
             app.auto_host = auto;
             app
         };
-        for (mut app, running) in [(app(true), Some(RunningHost::Ours)), (app(false), None)] {
-            app.auto_start_host(&ctx, running);
+        for (mut app, running) in [
+            (app(true), Some((RunningHost::Ours, 1))),
+            (app(false), None),
+        ] {
+            app.host = running;
+            app.auto_start_host(&ctx);
             assert!(app.register_until.is_none() && app.children.is_empty());
             assert!(app.messages.is_empty() && app.own_id_request.is_some());
         }
         let mut other = app(true);
-        other.auto_start_host(&ctx, Some(RunningHost::Other));
+        other.host = Some((RunningHost::Other, 1));
+        other.auto_start_host(&ctx);
         assert!(other.children.is_empty() && !other.messages[0].0);
+    }
+    #[test]
+    fn a_closed_host_is_reported_once() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_store(&ctx, None, Store::default(), None);
+        app.host = None; // whatever runs on this computer
+        app.set_host(None);
+        assert!(app.messages.is_empty());
+        app.own_id = Some("123456789".into());
+        app.set_host(Some((RunningHost::Ours, 1)));
+        assert!(app.own_id.is_some());
+        for _ in 0..2 {
+            app.set_host(None);
+            assert!(app.host.is_none() && app.messages.len() == 1);
+        }
+        app.set_host(Some((RunningHost::Other, 1)));
+        assert!(app.own_id.is_none()); // not the ID of the one that runs
     }
     #[test]
     fn peer_list_becomes_stale() {

@@ -552,7 +552,7 @@ pub fn local_id() -> Result<String, String> {
     let engine =
         find_engine().ok_or("Missing engine. Extract the complete ReyOS Remote package.")?;
     // The ID of the profile here would lead to a host that isn't running.
-    if current_host() == Some(RunningHost::Other) {
+    if matches!(current_host(), Some((RunningHost::Other, _))) {
         return Err(OTHER_HOST.into());
     }
     // Before and after, in case RustDesk changes its ID in between.
@@ -634,14 +634,16 @@ pub enum RunningHost {
 }
 /// Looks through `/proc` (passed in for tests). RustDesk's helpers (`--tray`, `--cm`)
 /// and outgoing sessions (`--connect`) don't count: they don't accept connections.
-pub fn running_host(proc: &Path, uid: u32, engine: &Engine) -> Option<RunningHost> {
+/// Also gives the process id.
+pub fn running_host(proc: &Path, uid: u32, engine: &Engine) -> Option<(RunningHost, u32)> {
     use std::os::unix::fs::MetadataExt;
     let mut found = None;
     for entry in fs::read_dir(proc).ok()?.flatten() {
         let name = entry.file_name();
-        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
-            || !entry.metadata().is_ok_and(|m| m.uid() == uid)
-        {
+        let Some(pid) = name.to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        if !entry.metadata().is_ok_and(|m| m.uid() == uid) {
             continue;
         }
         let dir = entry.path();
@@ -659,17 +661,125 @@ pub fn running_host(proc: &Path, uid: u32, engine: &Engine) -> Option<RunningHos
             .is_ok_and(|c| c.contains(&format!("flatpak-{FLATPAK_APP}-")))
             || fs::read_link(dir.join("exe")).is_ok_and(|exe| exe.starts_with("/app"));
         if flatpak == matches!(engine, Engine::Flatpak(_)) {
-            return Some(RunningHost::Ours);
+            return Some((RunningHost::Ours, pid));
         }
-        found = Some(RunningHost::Other);
+        found = Some((RunningHost::Other, pid));
     }
     found
 }
 /// The host that is running now, if any.
-pub fn current_host() -> Option<RunningHost> {
+pub fn current_host() -> Option<(RunningHost, u32)> {
     use std::os::unix::fs::MetadataExt;
     let uid = fs::metadata("/proc/self").ok()?.uid();
     running_host(Path::new("/proc"), uid, &find_engine()?)
+}
+/// Calls KDE's window manager. A program can't minimize or raise another program's
+/// window on Wayland itself.
+fn kwin(object: &str, interface: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let busctl = find_program("busctl").ok_or("busctl is missing")?;
+    let mut all = vec!["--user", "--json=short", "--timeout=2", "call"];
+    all.extend(["org.kde.KWin", object, interface]);
+    all.extend(args);
+    read_command(&busctl, &all, Duration::from_secs(3))
+}
+fn kwin_scripting(args: &[&str]) -> Result<Vec<u8>, String> {
+    kwin("/Scripting", "org.kde.kwin.Scripting", args)
+}
+/// Runs a script there and unloads it after `keep`. If this program ends before that, the
+/// script stays loaded until logout, so it must stop doing anything by itself.
+fn kwin_script(name: &str, script: &str, keep: Duration) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let file = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("XDG_RUNTIME_DIR is missing")?
+        .join(format!("{name}-{stamp}.js"));
+    let path = file.to_str().ok_or("Unusable XDG_RUNTIME_DIR")?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .and_then(|mut f| f.write_all(script.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    let result = kwin_scripting(&["loadScript", "ss", path, name]).and_then(|reply| {
+        let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap_or_default();
+        let id = reply["data"][0].as_u64().ok_or("KWin refused the script")?;
+        kwin(
+            &format!("/Scripting/Script{id}"),
+            "org.kde.kwin.Script",
+            &["run"],
+        )
+    });
+    // KWin reads the file just after it answered.
+    if result.is_ok() {
+        thread::sleep(Duration::from_secs(1));
+    }
+    let _ = fs::remove_file(&file);
+    if result.is_ok() {
+        thread::sleep(keep);
+    }
+    let _ = kwin_scripting(&["unloadScript", "s", name]);
+    result.map(|_| ())
+}
+fn hide_script(pid: u32) -> String {
+    format!("reyos-remote-hide-{pid}")
+}
+/// Minimizes the window of the host that was just started. Without KDE it just stays
+/// open. Not for the window's thread.
+pub fn minimize_new_host() -> Result<(), String> {
+    // With Flatpak the host isn't the started process, and takes a moment to appear.
+    let start = Instant::now();
+    let pid = loop {
+        match current_host() {
+            Some((RunningHost::Ours, pid)) => break pid,
+            _ if start.elapsed() > Duration::from_secs(5) => return Err("No host".into()),
+            _ => thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    // RustDesk shows its window again about a second after it appeared.
+    let script = r"const until = Date.now() + 20000;
+function hide(w) {
+    if (!w || w.pid !== PID || !w.normalWindow || Date.now() > until) return;
+    const settled = Date.now() + 5000;
+    const again = new QTimer();
+    again.singleShot = true;
+    again.interval = 150;
+    again.timeout.connect(() => { w.minimized = true; });
+    w.minimizedChanged.connect(() => {
+        if (!w.minimized && Date.now() < settled) again.start();
+    });
+    w.minimized = true;
+}
+workspace.windowList().forEach(hide);
+workspace.windowAdded.connect(hide);
+"
+    .replace("PID", &pid.to_string());
+    kwin_script(&hide_script(pid), &script, Duration::from_secs(25))
+}
+/// Brings the window of a running host to the front. Not for the window's thread.
+pub fn show_host(pid: u32) -> Result<(), String> {
+    // A background host (`--server`) has no window of its own.
+    let line = fs::read(format!("/proc/{pid}/cmdline")).map_err(|e| e.to_string())?;
+    if line.split(|b| *b == 0).filter(|a| !a.is_empty()).count() > 1 {
+        return Err("No window".into());
+    }
+    // A window that is still to come then stays open.
+    kwin_scripting(&["unloadScript", "s", &hide_script(pid)])?;
+    let script =
+        r"workspace.windowList().filter(w => w.pid === PID && w.normalWindow).forEach(w => {
+    w.minimized = false;
+    workspace.activeWindow = w;
+});
+"
+        .replace("PID", &pid.to_string());
+    let name = format!("reyos-remote-show-{pid}");
+    let _ = kwin_scripting(&["unloadScript", "s", &name]); // a second click
+    kwin_script(&name, &script, Duration::ZERO)
 }
 /// Open RustDesk's own UI for incoming permissions and temporary password.
 pub fn open_rustdesk() -> Result<Child, String> {
