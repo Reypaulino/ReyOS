@@ -769,7 +769,9 @@ system_updates() {
          box_wait ;;
       2) log_before=$(wc -l < /var/log/pacman.log 2>/dev/null || echo 0)
          box_open "INSTALLING UPDATES" "please don't turn the computer off"
-         framed as_admin pkg_full; update_rc=$?
+         # Not as_admin: ReyOS lets an administrator update without a password
+         # (as in Control Center). Where it doesn't, sudo itself asks.
+         framed pkg_full; update_rc=$?
          border_line "$MID"
          changed=0
          if [ "$update_rc" -eq 0 ]; then
@@ -1321,9 +1323,8 @@ restart_machine() {
   printf "  ${RED}Restart machine? (y/N):${RST} "
   read -r confirm
   if [[ "$confirm" =~ ^[Yy]$ ]]; then
-    ensure_sudo || return
     printf "  ${YLW}Restarting...${RST}\n"
-    sudo reboot
+    sudo reboot   # allowed without a password, like updates
   else
     printf "  ${DIM}Cancelled.${RST}\n"
   fi

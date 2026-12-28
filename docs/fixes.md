@@ -2,6 +2,11 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-28 — System Tools: no password for updates and restart (reyos-control-center 1.0.0-39)
+
+- **Bug (owner's report):** Install updates asked for the password. ReyOS's sudo rules allow `reyos-channel upgrade --yes` and `reboot` without one, but the menu asked for it before every admin action. These two now go straight to sudo, which only asks where the rules don't allow it. Everything else still asks.
+- **Tested:** new test with a fake sudo that fails on the old menu; the menu's tests pass.
+
 ## 2026-12-28 — ReyOS Connect: Bluetooth and Diagnostics pages work again (reyos-connect 1.0.0-24)
 
 - **Bug (owner's report):** Bluetooth said "isn't available" and Diagnostics stayed empty. PySide6 returns BlueZ's device list as a `QDBusArgument` Python can't read (`TypeError: 'QDBusArgument' object is not iterable`), and one failing check emptied the whole Diagnostics page. The list now comes from `busctl --json`, and every check stands alone.

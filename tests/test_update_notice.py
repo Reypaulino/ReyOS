@@ -57,6 +57,20 @@ class UpdateNotice(unittest.TestCase):
         return subprocess.run(["bash", "-c", f'. "{self.t}/functions.sh"; trap - EXIT; {code}'],
                               env=self.env(), capture_output=True, text=True, timeout=30).stdout
 
+    def test_update_and_restart_do_not_ask_for_a_password_first(self):
+        sudo = self.t / "bin/sudo"
+        # Like ReyOS's rules: these two are free, anything else needs the password.
+        sudo.write_text(f'#!/bin/bash\necho "$*" >> "{self.t}/sudo"\n'
+                        '[ "$*" = "reyos-channel upgrade --yes" ] || [ "$*" = reboot ]\n')
+        sudo.chmod(0o755)
+        channel = self.t / "bin/reyos-channel"
+        channel.write_text("#!/bin/bash\n")
+        channel.chmod(0o755)
+        self.functions("is_live_session() { return 1; }; draw_updates_menu() { :; }; "
+                       "box_wait() { :; }; "
+                       "printf '2\\n0\\n' | system_updates; printf 'y\\n' | restart_machine")
+        self.assertEqual((self.t / "sudo").read_text().splitlines(), ["reyos-channel upgrade --yes", "reboot"])
+
     def check(self):
         # (Waiting on its lock instead could take the lock before it does.)
         self.functions('start_update_check; for _ in {1..200}; do [ -f "$UPDATES_FILE" ] && break; sleep .05; done')
