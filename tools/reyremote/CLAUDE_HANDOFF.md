@@ -39,7 +39,7 @@ Raspberry Pi 5 and an NVIDIA 940MX laptop; prioritize those machines.
 ## Gate 1 results (Claude, 2026-12-27, ReyOS laptop)
 
 Task: ReyRemote Gate 1. Owner: Claude. Reviewer: Codex. Status: **partly done**,
-waiting for a live session with the owner. Not merged, packaged or installed.
+live session by ID passed. Not merged, packaged or installed.
 
 Environment: ReyOS (Arch, Plasma 6.8.4 Wayland), Rust 1.101.0 in an Arch
 container, eframe 0.31.1, RustDesk 1.5.5 (Flathub, user installation).
@@ -62,11 +62,21 @@ dialogs open, corrupt file kept unchanged, RustDesk missing, Tailscale signed
 out. Layout also at 850x540 and at 2x scale. Installer into a temporary HOME.
 On the real Wayland desktop: starts, no listening port.
 
-Not tested: a real RustDesk session or file transfer, whether RustDesk 1.5.5
-accepts these arguments while already running, saving from the Add dialog,
+Live session (owner: this laptop only), two isolated containers on X11, both
+with the official RustDesk 1.5.5 package, through RustDesk's public servers:
+- Connect by ID with RustDesk already running: RustDesk asked for the password,
+  then showed the target's screen (correct colors, X11, software encoding).
+- Files: separate request with its own password prompt; password accepted. Then
+  the target refused with "No active console user logged on" because a container
+  has no login session. No file was copied.
+The owner's own RustDesk was not used: it had a live incoming session.
+
+Not tested: a completed file transfer, a session started through the Flathub
+app (only its arguments), direct IP, saving from the Add dialog,
 confirming Remove, clicks on the Wayland desktop, Ubuntu, X11 on real hardware.
 
-Next: owner names two authorized machines for step 4 below; then Gate 2.
+Next: the owner clicks Connect and Files once with the Flathub app on the real
+desktop; then Gate 2.
 
 ## Gate 1 — on Ubuntu developer machine
 
