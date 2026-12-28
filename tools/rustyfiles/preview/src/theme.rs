@@ -84,7 +84,8 @@ paned > separator {{ background: alpha({text}, 0.10); min-width: 1px; background
 {b}:active, {b}:checked {{ background: alpha({accent}, 0.45); border-color: {accent}; }}
 {b}:disabled {{ opacity: 0.4; }}
 entry:focus-within {{ border-color: {accent}; outline: none; }}
-headerbar entry.location {{ min-width: 360px; }}
+.pathbar {{ padding: 10px 12px 0 12px; }}
+.pathbar entry.location {{ min-height: 34px; }}
 .toolbar {{ padding: 10px 12px 8px 12px; }}
 .toolbar separator {{ background: alpha({text}, 0.12); margin: 4px 4px; min-width: 1px; }}
 .views {{ padding: 0 12px 12px 12px; }}
@@ -95,14 +96,14 @@ headerbar entry.location {{ min-width: 360px; }}
 .sidebar {{ background: alpha({text}, 0.035); }}
 list, textview, textview text {{ background: {view}; color: {text}; }}
 list {{ padding: 4px; }}
-row {{ padding: 5px 8px; border-radius: 7px; background: transparent; color: {text}; }}
+row {{ padding: 7px 8px; border-radius: 7px; background: transparent; color: {text}; }}
 row:hover {{ background: alpha({text}, 0.07); }}
 row:selected {{ background: {accent}; color: {on_accent}; }}
 row:selected .dim-label {{ color: {on_accent}; }}
 list.places {{ background: transparent; padding: 6px 8px; }}
-list.places row {{ padding: 7px 10px; }}
+list.places row {{ padding: 10px 10px; font-size: 1.06em; }}
 list.places row:selected {{ background: alpha({accent}, 0.35); color: {text}; }}
-.place-header {{ color: {muted}; font-size: 0.85em; font-weight: bold; padding: 12px 10px 4px 10px; }}
+.place-header {{ color: {muted}; font-size: 0.98em; font-weight: bold; padding: 14px 10px 6px 10px; }}
 check {{ background: {view}; border: 1px solid alpha({text}, 0.35); color: {text}; }}
 check:checked {{ background: {accent}; color: {on_accent}; }}
 "

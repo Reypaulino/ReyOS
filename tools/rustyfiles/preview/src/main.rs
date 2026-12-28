@@ -65,12 +65,15 @@ type Action = Rc<dyn Fn()>;
 
 fn icon(names: &[&str]) -> gtk::Image {
     // The first name the icon theme has wins; the last ones are safe fallbacks.
-    gtk::Image::from_gicon(&gio::ThemedIcon::from_names(names))
+    let image = gtk::Image::from_gicon(&gio::ThemedIcon::from_names(names));
+    image.set_pixel_size(22);
+    image
 }
 
 fn icon_button(names: &[&str], tooltip: &str) -> gtk::Button {
     let b = gtk::Button::new();
     b.set_child(Some(&icon(names)));
+    b.set_size_request(40, 40);
     b.set_tooltip_text(Some(tooltip));
     b
 }
@@ -100,7 +103,7 @@ fn file_row(name: &str, is_dir: bool, link: bool) -> gtk::Box {
         gtk::Image::from_gicon(&gio::content_type_get_symbolic_icon(&kind))
     };
     // Symbolic icons take the text color, so they work on light and dark themes.
-    image.set_pixel_size(18);
+    image.set_pixel_size(24);
     let label = gtk::Label::new(Some(name));
     label.set_xalign(0.0);
     label.set_hexpand(true);
@@ -494,10 +497,12 @@ fn open_inspected(v: &Rc<View>, path: PathBuf, window: &gtk::ApplicationWindow, 
 fn place_row(names: &[&str], label: &str) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let image = icon(names);
-    image.set_pixel_size(16);
+    image.set_pixel_size(22);
     let text = gtk::Label::new(Some(label));
     text.set_xalign(0.0);
+    text.set_hexpand(true);
     text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    text.set_tooltip_text(Some(label));
     row.append(&image);
     row.append(&text);
     row
@@ -675,7 +680,8 @@ fn build(app: &gtk::Application, home: &Path) {
     // What Copy or Cut picked: (file, is a cut).
     let clipboard: Rc<RefCell<Option<(PathBuf, bool)>>> = Rc::default();
 
-    // Header: navigation, the path bar, view options.
+    // Header: navigation and view options. Keep the editable path in its
+    // own content row so long paths never push Split/Hidden into the edges.
     let header = gtk::HeaderBar::new();
     let back = icon_button(&["go-previous-symbolic"], "Back (Alt+Left)");
     let forward = icon_button(&["go-next-symbolic"], "Forward (Alt+Right)");
@@ -689,11 +695,30 @@ fn build(app: &gtk::Application, home: &Path) {
     location.set_hexpand(true);
     location.set_tooltip_text(Some("Type a folder and press Enter (Ctrl+L)"));
     location.add_css_class("location");
-    header.set_title_widget(Some(&location));
+    location.set_width_chars(8);
+    location.set_max_width_chars(48);
+    let title = gtk::Label::new(Some("File Explorer"));
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_max_width_chars(20);
+    header.set_title_widget(Some(&title));
     let themes = gtk::DropDown::from_strings(&[
         "ReyOS", "Copper", "Crimson", "Forest", "Graphite", "Slate", "Violet",
     ]);
     themes.set_tooltip_text(Some("Accent color"));
+    let appearance = gtk::MenuButton::new();
+    appearance.set_icon_name("preferences-desktop-theme-symbolic");
+    appearance.set_tooltip_text(Some("Appearance"));
+    appearance.set_size_request(40, 40);
+    let appearance_menu = gtk::Popover::new();
+    let appearance_content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    appearance_content.set_margin_top(12);
+    appearance_content.set_margin_bottom(12);
+    appearance_content.set_margin_start(12);
+    appearance_content.set_margin_end(12);
+    appearance_content.append(&gtk::Label::new(Some("Accent color")));
+    appearance_content.append(&themes);
+    appearance_menu.set_child(Some(&appearance_content));
+    appearance.set_popover(Some(&appearance_menu));
     let split = gtk::ToggleButton::new();
     split.set_child(Some(&icon(&[
         "view-split-left-right-symbolic",
@@ -701,6 +726,7 @@ fn build(app: &gtk::Application, home: &Path) {
         "view-dual-symbolic",
     ])));
     split.set_tooltip_text(Some("Split: show two folders (F3)"));
+    split.set_size_request(40, 40);
     let hidden = gtk::ToggleButton::new();
     hidden.set_child(Some(&icon(&[
         "view-hidden-symbolic",
@@ -708,7 +734,8 @@ fn build(app: &gtk::Application, home: &Path) {
         "view-reveal-symbolic",
     ])));
     hidden.set_tooltip_text(Some("Show hidden files (Ctrl+H)"));
-    header.pack_end(&themes);
+    hidden.set_size_request(40, 40);
+    header.pack_end(&appearance);
     header.pack_end(&split);
     header.pack_end(&hidden);
 
@@ -727,7 +754,11 @@ fn build(app: &gtk::Application, home: &Path) {
     let refresh_b = icon_button(&["view-refresh-symbolic"], "Refresh (F5)");
     let filter = gtk::SearchEntry::new();
     filter.set_placeholder_text(Some("Filter this folder"));
-    filter.set_width_chars(24);
+    filter.set_width_chars(12);
+    let pathbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    pathbar.add_css_class("pathbar");
+    pathbar.append(&location);
+    pathbar.append(&filter);
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     toolbar.add_css_class("toolbar");
     for b in [&copy_b, &cut_b, &paste_b] {
@@ -753,10 +784,6 @@ fn build(app: &gtk::Application, home: &Path) {
     }
     toolbar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     toolbar.append(&refresh_b);
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    toolbar.append(&spacer);
-    toolbar.append(&filter);
 
     // Folder views: the second one only in split mode.
     let pair = gtk::Paned::new(gtk::Orientation::Horizontal);
@@ -766,6 +793,7 @@ fn build(app: &gtk::Application, home: &Path) {
     pair.add_css_class("views");
     views[1].frame.set_visible(false);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&pathbar);
     content.append(&toolbar);
     content.append(&pair);
 
@@ -780,6 +808,7 @@ fn build(app: &gtk::Application, home: &Path) {
     rescan(&places_list, &places, home, &scan);
     let sidebar = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_width(185)
         .child(&places_list)
         .build();
     sidebar.add_css_class("sidebar");
@@ -788,7 +817,7 @@ fn build(app: &gtk::Application, home: &Path) {
     main.set_end_child(Some(&content));
     main.set_resize_start_child(false);
     main.set_shrink_start_child(false);
-    main.set_position(210);
+    main.set_position(260);
 
     let window = gtk::ApplicationWindow::builder()
         .application(app)
