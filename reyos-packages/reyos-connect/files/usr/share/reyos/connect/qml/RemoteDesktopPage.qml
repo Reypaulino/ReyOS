@@ -18,6 +18,8 @@ Kirigami.ScrollablePage {
     property bool x11: false
     property bool shareFirewallOpen: true
     property var rustdesk: backend.rustdeskState()
+    property bool reyosRemote: false
+    property bool reyosRemoteFailed: false
     readonly property var onlinePeers: peers.filter(function(p) { return p.online && p.ip && p.os !== "iOS" && p.os !== "android" })
 
     function refresh() {
@@ -27,6 +29,7 @@ Kirigami.ScrollablePage {
         share = backend.remoteDesktopStatus()
         shareFirewallOpen = backend.remoteDesktopFirewallOpen()
         sshInfo = backend.sshStatus()
+        reyosRemote = backend.reyosRemoteInstalled()
         backend.refreshRustdesk()
         backend.refreshVpnStatus()
     }
@@ -248,6 +251,44 @@ Kirigami.ScrollablePage {
                             Controls.Label { Layout.fillWidth: true; elide: Text.ElideRight; text: modelData.name + "  ·  " + modelData.ip }
                             Controls.Button { text: "Use"; onClicked: { rdHost.text = modelData.ip; rdHost.forceActiveFocus() } }
                         }
+                    }
+                }
+            }
+        }
+
+        // -- ReyOS Remote ---------------------------------------------------------
+        ColumnLayout {
+            visible: page.reyosRemote
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.largeSpacing
+
+            ColumnLayout {
+                spacing: 2
+                Kirigami.Heading { text: "ReyOS Remote"; level: 2 }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    opacity: 0.7
+                    text: "Control another computer, or this one from your phone, from any network. The other side can use RustDesk."
+                }
+            }
+
+            SectionCard {
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.largeSpacing
+                    DeviceAvatar { iconName: "com.reyos.Remote"; size: Kirigami.Units.iconSizes.large; active: true }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        color: page.reyosRemoteFailed ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                        text: page.reyosRemoteFailed ? "ReyOS Remote couldn't start. Open it from the application menu."
+                            : "Your saved computers, this computer's ID and its host are in the app. Keep the host running to be reached."
+                    }
+                    Controls.Button {
+                        text: "Open ReyOS Remote"
+                        icon.name: "document-open"
+                        highlighted: true
+                        onClicked: page.reyosRemoteFailed = !backend.openReyosRemote()
                     }
                 }
             }
