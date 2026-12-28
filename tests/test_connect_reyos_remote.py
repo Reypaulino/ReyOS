@@ -26,17 +26,34 @@ class ReyosRemoteTests(unittest.TestCase):
             self.addCleanup(lambda n=name, v=os.environ.get(name): os.environ.pop(n, None) if v is None else os.environ.__setitem__(n, v))
             os.environ[name] = str(self.dir)
 
+    def entry(self, program):
+        (self.dir / "applications").mkdir(exist_ok=True)
+        (self.dir / "applications/com.reyos.Remote.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName=x\nExec={program}\n")
+
+    def program(self, name, script="#!/bin/sh\n"):
+        path = self.dir / name
+        path.write_text(script)
+        path.chmod(0o755)
+        return path
+
     def test_installed(self):
         self.assertFalse(remote.installed())
-        (self.dir / "applications").mkdir()
-        (self.dir / "applications/com.reyos.Remote.desktop").write_text("[Desktop Entry]\nType=Application\nName=x\nExec=true\n")
+        self.entry(self.dir / "gone")
+        self.assertFalse(remote.installed())
+        for bad in ("", '"open quote'):
+            self.entry(bad)
+            self.assertFalse(remote.installed())
+        self.entry(f'"{self.program("my app")}" %U')
         self.assertTrue(remote.installed())
 
     def test_open(self):
+        kstart = self.program("kstart", f'#!/bin/sh\necho "$*" > {self.dir}/log.new\n/usr/bin/mv {self.dir}/log.new {self.dir}/log\n')
+        self.assertFalse(remote.open_app())  # not installed
+        self.entry(self.program("reyremote"))
+        kstart.rename(self.dir / "k")
         self.assertFalse(remote.open_app())  # no kstart
-        kstart = self.dir / "kstart"
-        kstart.write_text(f'#!/bin/sh\necho "$*" > {self.dir}/log.new\n/usr/bin/mv {self.dir}/log.new {self.dir}/log\n')
-        kstart.chmod(0o755)
+        (self.dir / "k").rename(kstart)
         self.assertTrue(remote.open_app())
         end = time.monotonic() + 5
         while not (self.dir / "log").exists() and time.monotonic() < end:
