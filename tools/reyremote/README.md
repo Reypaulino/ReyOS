@@ -1,4 +1,4 @@
-# ReyOS Remote 0.2.3 • Linux x86-64
+# ReyOS Remote 0.2.4 • Linux x86-64
 
 > Development branch: see [v0.3 handoff](CLAUDE_HANDOFF_V0.3.md) for native Rust engine, ReyConnect and private connectivity. The runtime described below is still the 0.2.x baseline.
 
@@ -14,13 +14,13 @@ sha256sum --check --quiet MANIFEST.sha256
 ./reyremote
 ```
 
-Optional menu installation: run `bash install.sh` there as your normal user. Open **ReyOS Remote** from KDE. The installation lives at `~/.local/opt/reyremote-0.2.3` and keeps earlier dashboard installations separate. No root privileges, startup service, or firewall changes. Launching the dashboard reads the existing local ID. A blank ID on first run is normal until the host registers.
+Optional menu installation: run `bash install.sh` there as your normal user. Open **ReyOS Remote** from KDE. The installation lives at `~/.local/opt/reyremote-0.2.4` and keeps earlier dashboard installations separate. No root privileges, startup service, or firewall changes. Launching the dashboard reads the existing local ID. A blank ID on first run is normal until the host registers.
 
 Requirements: Linux x86-64 with glibc 2.43 or newer, GTK 3, libX11/XCB, XTest, libxkbcommon, systemd runtime libraries, OpenGL, PulseAudio-compatible libraries, GStreamer base plugins, and the usual RustDesk Linux runtime dependencies. On KDE Wayland use a logged-in session with PipeWire, the GStreamer PipeWire plugin and KDE desktop portal. The archive is not an ARM desktop build.
 
 ## Receive support from your iPhone or a browser
 
-1. On your PC select **Open host window**. This starts the included RustDesk user interface. Check for Ready. Wait for registration, then refresh the ID if needed. The ID is not proof of reachability.
+1. Open ReyOS Remote on your PC. The host (the included RustDesk) starts with it; **Password & security** has a switch to turn that off. **Open host window** brings its window back. Check for Ready. Wait for registration, then refresh the ID if needed. The ID is not proof of reachability.
 2. Choose **Phone & browser**. On iPhone install [RustDesk Remote Desktop](https://apps.apple.com/us/app/rustdesk-remote-desktop/id1581225015). On a trusted remote computer, try [RustDesk Web](https://rustdesk.com/web/). Viewer links do not contain the ID or password.
 3. Enter the computer's ID on the other device. Approve the expected connection locally or use the one-time password displayed by the host. On KDE, select the screen when prompted. Do not approve unexpected requests. Use the same ID server on both devices.
 4. End the session and quit the host window using its own Quit action. Closing the dashboard alone does not stop the host. The host can remain in the tray.

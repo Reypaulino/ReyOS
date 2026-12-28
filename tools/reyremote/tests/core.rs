@@ -76,6 +76,59 @@ fn store_roundtrip_and_duplicate_rejection() {
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
+fn host_switch_survives_saving_devices() {
+    use reyremote::{auto_host, set_auto_host};
+    let dir = scratch("switch");
+    let file = dir.join("config/devices.json");
+    assert!(auto_host(&file)); // first start
+    set_auto_host(&file, true).unwrap();
+    set_auto_host(&file, false).unwrap();
+    Store::default().save(&file).unwrap();
+    assert!(!auto_host(&file));
+    set_auto_host(&file, true).unwrap();
+    assert!(auto_host(&file));
+    assert!(!auto_host(&file.join("x"))); // can't be told: a file as folder
+    fs::remove_dir_all(dir).unwrap();
+}
+#[cfg(unix)]
+#[test]
+fn running_host_is_told_from_helpers_and_other_installations() {
+    use reyremote::{running_host, RunningHost};
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("proc");
+    let uid = fs::metadata(&dir).unwrap().uid();
+    let add = |pid: &str, args: &str, cgroup: &str| {
+        let p = dir.join(pid);
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("cmdline"), args).unwrap();
+        fs::write(p.join("cgroup"), cgroup).unwrap();
+    };
+    let ours = Engine::Bundled("/x/engine/rustdesk".into());
+    add("self", "rustdesk\0", "");
+    add("1", "", "");
+    add("2", "/x/rustdesk\0--tray\0", "");
+    add("3", "/x/rustdesk\0--connect\x00100.70.4.3\0", "");
+    add("4", "/x/rustdesk\0--cm\0", "");
+    add("5", "vim\0rustdesk\0", "");
+    assert_eq!(running_host(&dir, uid, &ours), None);
+    let scope = "0::/user.slice/app-flatpak-com.rustdesk.RustDesk-77.scope\n";
+    add("6", "rustdesk\0", scope);
+    assert_eq!(running_host(&dir, uid, &ours), Some(RunningHost::Other));
+    let flatpak = Engine::Flatpak("/usr/bin/flatpak".into());
+    assert_eq!(running_host(&dir, uid, &flatpak), Some(RunningHost::Ours));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/app/share/rustdesk/rustdesk", dir.join("6/exe")).unwrap();
+    fs::write(dir.join("6/cgroup"), "").unwrap(); // told by its path alone
+    assert_eq!(running_host(&dir, uid, &ours), Some(RunningHost::Other));
+    add("8", "/x/rustdesk\0--quick_support\0", "");
+    assert_eq!(running_host(&dir, uid, &ours), Some(RunningHost::Ours));
+    fs::remove_dir_all(dir.join("8")).unwrap();
+    add("7", "/x/engine/rustdesk\0", "0::/app.slice/x.service\n");
+    assert_eq!(running_host(&dir, uid, &ours), Some(RunningHost::Ours));
+    assert_eq!(running_host(&dir, uid + 1, &ours), None);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn parallel_updates_keep_every_change() {
     let dir = scratch("parallel");
     let file = dir.join("devices.json");

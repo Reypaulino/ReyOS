@@ -1,5 +1,5 @@
 use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, Vec2};
-use reyremote::{Device, Mode, Peer, Store, Target};
+use reyremote::{Device, Mode, Peer, RunningHost, Store, Target};
 use std::{
     path::PathBuf,
     process::Child,
@@ -67,6 +67,8 @@ struct App {
     messages: Vec<(bool, String)>,
     children: Vec<Child>,
     diagnostic: Vec<(String, String)>,
+    /// Start the host when the dashboard opens.
+    auto_host: bool,
     /// KDE lets this app share the screen without asking. None: not known.
     screen_approval: Option<bool>,
 }
@@ -86,7 +88,7 @@ impl App {
             Err(e) => (None, Store::default(), Some(e.to_string())),
         };
         let mut app = Self::from_store(&cc.egui_ctx, path, store, storage_issue);
-        app.refresh_own_id(&cc.egui_ctx);
+        app.auto_start_host(&cc.egui_ctx, reyremote::current_host());
         app.screen_approval = reyremote::screen_approval(APP_ID);
         app
     }
@@ -119,6 +121,7 @@ impl App {
             ),
             egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
         );
+        let auto_host = path.as_deref().is_some_and(reyremote::auto_host);
         Self {
             logo,
             view: View::Devices,
@@ -142,6 +145,7 @@ impl App {
             messages: vec![],
             children: vec![],
             diagnostic: reyremote::diagnostics(),
+            auto_host,
             screen_approval: None,
         }
     }
@@ -270,6 +274,18 @@ impl App {
             _ => {}
         }
     }
+    /// When the dashboard opens: the host accepts connections without another click.
+    fn auto_start_host(&mut self, ctx: &egui::Context, running: Option<RunningHost>) {
+        match running {
+            Some(RunningHost::Other) => self.message(false, reyremote::OTHER_HOST),
+            None if self.auto_host => {
+                self.start_host(ctx);
+                return;
+            }
+            _ => {}
+        }
+        self.refresh_own_id(ctx);
+    }
     fn start_host(&mut self, ctx: &egui::Context) {
         match reyremote::open_rustdesk() {
             Ok(child) => {
@@ -329,7 +345,7 @@ impl App {
                 if ui.button("Password & security").clicked(){self.view=View::Security;}
                 if self.view!=View::Remote && ui.button("Phone & browser").clicked(){self.view=View::Remote;}
             });
-            ui.label(RichText::new("The host uses RustDesk’s network by default. Review incoming requests there. Quit the host separately to stop sharing.").small().color(MUTED));
+            ui.label(RichText::new("The host is the RustDesk included in ReyOS Remote; nothing else to install. It uses RustDesk’s network by default. Review incoming requests there. Quit the host separately to stop sharing.").small().color(MUTED));
         });
     }
     fn about(&mut self, ui: &mut egui::Ui) {
@@ -369,6 +385,22 @@ impl App {
                 if ui.button("Open host window").clicked(){self.start_host(ui.ctx());}
             });
         }
+        egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE)).corner_radius(10.).inner_margin(egui::Margin::same(16)).show(ui,|ui|{
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("Start the host automatically").strong().size(18.));
+            ui.label("This PC can receive connections as soon as ReyOS Remote opens. They still need your password or approval. Turn it off if you only control other computers.");
+            // The box has the card's own color otherwise.
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, MUTED);
+            let mut auto = self.auto_host;
+            if ui.add_enabled(self.path.is_some(), egui::Checkbox::new(&mut auto, "Start the host when ReyOS Remote opens")).changed() {
+                let saved = self.path.as_deref().map(|p| reyremote::set_auto_host(p, auto));
+                match saved {
+                    Some(Err(e)) => self.message(false, e),
+                    _ => self.message(true, if auto { "The host starts the next time ReyOS Remote opens." } else { "The host no longer starts by itself. One that is running keeps running." }),
+                }
+                self.auto_host = self.path.as_deref().is_some_and(reyremote::auto_host);
+            }
+        });
         if let Some(on) = self.screen_approval {
             egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE)).corner_radius(10.).inner_margin(egui::Margin::same(16)).show(ui,|ui|{
                 ui.set_min_width(ui.available_width());
@@ -851,6 +883,26 @@ mod ui_tests {
         assert_eq!((logo.width, logo.height), (256, 256));
         assert!(include_str!("../packaging/install.sh")
             .contains(&format!("applications/{APP_ID}.desktop")));
+    }
+    #[test]
+    fn host_is_not_started_when_running_or_switched_off() {
+        // The test binary has no engine beside it, so a try to start shows as a message
+        // or a child process; neither may be there.
+        let ctx = egui::Context::default();
+        let app = |auto| {
+            let mut app = App::from_store(&ctx, None, Store::default(), None);
+            assert!(!app.auto_host); // no settings folder
+            app.auto_host = auto;
+            app
+        };
+        for (mut app, running) in [(app(true), Some(RunningHost::Ours)), (app(false), None)] {
+            app.auto_start_host(&ctx, running);
+            assert!(app.register_until.is_none() && app.children.is_empty());
+            assert!(app.messages.is_empty() && app.own_id_request.is_some());
+        }
+        let mut other = app(true);
+        other.auto_start_host(&ctx, Some(RunningHost::Other));
+        assert!(other.children.is_empty() && !other.messages[0].0);
     }
     #[test]
     fn peer_list_becomes_stale() {

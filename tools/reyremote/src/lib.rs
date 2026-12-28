@@ -540,6 +540,7 @@ fn parse_local_id(bytes: &[u8]) -> Result<String, String> {
         _ => Err("Start receiving access and wait for the host to register, then refresh.".into()),
     }
 }
+pub const OTHER_HOST: &str = "Another RustDesk is already running, with its own ID. Quit it, then select “Open host window”.";
 pub const ID_NOT_CONFIRMED: &str =
     "No confirmed ID yet. Open the host window and wait for its Ready status.";
 /// The RustDesk ID, once the ID server has accepted it.
@@ -550,6 +551,10 @@ pub const ID_NOT_CONFIRMED: &str =
 pub fn local_id() -> Result<String, String> {
     let engine =
         find_engine().ok_or("Missing engine. Extract the complete ReyOS Remote package.")?;
+    // The ID of the profile here would lead to a host that isn't running.
+    if current_host() == Some(RunningHost::Other) {
+        return Err(OTHER_HOST.into());
+    }
     // Before and after, in case RustDesk changes its ID in between.
     if !confirmed_by_server(&engine)? {
         return Err(ID_NOT_CONFIRMED.into());
@@ -595,6 +600,76 @@ pub fn local_id_with(engine: &Engine) -> Result<String, String> {
     let mut command = engine.command();
     command.arg("--get-id");
     parse_local_id(&read_command_output(command, Duration::from_secs(8))?)
+}
+/// The host starts with the dashboard unless this file exists. Not part of the
+/// saved devices: an older version that saves those would drop the choice.
+fn host_switch(devices: &Path) -> PathBuf {
+    devices.with_file_name("host-by-hand")
+}
+/// Off as well when it can't be told.
+pub fn auto_host(devices: &Path) -> bool {
+    matches!(host_switch(devices).try_exists(), Ok(false))
+}
+pub fn set_auto_host(devices: &Path, on: bool) -> Result<(), String> {
+    let file = host_switch(devices);
+    let result = if on {
+        fs::remove_file(&file).or_else(|e| match e.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        })
+    } else {
+        file.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&file, ""))
+    };
+    result.map_err(|e| format!("The choice could not be saved: {e}"))
+}
+/// A RustDesk that already accepts connections for this user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunningHost {
+    /// It shares the profile, and so the ID, of the engine used here.
+    Ours,
+    /// The separate Flatpak app or, for a source build using that, a native one.
+    Other,
+}
+/// Looks through `/proc` (passed in for tests). RustDesk's helpers (`--tray`, `--cm`)
+/// and outgoing sessions (`--connect`) don't count: they don't accept connections.
+pub fn running_host(proc: &Path, uid: u32, engine: &Engine) -> Option<RunningHost> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = None;
+    for entry in fs::read_dir(proc).ok()?.flatten() {
+        let name = entry.file_name();
+        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
+            || !entry.metadata().is_ok_and(|m| m.uid() == uid)
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(line) = fs::read(dir.join("cmdline")) else {
+            continue; // ended meanwhile
+        };
+        let mut args = line.split(|b| *b == 0).filter(|a| !a.is_empty());
+        let program = args.next().unwrap_or_default();
+        if program.rsplit(|b| *b == b'/').next() != Some(b"rustdesk")
+            || !matches!(args.next(), None | Some(b"--server" | b"--quick_support"))
+        {
+            continue;
+        }
+        let flatpak = fs::read_to_string(dir.join("cgroup"))
+            .is_ok_and(|c| c.contains(&format!("flatpak-{FLATPAK_APP}-")))
+            || fs::read_link(dir.join("exe")).is_ok_and(|exe| exe.starts_with("/app"));
+        if flatpak == matches!(engine, Engine::Flatpak(_)) {
+            return Some(RunningHost::Ours);
+        }
+        found = Some(RunningHost::Other);
+    }
+    found
+}
+/// The host that is running now, if any.
+pub fn current_host() -> Option<RunningHost> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = fs::metadata("/proc/self").ok()?.uid();
+    running_host(Path::new("/proc"), uid, &find_engine()?)
 }
 /// Open RustDesk's own UI for incoming permissions and temporary password.
 pub fn open_rustdesk() -> Result<Child, String> {

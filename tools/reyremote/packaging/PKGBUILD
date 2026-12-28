@@ -1,7 +1,7 @@
 # ReyOS package of ReyOS Remote: the same files as the portable archive, for everyone.
 # Run makepkg in this folder; build-portable.sh fetches and checks RustDesk's own release.
 pkgname=reyos-remote
-pkgver=0.2.3
+pkgver=0.2.4
 pkgrel=1
 pkgdesc='ReyOS Remote: control another computer or share this one, with RustDesk included'
 arch=('x86_64')
