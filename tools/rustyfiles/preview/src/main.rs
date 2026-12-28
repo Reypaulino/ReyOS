@@ -2,7 +2,7 @@
 //! ReyOS File Explorer (formerly Box): a Dolphin-style layout (places, one folder view, optional split)
 //! over the conservative operations in `operations`.
 use gtk::{gio, glib, prelude::*};
-use reyos_box_preview::{Item, display_name, drives, listing, operations};
+use reyos_box_preview::{Item, display_name, drives, listing, operations, trash};
 use std::{
     cell::{Cell, RefCell},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -13,6 +13,14 @@ use std::{
 };
 
 mod theme;
+
+/// Stands for the Trash in a view's path and history. Not a real path, and not
+/// absolute, so file operations refuse it.
+const TRASH: &str = "trash:/";
+
+fn is_trash(path: &Path) -> bool {
+    path == Path::new(TRASH)
+}
 
 /// How a finished load changes the view's history.
 #[derive(Clone, Copy, PartialEq)]
@@ -26,10 +34,14 @@ enum Nav {
 struct View {
     path: RefCell<PathBuf>,
     rows: RefCell<Vec<Item>>,
+    // Filled instead of rows while the view shows the Trash.
+    trashed: RefCell<Vec<trash::Entry>>,
     generation: Cell<u64>,
     // True until the latest load ends: path and rows still describe the old folder.
     loading: Cell<bool>,
     nav: Cell<Nav>,
+    // Where a running load goes, so a reload meanwhile doesn't cancel it.
+    pending: RefCell<Option<PathBuf>>,
     back: RefCell<Vec<PathBuf>>,
     forward: RefCell<Vec<PathBuf>>,
     query: RefCell<String>,
@@ -103,6 +115,26 @@ fn file_row(name: &str, is_dir: bool, link: bool) -> gtk::Box {
     row
 }
 
+fn trash_row(entry: &trash::Entry) -> gtk::Box {
+    let row = file_row(&entry.name(), entry.is_dir, false);
+    let from = entry.folder().unwrap_or_else(|| "unknown folder".into());
+    for (text, width) in [(from.as_str(), 30), (entry.deleted.as_str(), 16)] {
+        let label = gtk::Label::new(Some(text));
+        label.set_xalign(0.0);
+        label.set_width_chars(width);
+        label.set_max_width_chars(width);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        label.add_css_class("dim-label");
+        row.append(&label);
+    }
+    row
+}
+
+enum Loaded {
+    Folder(Vec<Item>),
+    Trash(Vec<trash::Entry>),
+}
+
 fn load(v: &Rc<View>, path: PathBuf) {
     let generation = v.generation.get().wrapping_add(1);
     v.generation.set(generation);
@@ -113,7 +145,11 @@ fn load(v: &Rc<View>, path: PathBuf) {
     let requested = path.clone();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let _ = tx.send(listing(&requested, hidden, &query));
+        let _ = tx.send(if is_trash(&requested) {
+            trash::list(&trash::home_trash(), &query).map(Loaded::Trash)
+        } else {
+            listing(&requested, hidden, &query).map(Loaded::Folder)
+        });
     });
     let v = v.clone();
     glib::timeout_add_local(Duration::from_millis(30), move || {
@@ -121,28 +157,40 @@ fn load(v: &Rc<View>, path: PathBuf) {
             return glib::ControlFlow::Break;
         }
         match rx.try_recv() {
-            Ok(Ok(rows)) => {
+            Ok(Ok(loaded)) => {
                 while let Some(child) = v.list.first_child() {
                     v.list.remove(&child);
                 }
-                let total = rows.len();
+                let (mut rows, mut trashed) = match loaded {
+                    Loaded::Folder(rows) => (rows, Vec::new()),
+                    Loaded::Trash(trashed) => (Vec::new(), trashed),
+                };
+                let total = rows.len() + trashed.len();
                 // Limit widgets in the preview; a production view must be virtualized.
-                let shown: Vec<_> = rows.into_iter().take(2000).collect();
-                for item in &shown {
+                rows.truncate(2000);
+                trashed.truncate(2000);
+                for item in &rows {
                     v.list.append(&file_row(
                         &item.model.name,
                         item.model.is_dir(),
                         item.model.link,
                     ));
                 }
-                let summary = match (shown.len(), total) {
+                for entry in &trashed {
+                    v.list.append(&trash_row(entry));
+                }
+                let summary = match (rows.len() + trashed.len(), total) {
+                    (0, _) if is_trash(&path) && v.query.borrow().is_empty() => {
+                        "The Trash is empty".to_string()
+                    }
                     (n, t) if n < t => format!("Showing {n} of {t} items"),
                     (1, _) => "1 item".to_string(),
                     (n, _) => format!("{n} items"),
                 };
                 v.status.set_text(&summary);
                 *v.summary.borrow_mut() = summary;
-                *v.rows.borrow_mut() = shown;
+                *v.rows.borrow_mut() = rows;
+                *v.trashed.borrow_mut() = trashed;
                 let old = v.path.replace(path.clone());
                 if old != path {
                     match v.nav.get() {
@@ -170,6 +218,7 @@ fn load(v: &Rc<View>, path: PathBuf) {
             Err(_) => v.status.set_text("Listing worker stopped"),
         }
         v.nav.set(Nav::Stay);
+        *v.pending.borrow_mut() = None;
         v.loading.set(false);
         let changed = v.on_change.borrow().clone();
         if let Some(changed) = changed {
@@ -181,12 +230,25 @@ fn load(v: &Rc<View>, path: PathBuf) {
 
 fn go(v: &Rc<View>, path: PathBuf, nav: Nav) {
     v.nav.set(nav);
+    *v.pending.borrow_mut() = Some(path.clone());
     load(v, path);
 }
 
 fn reload(v: &Rc<View>) {
+    let pending = v.pending.borrow().clone();
+    if let Some(path) = pending {
+        return load(v, path);
+    }
     let path = v.path.borrow().clone();
     go(v, path, Nav::Stay);
+}
+
+fn selected_trash(v: &View) -> Option<trash::Entry> {
+    if v.loading.get() {
+        return None;
+    }
+    let row = v.list.selected_row()?;
+    v.trashed.borrow().get(row.index() as usize).cloned()
 }
 
 fn selected(v: &View) -> Option<PathBuf> {
@@ -216,17 +278,17 @@ fn run_operation(
     let (v, other) = (v.clone(), other.clone());
     glib::timeout_add_local(Duration::from_millis(50), move || {
         match rx.try_recv() {
-            Ok(Ok(())) => {
+            // After a failure too: part of it can be done.
+            Ok(result) => {
                 reload(&v);
                 reload(&other);
                 let v = v.clone();
-                let done = done.clone();
+                let done = result.err().unwrap_or_else(|| done.clone());
                 // Shown after the reload's item count.
                 glib::timeout_add_local_once(Duration::from_millis(400), move || {
                     v.status.set_text(&done);
                 });
             }
-            Ok(Err(e)) => v.status.set_text(&e),
             Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
             Err(_) => v.status.set_text("Operation worker stopped"),
         }
@@ -258,9 +320,11 @@ fn make_view(home: &Path) -> Rc<View> {
     let v = Rc::new(View {
         path: RefCell::new(home.to_path_buf()),
         rows: RefCell::new(Vec::new()),
+        trashed: RefCell::new(Vec::new()),
         generation: Cell::new(0),
         loading: Cell::new(false),
         nav: Cell::new(Nav::Stay),
+        pending: RefCell::new(None),
         back: RefCell::new(Vec::new()),
         forward: RefCell::new(Vec::new()),
         query: RefCell::new(String::new()),
@@ -275,6 +339,22 @@ fn make_view(home: &Path) -> Rc<View> {
     v.list.connect_row_selected(move |_, row| {
         let text = row
             .and_then(|row| {
+                if let Some(entry) = w.trashed.borrow().get(row.index() as usize) {
+                    let size = if entry.is_dir {
+                        "folder".to_string()
+                    } else {
+                        human_size(entry.size)
+                    };
+                    let from = entry.folder();
+                    return Some(format!(
+                        "{} ({size}), {}",
+                        entry.name(),
+                        from.map_or(
+                            "original folder unknown: Restore puts it in Home".into(),
+                            |f| { format!("from {f}") }
+                        )
+                    ));
+                }
                 let rows = w.rows.borrow();
                 let item = rows.get(row.index() as usize)?;
                 Some(if item.model.is_dir() {
@@ -438,7 +518,12 @@ fn rescan(list: &gtk::ListBox, places: &Places, home: &Path, scan: &Rc<DriveScan
     if scan.scheduled.replace(true) {
         return;
     }
-    let (list, places, home, scan) = (list.clone(), places.clone(), home.to_path_buf(), scan.clone());
+    let (list, places, home, scan) = (
+        list.clone(),
+        places.clone(),
+        home.to_path_buf(),
+        scan.clone(),
+    );
     glib::timeout_add_local_once(Duration::from_millis(200), move || {
         scan.scheduled.set(false);
         if scan.running.replace(true) {
@@ -559,7 +644,10 @@ fn fill_places(
             &drive.name,
         ));
         if let Some(row) = list.last_child().and_downcast::<gtk::ListBoxRow>() {
-            row.set_tooltip_text(Some(&format!("{} (not mounted yet; opens on click)", drive.device)));
+            row.set_tooltip_text(Some(&format!(
+                "{} (not mounted yet; opens on click)",
+                drive.device
+            )));
         }
         entries.push(Some(Place::Unmounted(drive.device.clone())));
     }
@@ -645,8 +733,22 @@ fn build(app: &gtk::Application, home: &Path) {
     for b in [&copy_b, &cut_b, &paste_b] {
         toolbar.append(b);
     }
-    toolbar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    let line = gtk::Separator::new(gtk::Orientation::Vertical);
+    toolbar.append(&line);
     for b in [&rename_b, &trash_b] {
+        toolbar.append(b);
+    }
+    // Instead of the buttons above while the Trash is shown.
+    let restore_b = gtk::Button::with_label("Restore");
+    restore_b.set_tooltip_text(Some("Put the selected item back where it was"));
+    let empty_b = gtk::Button::with_label("Empty Trash…");
+    empty_b.set_tooltip_text(Some("Delete everything in the Trash for good"));
+    let drives_b = gtk::Button::with_label("Other drives…");
+    drives_b.set_tooltip_text(Some(
+        "Files deleted on USB sticks and other drives stay on them. Dolphin shows those.",
+    ));
+    for b in [&restore_b, &empty_b, &drives_b] {
+        b.set_visible(false);
         toolbar.append(b);
     }
     toolbar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
@@ -712,24 +814,43 @@ fn build(app: &gtk::Application, home: &Path) {
         let (back, forward, up, paste_b) =
             (back.clone(), forward.clone(), up.clone(), paste_b.clone());
         let (filter, window) = (filter.clone(), window.clone());
+        let file_tools: Vec<gtk::Widget> = vec![
+            copy_b.clone().upcast(),
+            cut_b.clone().upcast(),
+            paste_b.clone().upcast(),
+            line.clone().upcast(),
+            rename_b.clone().upcast(),
+            trash_b.clone().upcast(),
+        ];
+        let trash_tools = [restore_b.clone(), empty_b.clone(), drives_b.clone()];
         Rc::new(move || {
             let v = cur();
             let path = v.path.borrow().clone();
+            let in_trash = is_trash(&path);
+            for tool in &file_tools {
+                tool.set_visible(!in_trash);
+            }
+            for tool in &trash_tools {
+                tool.set_visible(in_trash);
+            }
+            let some = !v.trashed.borrow().is_empty();
+            trash_tools[0].set_sensitive(some);
             if !location.has_focus() {
                 location.set_text(&path.to_string_lossy());
             }
             back.set_sensitive(!v.back.borrow().is_empty());
             forward.set_sensitive(!v.forward.borrow().is_empty());
-            up.set_sensitive(path.parent().is_some());
+            up.set_sensitive(!in_trash && path.parent().is_some());
             paste_b.set_sensitive(clipboard.borrow().is_some());
             let query = v.query.borrow().clone();
             if filter.text() != query {
                 filter.set_text(&query);
             }
-            let name = path
-                .file_name()
-                .map(|n| display_name(n).into_owned())
-                .unwrap_or_else(|| "/".into());
+            let name = match path.file_name() {
+                _ if in_trash => "Trash".into(),
+                Some(name) => display_name(name).into_owned(),
+                None => "/".into(),
+            };
             window.set_title(Some(&format!("{name} — ReyOS File Explorer")));
         })
     };
@@ -766,6 +887,11 @@ fn build(app: &gtk::Application, home: &Path) {
         let view = v.clone();
         v.list.connect_row_activated(move |_, row| {
             if view.loading.get() {
+                return;
+            }
+            if let Some(entry) = view.trashed.borrow().get(row.index() as usize) {
+                view.status
+                    .set_text(&format!("Restore {} first to open it", entry.name()));
                 return;
             }
             let picked = view
@@ -806,8 +932,9 @@ fn build(app: &gtk::Application, home: &Path) {
         let cur = cur.clone();
         Rc::new(move || {
             let v = cur();
-            let parent = v.path.borrow().parent().map(Path::to_path_buf);
-            if let Some(path) = parent {
+            let path = v.path.borrow().clone();
+            let parent = path.parent().filter(|_| !is_trash(&path));
+            if let Some(path) = parent.map(Path::to_path_buf) {
                 go(&v, path, Nav::Go);
             }
         })
@@ -973,6 +1100,131 @@ fn build(app: &gtk::Application, home: &Path) {
             dialog.present();
         })
     };
+    // The shortcuts of the file tools do nothing to the Trash.
+    let files_only = |action: Action| -> Action {
+        let cur = cur.clone();
+        Rc::new(move || {
+            let v = cur();
+            if is_trash(&v.path.borrow()) {
+                v.status
+                    .set_text("In the Trash you can Restore an item or Empty the Trash");
+                return;
+            }
+            action();
+        })
+    };
+    let copy_act = files_only(copy_act);
+    let cut_act = files_only(cut_act);
+    let paste_act = files_only(paste_act);
+    let rename_act = files_only(rename_act);
+    let trash_act = files_only(trash_act);
+    let restore_act: Action = {
+        let (cur, other, home) = (cur.clone(), other.clone(), home.to_path_buf());
+        Rc::new(move || {
+            let v = cur();
+            let Some(entry) = selected_trash(&v) else {
+                v.status.set_text("Select an item first");
+                return;
+            };
+            let folder = entry.folder().unwrap_or_else(|| "Home".into());
+            let done = format!("Restored {} to {folder}", entry.name());
+            let home = home.clone();
+            run_operation(&v, &other(), done, move || {
+                trash::restore(&trash::home_trash(), &entry, &home).map(|_| ())
+            });
+        })
+    };
+    let empty_act: Action = {
+        // One question at a time.
+        let asking = Rc::new(Cell::new(false));
+        let ask: Rc<dyn Fn(Rc<View>, Vec<trash::Entry>)> = {
+            let (views, window, asking) = (views.clone(), window.clone(), asking.clone());
+            Rc::new(move |v, entries| {
+                let items = match entries.len() {
+                    1 => "1 item".to_string(),
+                    n => format!("{n} items"),
+                };
+                let hidden = if entries.len() > v.trashed.borrow().len() {
+                    "\nThat includes items the list doesn't show now."
+                } else {
+                    ""
+                };
+                let dialog = gtk::Dialog::builder()
+                    .title("Empty the Trash?")
+                    .modal(true)
+                    .build();
+                dialog.set_transient_for(Some(&window));
+                let label = gtk::Label::new(Some(&format!(
+                    "{items} will be deleted for good. This can't be undone.{hidden}"
+                )));
+                label.set_margin_top(12);
+                label.set_margin_bottom(12);
+                label.set_margin_start(12);
+                label.set_margin_end(12);
+                dialog.content_area().append(&label);
+                dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+                dialog.add_button("Delete for good", gtk::ResponseType::Accept);
+                // Enter must not delete.
+                dialog.set_default_response(gtk::ResponseType::Cancel);
+                let other = views[usize::from(Rc::ptr_eq(&views[0], &v))].clone();
+                let asking = asking.clone();
+                dialog.connect_response(move |d, response| {
+                    asking.set(false);
+                    if response == gtk::ResponseType::Accept {
+                        let entries = entries.clone();
+                        let done = format!("Deleted {items} for good");
+                        run_operation(&v, &other, done, move || {
+                            trash::delete(&trash::home_trash(), &entries)
+                        });
+                    }
+                    d.close();
+                });
+                dialog.present();
+            })
+        };
+        let cur = cur.clone();
+        Rc::new(move || {
+            if asking.replace(true) {
+                return;
+            }
+            let v = cur();
+            // Everything, also what the filter or the row limit doesn't show. Exactly
+            // these are deleted: something trashed while the question is open stays.
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let _ = tx.send(trash::list(&trash::home_trash(), ""));
+            });
+            let (ask, asking) = (ask.clone(), asking.clone());
+            glib::timeout_add_local(Duration::from_millis(30), move || {
+                let found = rx.try_recv();
+                if matches!(found, Err(TryRecvError::Empty)) {
+                    return glib::ControlFlow::Continue;
+                }
+                match found {
+                    Ok(Ok(entries)) if entries.is_empty() => {
+                        v.status.set_text("The Trash is empty");
+                    }
+                    Ok(Ok(entries)) => {
+                        ask(v.clone(), entries);
+                        return glib::ControlFlow::Break;
+                    }
+                    Ok(Err(e)) => v.status.set_text(&format!("Cannot read the Trash: {e}")),
+                    Err(_) => v.status.set_text("Trash worker stopped"),
+                }
+                asking.set(false);
+                glib::ControlFlow::Break
+            });
+        })
+    };
+    let drives_act: Action = {
+        let cur = cur.clone();
+        Rc::new(move || {
+            let text = operations::open_desktop_trash().err();
+            cur()
+                .status
+                .set_text(&text.unwrap_or_else(|| "Opening Dolphin's Trash…".into()));
+        })
+    };
     let hidden_act: Action = {
         let hidden = hidden.clone();
         Rc::new(move || hidden.set_active(!hidden.is_active()))
@@ -1005,6 +1257,9 @@ fn build(app: &gtk::Application, home: &Path) {
         (&paste_b, &paste_act),
         (&rename_b, &rename_act),
         (&trash_b, &trash_act),
+        (&restore_b, &restore_act),
+        (&empty_b, &empty_act),
+        (&drives_b, &drives_act),
     ] {
         let action = action.clone();
         button.connect_clicked(move |_| action());
@@ -1040,7 +1295,7 @@ fn build(app: &gtk::Application, home: &Path) {
                 None => PathBuf::from(&text),
             };
             let v = cur();
-            if path.is_absolute() && path.is_dir() {
+            if is_trash(&path) || (path.is_absolute() && path.is_dir()) {
                 go(&v, path, Nav::Go);
                 v.list.grab_focus();
             } else {
@@ -1093,18 +1348,19 @@ fn build(app: &gtk::Application, home: &Path) {
         let (home_c, scan_c, mounting_c) = (home.to_path_buf(), scan.clone(), mounting.clone());
         places_list.connect_row_activated(move |list_c, row| {
             let v = cur();
-            let place = places_c.borrow().get(row.index() as usize).cloned().flatten();
+            let place = places_c
+                .borrow()
+                .get(row.index() as usize)
+                .cloned()
+                .flatten();
             match place {
                 Some(Place::Dir(path)) => {
                     go(&v, path, Nav::Go);
                     v.list.grab_focus();
                 }
                 Some(Place::Trash) => {
-                    if let Err(e) = operations::restore_trash() {
-                        v.status.set_text(&e);
-                    } else {
-                        v.status.set_text("The Trash opens in Dolphin");
-                    }
+                    go(&v, PathBuf::from(TRASH), Nav::Go);
+                    v.list.grab_focus();
                 }
                 Some(Place::Unmounted(device)) => {
                     if !mounting_c.borrow_mut().insert(device.clone()) {
@@ -1204,8 +1460,12 @@ fn build(app: &gtk::Application, home: &Path) {
         .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
         .ok();
     if let Some(monitor) = &drive_monitor {
-        let (list, places, home, scan) =
-            (places_list.clone(), places.clone(), home.to_path_buf(), scan.clone());
+        let (list, places, home, scan) = (
+            places_list.clone(),
+            places.clone(),
+            home.to_path_buf(),
+            scan.clone(),
+        );
         monitor.connect_changed(move |_, _, _, _| rescan(&list, &places, &home, &scan));
     }
     // Drives plugged in or removed (mounted or not) change /dev/disk/by-uuid.
@@ -1213,8 +1473,12 @@ fn build(app: &gtk::Application, home: &Path) {
         .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
         .ok();
     if let Some(monitor) = &plug_monitor {
-        let (list, places, home, scan) =
-            (places_list.clone(), places.clone(), home.to_path_buf(), scan.clone());
+        let (list, places, home, scan) = (
+            places_list.clone(),
+            places.clone(),
+            home.to_path_buf(),
+            scan.clone(),
+        );
         monitor.connect_changed(move |_, _, _, _| rescan(&list, &places, &home, &scan));
     }
     // Monitors stop when dropped: keep them for the window's lifetime.

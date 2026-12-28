@@ -28,7 +28,12 @@ const BROWSABLE: &[&str] = &[
 /// Unmounted drives, from `lsblk`. Empty when lsblk can't run.
 pub fn unmounted() -> Vec<Drive> {
     let child = Command::new("lsblk")
-        .args(["-P", "-b", "-o", "PATH,FSTYPE,LABEL,SIZE,TYPE,MOUNTPOINTS,HOTPLUG"])
+        .args([
+            "-P",
+            "-b",
+            "-o",
+            "PATH,FSTYPE,LABEL,SIZE,TYPE,MOUNTPOINTS,HOTPLUG",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -195,10 +200,11 @@ pub fn mounted_at(stdout: &str) -> Option<String> {
     if !path.starts_with('/') {
         return None;
     }
-    if let Some(short) = path.strip_suffix('.') {
-        if !std::path::Path::new(path).exists() && std::path::Path::new(short).is_dir() {
-            return Some(short.to_string());
-        }
+    if let Some(short) = path.strip_suffix('.')
+        && !std::path::Path::new(path).exists()
+        && std::path::Path::new(short).is_dir()
+    {
+        return Some(short.to_string());
     }
     Some(path.to_string())
 }
@@ -240,7 +246,10 @@ PATH="/dev/loop0" FSTYPE="squashfs" LABEL="" SIZE="1000" TYPE="loop" MOUNTPOINTS
             mounted_at("Mounted /dev/sda1 at /nonexistent/My Disk.\n").as_deref(),
             Some("/nonexistent/My Disk.")
         );
-        assert_eq!(mounted_at("Mounted /dev/sda1 at /tmp.\n").as_deref(), Some("/tmp"));
+        assert_eq!(
+            mounted_at("Mounted /dev/sda1 at /tmp.\n").as_deref(),
+            Some("/tmp")
+        );
         assert_eq!(mounted_at("Error mounting\n"), None);
     }
 

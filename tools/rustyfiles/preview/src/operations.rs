@@ -32,21 +32,39 @@ pub fn transfer(src: &Path, dst: &Path, moving: bool) -> Result<(), String> {
     if !meta.is_file() && !meta.file_type().is_symlink() {
         return Err("Preview supports regular files and symlinks only".into());
     }
-    let from = gio::File::for_path(src);
-    let to = gio::File::for_path(dst);
-    let flags = gio::FileCopyFlags::NOFOLLOW_SYMLINKS;
-    let cancel = gio::Cancellable::new();
-    let result = if moving {
-        from.move_(
-            &to,
-            flags | gio::FileCopyFlags::NO_FALLBACK_FOR_MOVE,
-            Some(&cancel),
+    if moving {
+        return move_new(src, dst);
+    }
+    gio::File::for_path(src)
+        .copy(
+            &gio::File::for_path(dst),
+            gio::FileCopyFlags::NOFOLLOW_SYMLINKS,
+            gio::Cancellable::NONE,
             None,
         )
-    } else {
-        from.copy(&to, flags, Some(&cancel), None)
-    };
-    result.map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())
+}
+
+/// Move a file, link or folder to a name that isn't taken, on the same drive only.
+pub fn move_new(src: &Path, dst: &Path) -> Result<(), String> {
+    use rustix::{fs, io::Errno};
+    // The kernel itself refuses when the name is taken, also at the last moment.
+    match fs::renameat_with(fs::CWD, src, fs::CWD, dst, fs::RenameFlags::NOREPLACE) {
+        Ok(()) => return Ok(()),
+        Err(Errno::EXIST) => return Err("That name is already taken".into()),
+        Err(Errno::XDEV) => return Err("Moving to another drive isn't supported yet".into()),
+        // Some network and FUSE drives don't know this; GIO then checks first.
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    gio::File::for_path(src)
+        .move_(
+            &gio::File::for_path(dst),
+            gio::FileCopyFlags::NOFOLLOW_SYMLINKS | gio::FileCopyFlags::NO_FALLBACK_FOR_MOVE,
+            gio::Cancellable::NONE,
+            None,
+        )
+        .map_err(|e| e.to_string())
 }
 
 pub fn trash(src: &Path) -> Result<(), String> {
@@ -55,9 +73,9 @@ pub fn trash(src: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-// Open the desktop's own trash for restoring. Not through GIO: its trash:/// needs
-// gvfs, which ReyOS doesn't ship. On Plasma xdg-open hands trash:/ to Dolphin.
-pub fn restore_trash() -> Result<(), String> {
+// Dolphin also shows the trash of USB sticks and other drives, which `trash` doesn't.
+// On Plasma xdg-open hands trash:/ to it.
+pub fn open_desktop_trash() -> Result<(), String> {
     let mut child = std::process::Command::new("xdg-open")
         .arg("trash:/")
         .spawn()

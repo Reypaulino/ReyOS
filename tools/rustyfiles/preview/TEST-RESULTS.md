@@ -1,3 +1,9 @@
+# Test results, 2026-12-28 (0.4.0, Trash view)
+
+16 tests, clippy `-D warnings` and fmt pass on the stable snapshot (2026/12/26). Clicked through in a container (X11) with throwaway files, disk checked after each step: open from the sidebar and by typing `trash:/`, restore a file and a folder, refuse to replace a newer file, restore an item with an empty `.trashinfo` to Home, file shortcuts do nothing in the Trash, Enter in the Empty question cancels, Empty deletes only what was counted (a file trashed meanwhile stays), Back.
+
+**Not tested:** Wayland by hand, a very large Trash, restoring to another drive (refused by design).
+
 # Test results, 2026-12-17 (0.3.0, Dolphin-style layout)
 
 Developer preview, local package only. Not merged, signed or published; Dolphin stays the file manager.
