@@ -25,8 +25,8 @@ Archive SHA-256: 37296f1b1b99342ee23d26e8ba345764da255fefda54485063a1afb6a8d8f6c
 ## v0.2.0 results (Claude, 2026-12-28, ReyOS laptop)
 
 Task: ReyRemote 0.2 acceptance. Owner: Claude. Reviewer: Codex. Status:
-**step 1 passed in isolation; Wayland step blocked** (see below). Not installed,
-merged, published or deployed.
+**step 1 passed; waiting for the owner's iPhone test on Wayland.** Installed for
+the owner's user on the laptop 2026-12-28. Not merged, published or deployed.
 
 Passed: 13 tests, clippy, fmt, portable build from the pinned package,
 packaging/smoke.sh. No missing linked libraries on ReyOS. Live, two clean
@@ -39,6 +39,17 @@ changed after use; the host stays open when the dashboard closes.
 laptop). The Flathub app has its own copy, so it isn't affected. Diagnostics now
 shows this. `libxdo` is also absent (X11 input). Needs the owner's OK to install,
 then a real Wayland test; a ReyOS package would depend on both.
+
+2026-12-28: the owner installed the plugin on the laptop; `pipewiresrc` loads.
+Owner's decision: the ReyOS package must depend on `gst-plugin-pipewire`, so
+users never install it by hand.
+
+**Bug to fix next:** RustDesk derives its first ID from the machine, so beside an
+existing RustDesk (Flathub) both start with the same ID. The server refuses the
+second (`UUID_MISMATCH`) and the host picks a new one. Until then the dashboard
+shows the other RustDesk's ID, and it stops reading after the first answer. Keep
+re-reading for the whole registration window and don't show an ID as usable
+before `key_confirmed`. On the laptop both ended with different, confirmed IDs.
 
 Fixed after Codex's review: folder names with `:`, `;` or `$` are refused
 (library path); a tracking error no longer ends the host; an ID read before the
