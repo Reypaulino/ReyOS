@@ -39,7 +39,7 @@ Raspberry Pi 5 and an NVIDIA 940MX laptop; prioritize those machines.
 ## Gate 1 results (Claude, 2026-12-27, ReyOS laptop)
 
 Task: ReyRemote Gate 1. Owner: Claude. Reviewer: Codex. Status: **partly done**,
-live session by ID passed. Not merged, packaged or installed.
+live session by ID passed. Not merged or packaged; installed for the owner's user on the laptop 2026-12-27.
 
 Environment: ReyOS (Arch, Plasma 6.8.4 Wayland), Rust 1.101.0 in an Arch
 container, eframe 0.31.1, RustDesk 1.5.5 (Flathub, user installation).
