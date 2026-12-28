@@ -1,6 +1,8 @@
 # ReyRemote v0.3 — native Rust engine & ReyConnect integration
 **Active development handoff for Claude.** 2026-12-28
 
+**Status: Gate 0 done, see [GATE0_V0.3.md](GATE0_V0.3.md). Gate 1 waits for the owner's two decisions there.**
+
 ## Baseline and scope
 
 Base: `feature/reyremote-standalone-v0.2` at `e09109b506a4700601333d08bb1969480e485387` (0.2.1).
