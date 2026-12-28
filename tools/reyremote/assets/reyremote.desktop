@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=ReyOS Remote
+Comment=Control another computer, or share this one
+Exec=reyremote
+Icon=reyremote
+Terminal=false
+Type=Application
+Categories=Network;RemoteAccess;
+StartupNotify=true

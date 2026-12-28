@@ -1,0 +1,23 @@
+name: reyremote-private
+x-server: &server
+  image: rustdesk/rustdesk-server:1.1.16@sha256:8ecdab65deb7c84652a626380e31d11a8f1fbafd97916d57f95c20628f943c00
+  restart: "no"
+  security_opt:
+    - no-new-privileges:true
+  volumes:
+    - relay-data:/root
+services:
+  hbbs:
+    <<: *server
+    command: ["hbbs", "-r", "${TAILNET_IP:?Run the private relay helper}:21117", "-k", "_"]
+    ports:
+      - "${TAILNET_IP:?Run the private relay helper}:21115:21115/tcp"
+      - "${TAILNET_IP:?Run the private relay helper}:21116:21116/tcp"
+      - "${TAILNET_IP:?Run the private relay helper}:21116:21116/udp"
+  hbbr:
+    <<: *server
+    command: ["hbbr", "-k", "_"]
+    ports:
+      - "${TAILNET_IP:?Run the private relay helper}:21117:21117/tcp"
+volumes:
+  relay-data:

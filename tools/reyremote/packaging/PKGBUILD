@@ -1,0 +1,38 @@
+# ReyOS package of ReyOS Remote: the same files as the portable archive, for everyone.
+# Run makepkg in this folder; build-portable.sh fetches and checks RustDesk's own release.
+pkgname=reyos-remote
+pkgver=0.2.3
+pkgrel=1
+pkgdesc='ReyOS Remote: control another computer or share this one, with RustDesk included'
+arch=('x86_64')
+url='https://github.com/Reypaulino/ReyOS'
+license=('MPL-2.0' 'AGPL-3.0-only')
+# gst-plugin-pipewire: KDE's screen on Wayland. Without it, sharing shows no picture.
+depends=('gtk3' 'glib2' 'glibc' 'gcc-libs' 'libx11' 'libxcb' 'libxtst' 'libxfixes' 'libxkbcommon' 'libxkbcommon-x11'
+         'libpulse' 'alsa-lib' 'pam' 'libva' 'libdrm' 'systemd' 'systemd-libs' 'libglvnd' 'gstreamer'
+         'gst-plugins-base-libs' 'gst-plugins-base' 'gst-plugin-pipewire' 'xdg-desktop-portal' 'hicolor-icon-theme')
+makedepends=('cargo' 'dpkg' 'curl' 'python')
+# RustDesk as its authors built it.
+options=('!strip' '!debug')
+source=()
+sha256sums=()
+build() {
+  cd "$startdir/.."
+  CARGO_TARGET_DIR="$srcdir/target" bash packaging/build-portable.sh
+}
+check() {
+  cd "$startdir/.."
+  CARGO_TARGET_DIR="$srcdir/target" cargo test --locked
+}
+package() {
+  local app="$pkgdir/usr/lib/$pkgname"
+  install -d "$app" "$pkgdir/usr/share/licenses" "$pkgdir/usr/bin"
+  tar -xzf "$startdir/../dist/ReyRemote-$pkgver-linux-x86_64.tar.gz" -C "$app" --strip-components=1 --no-same-owner
+  # For the portable version only.
+  rm "$app/install.sh" "$app/START_HERE.md" "$app/MANIFEST.sha256"
+  ln -s "/usr/lib/$pkgname/licenses" "$pkgdir/usr/share/licenses/$pkgname"
+  ln -s "/usr/lib/$pkgname/reyremote" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "$startdir/../assets/reyremote.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.reyos.Remote.svg"
+  install -Dm644 "$startdir/../assets/reyremote.desktop" "$pkgdir/usr/share/applications/com.reyos.Remote.desktop"
+  sed -i "s|^Exec=.*|Exec=/usr/lib/$pkgname/reyremote|; s|^Icon=.*|Icon=com.reyos.Remote|" "$pkgdir/usr/share/applications/com.reyos.Remote.desktop"
+}
