@@ -1,12 +1,12 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-connect
 pkgver=1.0.0
-pkgrel=24
+pkgrel=25
 pkgdesc="ReyOS Connect — unified device dashboard: KDE Connect (LAN), VPN remote access, remote desktop, Bluetooth, and Sync/Migration"
 arch=('any')
 license=('MIT')
 install=reyos-connect.install
-depends=('reyos-control-center-gui' 'flatpak' 'kdeconnect' 'pyside6' 'kirigami' 'qqc2-desktop-style' 'plasma-integration' 'bluedevil' 'kcmutils' 'libnotify' 'bluez' 'bluez-utils' 'syncthing' 'python-setproctitle' 'krdc' 'freerdp' 'libvncserver' 'tailscale')
+depends=('reyos-control-center-gui' 'flatpak' 'kdeconnect' 'pyside6' 'kirigami' 'qqc2-desktop-style' 'plasma-integration' 'bluedevil' 'kcmutils' 'libnotify' 'bluez' 'bluez-utils' 'syncthing' 'python-setproctitle' 'krdc' 'freerdp' 'libvncserver' 'tailscale' 'reyos-remote')
 optdepends=('wireguard-tools: Remote Access VPN backend (bring-your-own config, via Control Center)'
             'openssh: SSH Remote Terminal status/detection'
             'krdp: Remote Desktop backend (KDE Plasma Remote Desktop, Wayland, disabled by default)')

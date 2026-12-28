@@ -28,6 +28,7 @@ from providers import bluetooth_provider as bt
 from providers import connection_diagnostics
 from providers import linked_devices
 from providers import remote_provider
+from providers import reyos_remote_provider
 from providers import rustdesk_provider
 from providers import vpn_provider
 
@@ -591,6 +592,16 @@ class Backend(QObject):
         worker.finished_ok.connect(lambda *_: self._workers.remove(worker) if worker in self._workers else None)
         self._workers.append(worker)
         worker.start()
+
+    # -- ReyOS Remote -------------------------------------------------------
+
+    @Slot(result=bool)
+    def reyosRemoteInstalled(self):
+        return reyos_remote_provider.installed()
+
+    @Slot(result=bool)
+    def openReyosRemote(self):
+        return reyos_remote_provider.open_app()
 
     # -- RustDesk -----------------------------------------------------------
 
