@@ -1,0 +1,22 @@
+ReyRemote 0.2.0 developer preview
+
+Dashboard and build scripts under MPL-2.0. Complete dashboard source
+is included in ../source/. See LICENSE-MPL-2.0. Dependency license
+notices are under rust-dependencies/ and versions are in Cargo.lock.
+
+Bundled RustDesk 1.5.5, unmodified user-mode components, AGPL-3.0.
+Copyright RustDesk contributors. See LICENSE-AGPL-3.0. Flutter
+notices are preserved in ../engine/data/flutter_assets/NOTICES.Z.
+ReyRemote is an independent project. RustDesk does not endorse it.
+
+Free access to the corresponding RustDesk source, submodule references,
+Linux build scripts and CI recipes is provided at
+https://github.com/rustdesk/rustdesk/tree/c8fcee54fa301850cbe22190e0c2dc38ba4f67bf
+git clone --recurse-submodules --branch 1.5.5 https://github.com/rustdesk/rustdesk.git
+
+Original release and hashes
+https://github.com/rustdesk/rustdesk/releases/tag/1.5.5
+rustdesk-1.5.5-x86_64.deb
+SHA-256 351ad84e10042e061170287ef5332c9fd8d2c8a41596441ea1fefbc452f4f26f
+The packaging script extracts only the runtime files. No distro
+package manager, maintainer scripts, or system services are installed.

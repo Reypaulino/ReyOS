@@ -1,3 +1,27 @@
+# ReyRemote v0.2.0 • portable Linux preview
+
+Current branch `feature/reyremote-standalone-v0.2` builds on Claude's fixes and the v0.1.1 dashboard. Earlier notes below are historical. The owner now uses ReyOS. Prioritize that system. The optional Pi backend is separate.
+
+## What is in this build
+
+- A portable x86-64 archive contains a Rust dashboard plus the unmodified RustDesk 1.5.5 runtime. It requires no separate RustDesk or Flatpak install. The Linux runtime was extracted from the official SHA-256 pinned package. No maintainer or service scripts run. The portable feature disables fallback to system clients. The dashboard, included host and viewer remain separate processes. This is not a branded engine fork.
+- Open host window launches the included host. ID lookup retries for around 30 seconds while registration completes. A displayed ID does not establish online status. The host owns authentication, consent, one-time password, permanent password setup, transfer and actual screen sharing. The host may share a native RustDesk profile. Do not interfere with an existing support session. Quitting the dashboard does not close the host.
+- Phone & browser links to the iOS viewer and official web client. Neither link embeds an ID, credential or session data. Browser access means using an external browser as a viewer. The PC still needs the host. No iOS app, embedded browser or self-hosted web server is included.
+- Optional private Pi relay under relay/ uses a pinned multi-architecture image and Tailscale-specific port bindings. It has not been deployed. It does not provide secure WebSockets. The public web viewer will need separate WSS configuration for a private server.
+
+## Validation for v0.2.0
+
+13 automated tests passed, plus Clippy with warnings denied and an optimized build. The downloaded engine matched the upstream release SHA-256. The extracted package and the temporary local installation both returned RustDesk 1.5.5 from the included engine with an empty PATH. Missing runtime rejection passed. The Compose template parsed successfully and the shell helper's control flow was checked with mock commands. The Pi, live phone, web and KDE sessions remain untested. No owner desktop or credentials were accessed.
+Archive SHA-256: 37296f1b1b99342ee23d26e8ba345764da255fefda54485063a1afb6a8d8f6cd
+
+## Acceptance checks on ReyOS
+
+1. Extract the archive on a clean ReyOS x86-64 desktop without RustDesk or Flatpak. Run `./reyremote --check-bundle`, then `./reyremote`. Verify dependencies and ensure no changes to system services. Test menu installation in a clean user account.
+2. In a logged-in KDE Wayland session open the host and compare the registered ID on both windows. Confirm the screen selection dialog. From the owner's iPhone and a trusted desktop browser request an attended session separately. Test rejection and disconnect as well as acceptance. Redact all IDs, passwords, personal data and addresses from evidence.
+3. In an isolated test profile verify one-time password rotation, the host's Security controls and manual approvals. Never pass passwords through command arguments. Confirm file transfer using a disposable file. Verify ending the session and explicitly quitting the host. Do not assume unattended login, post-reboot access, or a fix for the NVIDIA display issue.
+4. Test the optional private relay only if needed in the owner's tailnet with access rules in place. Validate actual Docker Compose and ARM64, turn off the test service afterward, and keep private keys out of Git.
+5. The next UI milestone is a single integrated password and session interface. Use the supported upstream UI bridge in a source-built, license-compliant engine fork if pursuing it. Keep the official credential and authorization checks. No change to main, system packages, or ISO in this preview.
+
 # Claude handoff — ReyRemote v0.1 (2026-12-27)
 
 ## Scope and boundaries

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=ReyRemote
-Comment=Launch remote desktop connections with RustDesk and Tailscale
+Comment=Connect to computers or receive support with the included RustDesk host
 Exec=reyremote
 Icon=reyremote
 Terminal=false

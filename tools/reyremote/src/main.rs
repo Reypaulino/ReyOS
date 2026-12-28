@@ -26,6 +26,7 @@ enum View {
     Favorites,
     Tailnet,
     Security,
+    Remote,
     Diagnostics,
 }
 struct Editor {
@@ -43,6 +44,8 @@ struct App {
     query: String,
     quick: String,
     own_id: Option<String>,
+    register_until: Option<std::time::Instant>,
+    retry_id_at: Option<std::time::Instant>,
     own_id_note: String,
     own_id_request: Option<Receiver<Result<String, String>>>,
     editor: Option<Editor>,
@@ -104,6 +107,8 @@ impl App {
             query: String::new(),
             quick: String::new(),
             own_id: None,
+            register_until: None,
+            retry_id_at: None,
             own_id_note: "Refresh to read your existing ID from RustDesk.".into(),
             own_id_request: None,
             editor: None,
@@ -220,7 +225,7 @@ impl App {
             Some(Ok(Ok(id))) => {
                 self.own_id = Some(id);
                 self.own_id_note =
-                    "ID read from RustDesk. This does not confirm online status.".into();
+                    "Check the host window for Ready status before connecting.".into();
                 self.own_id_request = None;
             }
             Some(Ok(Err(err))) => {
@@ -236,64 +241,103 @@ impl App {
             _ => {}
         }
     }
-    fn local_access_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE))
-            .corner_radius(12.).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
-            ui.label(RichText::new("Receive remote support").strong().size(18.));
-            ui.label(RichText::new("Your ID").small().color(MUTED));
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(self.own_id.as_deref().unwrap_or("Not available")).size(26.).strong().color(COPPER));
-                if ui.add_enabled(self.own_id.is_some(), egui::Button::new("Copy ID")).clicked() {
-                    if let Some(id) = &self.own_id { ctx.copy_text(id.clone()); self.message(true, "ID copied. Share it only with a trusted person."); }
-                }
-                if ui.add_enabled(self.own_id_request.is_none(), egui::Button::new("Refresh")).clicked() { self.refresh_own_id(ctx); }
-                if self.own_id_request.is_some() { ui.spinner(); }
-            });
-            ui.label(RichText::new(&self.own_id_note).small().color(MUTED));
-            ui.label("Share this ID with someone you trust. RustDesk handles incoming approvals and temporary passwords.");
-            if ui.button("Password & security settings").clicked() {
-                self.view = View::Security;
+    fn start_host(&mut self, ctx: &egui::Context) {
+        match reyremote::open_rustdesk() {
+            Ok(child) => {
+                self.children.push(child);
+                self.register_until = Some(std::time::Instant::now() + Duration::from_secs(32));
+                self.retry_id_at = Some(std::time::Instant::now() + Duration::from_secs(2));
+                self.own_id = None;
+                self.own_id_note = "Waiting for the host to register…".into();
+                self.message(true,"Check the host window for its Ready status. Quit the host there when you finish sharing.");
+                ctx.request_repaint_after(Duration::from_secs(2));
             }
+            Err(err) => self.message(false, err),
+        }
+    }
+    fn remote_viewers(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        heading(
+            ui,
+            "Phone & browser",
+            "Control this PC from another device.",
+        );
+        self.local_access_card(ui, ctx);
+        ui.add_space(8.);
+        for (title,info,url,action) in [
+            ("iPhone or iPad","Install RustDesk Remote Desktop from the App Store. Enter this computer’s ID and request a connection.",reyremote::IPHONE_VIEWER,"App Store"),
+            ("Web browser","On your other device, visit the official web viewer and enter this computer’s ID. Use a trusted browser and close the session when done.",reyremote::WEB_VIEWER,"Open web viewer")
+        ] {
+            egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32,LINE)).inner_margin(egui::Margin::same(16)).corner_radius(12.).show(ui,|ui|{
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new(title).strong().size(18.));
+                ui.label(info);
+                ui.horizontal_wrapped(|ui|{
+                    ui.hyperlink_to(action,url);
+                    if ui.button("Copy link").clicked(){ctx.copy_text(url.into());self.message(true,"Viewer link copied without the ID or password.");}
+                });
+                if url==reyremote::WEB_VIEWER {ui.monospace(url);}
+            });
+        }
+        ui.label("Approve the incoming request on this PC or use the host’s one-time password. On KDE Wayland, select the display when prompted. Keep the host window available.");
+        ui.label(RichText::new("Both ends must use the same ID server. A private web deployment needs secure WebSockets.").color(MUTED));
+    }
+    fn local_access_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32,LINE)).corner_radius(12.).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui|{
+                ui.label(RichText::new("Your ID").strong().size(17.));
+                ui.label(RichText::new(self.own_id.as_deref().unwrap_or("Waiting for host")).size(25.).strong().color(COPPER));
+                if ui.add_enabled(self.own_id.is_some(),egui::Button::new("Copy ID")).clicked(){
+                    if let Some(id)=&self.own_id {ctx.copy_text(id.clone());self.message(true,"ID copied. Share only with a trusted person.");}
+                }
+                if ui.add_enabled(self.own_id_request.is_none(),egui::Button::new("Refresh")).clicked(){self.refresh_own_id(ctx);}
+                if self.own_id_request.is_some(){ui.spinner();}
+            });
+            ui.label(RichText::new(&self.own_id_note).color(MUTED));
+            ui.horizontal_wrapped(|ui|{
+                if ui.add(primary("Open host window")).clicked(){self.start_host(ctx);}
+                if ui.button("Password & security").clicked(){self.view=View::Security;}
+                if self.view!=View::Remote && ui.button("Phone & browser").clicked(){self.view=View::Remote;}
+            });
+            ui.label(RichText::new("The host uses RustDesk’s network by default. Review incoming requests there. Quit the host separately to stop sharing.").small().color(MUTED));
         });
     }
     fn security_settings(&mut self, ui: &mut egui::Ui) {
         heading(
             ui,
             "Password & security",
-            "Manage incoming access. Passwords are configured securely in RustDesk.",
+            "The included RustDesk host handles password entry and incoming approvals.",
         );
-        egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE))
-            .corner_radius(12.).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
-            ui.label(RichText::new("RustDesk security settings").strong().size(20.));
-            ui.label("Open RustDesk, select the menu beside your ID, then go to Settings → Security. Unlock the settings if required.");
-            if ui.add(primary("Open RustDesk")).clicked() {
-                match reyremote::open_rustdesk() {
-                    Ok(child) => { self.children.push(child); self.message(true, "Open Settings → Security in the RustDesk window."); }
-                    Err(err) => self.message(false, err),
-                }
-            }
-            ui.label(RichText::new("ReyRemote never reads, saves or passes passwords.").small().color(MUTED));
-        });
-        ui.add_space(10.);
-        for (title, desc, detail) in [
-            ("Temporary password", "For one-time support sessions.", "View or refresh the one-time password in RustDesk. Share it only with a trusted person."),
-            ("Permanent password", "For access to your own computers.", "In RustDesk Security, choose the permanent password option and set a strong, unique password. Enable unattended access only if you need it."),
-            ("Incoming approvals", "Decide how connections are authorized.", "Use manual approval for attended support, or choose the appropriate authentication policy in RustDesk. Review clipboard and file-transfer permissions."),
-        ] {
-            egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE)).corner_radius(10.).inner_margin(egui::Margin::same(15)).show(ui, |ui| {
-                ui.label(RichText::new(title).strong().size(17.));
-                ui.label(RichText::new(desc).color(COPPER));
-                ui.label(detail);
+        for (title,description) in [
+            ("One-time password","Open the host to see or refresh the one-time password. Share it only with someone you trust."),
+            ("Permanent password","In the host, choose Settings > Security > Password. Unlock settings if required, then set a strong, unique password. Use only on your own computer."),
+            ("Approval & permissions","In Settings > Security, review the approval mode, clipboard, input and file transfer. Choose manual approval when you are present.")
+        ]{
+            egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE)).corner_radius(10.).inner_margin(egui::Margin::same(16)).show(ui,|ui|{
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new(title).strong().size(18.));
+                ui.label(description);
+                if ui.button("Open host window").clicked(){self.start_host(ui.ctx());}
             });
         }
-        ui.label(
-            RichText::new("Current password and approval settings are not read by ReyRemote.")
-                .small()
-                .color(MUTED),
-        );
+        ui.label("The portable package does not install a boot service. Stay logged in and approve screen sharing when KDE asks.");
     }
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_own_id();
+        if let Some(at) = self.retry_id_at {
+            let now = std::time::Instant::now();
+            if self.own_id.is_some() || self.register_until.is_none_or(|end| now >= end) {
+                self.retry_id_at = None;
+            } else if now >= at && self.own_id_request.is_none() {
+                self.retry_id_at = Some(now + Duration::from_secs(3));
+                self.refresh_own_id(ctx);
+            } else {
+                ctx.request_repaint_after(
+                    at.saturating_duration_since(now)
+                        .max(Duration::from_millis(200)),
+                );
+            }
+        }
         let event = self.discovery.as_ref().map(|rx| rx.try_recv());
         match event {
             Some(Ok(Ok((peers, read_at)))) => {
@@ -591,20 +635,17 @@ impl App {
                 self.nav(ui, "Devices", View::Devices);
                 self.nav(ui, "Favorites", View::Favorites);
                 self.nav(ui, "Tailscale network", View::Tailnet);
+                self.nav(ui, "Phone & browser", View::Remote);
                 self.nav(ui, "Security", View::Security);
                 self.nav(ui, "Diagnostics", View::Diagnostics);
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("v0.1.1  •  Linux developer preview")
+                        RichText::new("v0.2.0  •  Linux preview")
                             .color(MUTED)
                             .small(),
                     );
                     ui.separator();
-                    ui.label(
-                        RichText::new("RustDesk handles the session.")
-                            .color(MUTED)
-                            .small(),
-                    );
+                    ui.label(RichText::new("Powered by RustDesk").color(MUTED).small());
                 });
             });
         egui::TopBottomPanel::bottom("messages")
@@ -629,7 +670,7 @@ impl App {
                 } else {
                     ui.label(
                         RichText::new(
-                            "Ready  •  No automatic connections or background host services",
+                            "Review incoming access in the host window. Closing the dashboard does not stop the host.",
                         )
                         .color(MUTED)
                         .small(),
@@ -642,7 +683,7 @@ impl App {
                 match self.view{
                     View::Devices|View::Favorites=>{
                         let is_fav=self.view==View::Favorites;
-                        heading(ui,if is_fav{"Favorites"}else{"Your devices"},"Open remote desktops or transfer files with the installed RustDesk client.");
+                        heading(ui,if is_fav{"Favorites"}else{"Your devices"},"Receive support, connect to another device or transfer files.");
                         if !is_fav {
                             self.local_access_card(ui, ctx);
                             ui.add_space(10.);
@@ -672,6 +713,7 @@ impl App {
                         let peers=self.peers.clone();for p in peers {self.peer_card(ui,p);}
                         ui.add_space(8.);ui.label(RichText::new("Only peers with Tailscale IPv4 addresses appear. RustDesk and direct IP must be enabled by the remote owner.").color(MUTED).small());
                     }
+                    View::Remote=>{self.remote_viewers(ui,ctx);}
                     View::Security=>{self.security_settings(ui);}
                     View::Diagnostics=>{
                         heading(ui,"Connection diagnostics","Read-only checks to help troubleshoot the Linux desktop. They do not change the capture backend.");
@@ -693,6 +735,18 @@ impl eframe::App for App {
     }
 }
 fn main() -> eframe::Result {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-bundle")) {
+        match reyremote::verify_bundle() {
+            Ok(message) => {
+                println!("{message}");
+                return Ok(());
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1030., 700.])
@@ -750,6 +804,7 @@ mod ui_tests {
                 View::Favorites,
                 View::Tailnet,
                 View::Security,
+                View::Remote,
                 View::Diagnostics,
             ] {
                 app.view = view;

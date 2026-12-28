@@ -383,10 +383,10 @@ pub fn discover() -> Result<Vec<Peer>, String> {
         Duration::from_secs(5),
     )?)
 }
-/// Installed RustDesk client: a program on PATH, or the Flathub app that
-/// ReyOS Connect and ReyOS Welcome install.
+/// The portable distribution uses its own pinned runtime. Source builds may use an installed engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Engine {
+    Bundled(PathBuf),
     Native(PathBuf),
     /// Path of the `flatpak` program; only `FLATPAK_APP` is ever run with it.
     Flatpak(PathBuf),
@@ -394,12 +394,22 @@ pub enum Engine {
 impl Engine {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Bundled(_) => "Included • RustDesk 1.5.5",
             Self::Native(_) => "Installed",
             Self::Flatpak(_) => "Installed (Flatpak)",
         }
     }
     fn command(&self) -> Command {
         match self {
+            Self::Bundled(program) => {
+                // Never inherit a path to another Flutter engine.
+                let mut cmd = Command::new(program);
+                cmd.env(
+                    "LD_LIBRARY_PATH",
+                    program.parent().expect("bundled directory").join("lib"),
+                );
+                cmd
+            }
             Self::Native(program) => Command::new(program),
             Self::Flatpak(flatpak) => {
                 let mut command = Command::new(flatpak);
@@ -425,7 +435,61 @@ pub fn select_engine(
         flatpak.filter(|_| installed).map(Engine::Flatpak)
     })
 }
+pub const ENGINE_VERSION: &str = "1.5.5";
+pub const WEB_VIEWER: &str = "https://rustdesk.com/web/";
+pub const IPHONE_VIEWER: &str =
+    "https://apps.apple.com/us/app/rustdesk-remote-desktop/id1581225015";
+pub fn bundled_engine(dir: &Path) -> Option<Engine> {
+    if !dir.is_absolute() {
+        return None;
+    }
+    let root = dir.join("engine");
+    for file in [
+        "rustdesk",
+        "lib/librustdesk.so",
+        "lib/libflutter_linux_gtk.so",
+        "lib/libapp.so",
+        "data/icudtl.dat",
+        "data/flutter_assets/NOTICES.Z",
+    ] {
+        let path = root.join(file);
+        if !path.is_file()
+            || !path
+                .canonicalize()
+                .ok()?
+                .starts_with(dir.canonicalize().ok()?)
+        {
+            return None;
+        }
+    }
+    Some(Engine::Bundled(root.join("rustdesk")))
+}
+pub fn verify_bundle() -> Result<String, String> {
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("Application folder missing")?;
+    let engine =
+        bundled_engine(dir).ok_or("Incomplete ReyRemote package. Extract the whole archive.")?;
+    let mut cmd = engine.command();
+    cmd.arg("--version");
+    let result = read_command_output(cmd, Duration::from_secs(10))?;
+    if String::from_utf8_lossy(&result).trim() != ENGINE_VERSION {
+        return Err("Unexpected engine version".into());
+    }
+    Ok(format!(
+        "ReyRemote {} / bundled RustDesk {} ready",
+        env!("CARGO_PKG_VERSION"),
+        ENGINE_VERSION
+    ))
+}
 pub fn find_engine() -> Option<Engine> {
+    let exe = env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if dir.join("engine").exists()
+        || dir.join("MANIFEST.sha256").exists()
+        || cfg!(feature = "portable")
+    {
+        return bundled_engine(dir);
+    }
     let user = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -457,13 +521,12 @@ fn parse_local_id(bytes: &[u8]) -> Result<String, String> {
         Ok(Target::RustDeskId(parsed)) if parsed == id && !id.bytes().all(|b| b == b'0') => {
             Ok(parsed)
         }
-        _ => Err("No valid ID returned. Open RustDesk, check its ID, and refresh.".into()),
+        _ => Err("Start receiving access and wait for the host to register, then refresh.".into()),
     }
 }
 /// Read the existing RustDesk ID from the same engine used to open sessions.
 pub fn local_id() -> Result<String, String> {
-    let engine =
-        find_engine().ok_or("RustDesk is not installed. Install or open RustDesk first.")?;
+    let engine = find_engine().ok_or("Missing engine. Extract the complete ReyRemote package.")?;
     local_id_with(&engine)
 }
 pub fn local_id_with(engine: &Engine) -> Result<String, String> {
@@ -473,7 +536,7 @@ pub fn local_id_with(engine: &Engine) -> Result<String, String> {
 }
 /// Open RustDesk's own UI for incoming permissions and temporary password.
 pub fn open_rustdesk() -> Result<Child, String> {
-    let engine = find_engine().ok_or("RustDesk is not installed")?;
+    let engine = find_engine().ok_or("Missing engine. Extract the complete ReyRemote package.")?;
     engine
         .command()
         .stdin(Stdio::null())
@@ -484,7 +547,7 @@ pub fn open_rustdesk() -> Result<Child, String> {
 }
 
 pub fn launch(target: &Target, mode: Mode) -> Result<Child, String> {
-    let engine = find_engine().ok_or("RustDesk is not installed (no program or Flatpak found)")?;
+    let engine = find_engine().ok_or("Missing engine. Extract the complete ReyRemote package.")?;
     launch_with(&engine, target, mode)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
