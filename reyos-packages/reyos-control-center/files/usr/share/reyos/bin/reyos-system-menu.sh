@@ -176,7 +176,7 @@ reopen_if_updated() {
   exec bash "$MENU_FILE"
 }
 pkg_check_updates() {
-  if updates_path_ok; then run_update_check -w 220; else checkupdates 2>/dev/null; fi
+  if updates_path_ok; then run_update_check -w 320; else checkupdates 2>/dev/null; fi
 }
 # /run/archiso/airootfs no longer exists on current archiso builds; the boot
 # command line is the reliable live-session marker (same check as Control Center).

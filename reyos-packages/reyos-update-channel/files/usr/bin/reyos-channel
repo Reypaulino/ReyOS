@@ -262,11 +262,11 @@ install_pkgs() {
 
 # Only ReyOS apps. Reads the list of ReyOS's repository and leaves Arch's lists
 # as they are, so they keep matching the installed system. When an app needs
-# anything that isn't ReyOS's, nothing is changed: installing that alone would
-# be a partial upgrade.
+# anything that isn't one of these apps, nothing is changed: Arch's packages alone
+# would be a partial upgrade, and ReyOS's system parts belong to full updates.
 apps() {
     need_root apps
-    local yes=$1 opts=() conf out line pkgs=() rc=0 name other
+    local yes=$1 opts=() conf out line pkgs=() rc=0 name other=()
     if [ "$yes" = 1 ]; then opts=(--noconfirm); fi
     conf=$(mktemp)
     # shellcheck disable=SC2064
@@ -290,9 +290,12 @@ apps() {
         return 0
     fi
     out=$(LC_ALL=C pacman -S --print --print-format '%r/%n' --noconfirm "${pkgs[@]}" 2>&1) || rc=$?
-    other=$(grep -v '^reyos-local/reyos-' <<< "$out" || true)
-    if [ "$rc" -ne 0 ] || [ -n "$other" ] || grep -qx 'reyos-local/reyos-update-channel' <<< "$out"; then
-        printf '%s\n' "$other"
+    while read -r line; do
+        name=${line#reyos-local/}
+        [[ $line == reyos-local/reyos-* && $APPS == *" $name "* ]] || other+=("$line")
+    done <<< "$out"
+    if [ "$rc" -ne 0 ] || [ ${#other[@]} -gt 0 ]; then
+        printf '%s\n' "${other[@]}"
         echo ":: These ReyOS apps need the system's other updates too: nothing was changed."
         echo "   Install all updates instead."
         return 3

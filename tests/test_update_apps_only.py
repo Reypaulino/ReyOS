@@ -115,6 +115,11 @@ class AppsOnly(unittest.TestCase):
         self.publish("reyos", "reyos-connect", "2", ["reyos-update-channel>=2"])
         self.refused()
 
+    def test_app_needing_a_system_part_of_reyos(self):
+        self.publish("reyos", "reyos-base", "2")
+        self.publish("reyos", "reyos-connect", "2", ["reyos-base>=2"])
+        self.refused()
+
     def test_new_reyos_dependency(self):
         self.publish("reyos", "reyos-connect", "2", ["reyos-reader"])
         self.assertEqual(self.update().returncode, 0)
