@@ -14,6 +14,12 @@ const MUTED: Color32 = Color32::from_rgb(151, 158, 170);
 const GREEN: Color32 = Color32::from_rgb(128, 211, 161);
 const LINE: Color32 = Color32::from_rgb(51, 55, 63);
 
+// Must match the name of the installed .desktop file: Wayland takes the taskbar and
+// title bar icon from there.
+const APP_ID: &str = "reyremote-preview";
+// Rendered from assets/reyremote.svg: rsvg-convert -w 256 -h 256
+const LOGO: &[u8] = include_bytes!("../assets/reyremote.png");
+
 // Room kept free for the buttons on the right of a card.
 const DEVICE_BUTTONS: f32 = 300.;
 // A peer list older than this is shown as stale and can't be connected to.
@@ -28,6 +34,7 @@ enum View {
     Security,
     Remote,
     Diagnostics,
+    About,
 }
 struct Editor {
     name: String,
@@ -37,6 +44,7 @@ struct Editor {
 /// Peers and when they were read.
 type Discovery = Result<(Vec<Peer>, SystemTime), String>;
 struct App {
+    logo: egui::TextureHandle,
     view: View,
     store: Store,
     path: Option<PathBuf>,
@@ -99,7 +107,17 @@ impl App {
         style.spacing.item_spacing = Vec2::new(10., 10.);
         style.spacing.button_padding = Vec2::new(14., 8.);
         ctx.set_style(style);
+        let logo = logo();
+        let logo = ctx.load_texture(
+            "logo",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [logo.width as usize, logo.height as usize],
+                &logo.rgba,
+            ),
+            egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+        );
         Self {
+            logo,
             view: View::Devices,
             store,
             path,
@@ -309,6 +327,25 @@ impl App {
             });
             ui.label(RichText::new("The host uses RustDesk’s network by default. Review incoming requests there. Quit the host separately to stop sharing.").small().color(MUTED));
         });
+    }
+    fn about(&mut self, ui: &mut egui::Ui) {
+        ui.image((self.logo.id(), Vec2::splat(112.)));
+        heading(
+            ui,
+            concat!("ReyRemote ", env!("CARGO_PKG_VERSION")),
+            "Remote desktop for ReyOS. Linux preview.",
+        );
+        ui.label("The ReyRemote dashboard is licensed under MPL-2.0.");
+        ui.label(format!(
+            "The portable version includes RustDesk {}, unmodified, licensed under AGPL-3.0. RustDesk makes the connection and shows its own windows and tray icon.",
+            reyremote::ENGINE_VERSION
+        ));
+        ui.label(
+            RichText::new(
+                "License texts and source links are in the licenses folder next to the program.",
+            )
+            .color(MUTED),
+        );
     }
     fn security_settings(&mut self, ui: &mut egui::Ui) {
         heading(
@@ -610,6 +647,9 @@ impl App {
         }
     }
 }
+fn logo() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(LOGO).expect("the built-in logo is a valid PNG")
+}
 fn primary(label: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label).strong().color(INK)).fill(COPPER)
 }
@@ -635,7 +675,7 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("🖥").size(28.).color(COPPER));
+                    ui.image((self.logo.id(), Vec2::splat(34.)));
                     ui.label(RichText::new("ReyRemote").size(22.).strong());
                 });
                 ui.label(
@@ -650,11 +690,16 @@ impl App {
                 self.nav(ui, "Phone & browser", View::Remote);
                 self.nav(ui, "Security", View::Security);
                 self.nav(ui, "Diagnostics", View::Diagnostics);
+                self.nav(ui, "About", View::About);
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("v0.2.1  •  Linux preview")
-                            .color(MUTED)
-                            .small(),
+                        RichText::new(concat!(
+                            "v",
+                            env!("CARGO_PKG_VERSION"),
+                            "  •  Linux preview"
+                        ))
+                        .color(MUTED)
+                        .small(),
                     );
                     ui.separator();
                     ui.label(RichText::new("Powered by RustDesk").color(MUTED).small());
@@ -727,6 +772,7 @@ impl App {
                     }
                     View::Remote=>{self.remote_viewers(ui,ctx);}
                     View::Security=>{self.security_settings(ui);}
+                    View::About=>{self.about(ui);}
                     View::Diagnostics=>{
                         heading(ui,"Connection diagnostics","Read-only checks to help troubleshoot the Linux desktop. They do not change the capture backend.");
                         if ui.button("Refresh local checks").clicked(){self.diagnostic=reyremote::diagnostics();}
@@ -763,7 +809,9 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1030., 700.])
             .with_min_inner_size([850., 540.])
-            .with_title("ReyRemote"),
+            .with_title("ReyRemote")
+            .with_app_id(APP_ID)
+            .with_icon(logo()),
         ..Default::default()
     };
     eframe::run_native(
@@ -776,6 +824,13 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod ui_tests {
     use super::*;
+    #[test]
+    fn logo_is_square_and_app_id_matches_the_menu_entry() {
+        let logo = logo();
+        assert_eq!((logo.width, logo.height), (256, 256));
+        assert!(include_str!("../packaging/install.sh")
+            .contains(&format!("applications/{APP_ID}.desktop")));
+    }
     #[test]
     fn peer_list_becomes_stale() {
         let ctx = egui::Context::default();
@@ -818,6 +873,7 @@ mod ui_tests {
                 View::Security,
                 View::Remote,
                 View::Diagnostics,
+                View::About,
             ] {
                 app.view = view;
                 let input = egui::RawInput {

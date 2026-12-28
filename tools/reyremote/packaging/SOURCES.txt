@@ -1,4 +1,4 @@
-ReyRemote 0.2.1 developer preview
+ReyRemote 0.2.2 developer preview
 
 Dashboard and build scripts under MPL-2.0. Complete dashboard source
 is included in ../source/. See LICENSE-MPL-2.0. Dependency license
