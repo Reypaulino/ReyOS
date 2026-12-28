@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-28 — ReyOS Remote for everyone, update only ReyOS apps, Codex's findings (reyos-remote 0.2.3-1, reyos-connect 1.0.0-25, reyos-control-center 1.0.0-41, reyos-update-channel 2026.12.26-2, reyos-base 1.1.0-16, reyos-update-notifier 1.0.0-7, reyos-file-explorer 0.5.1-1)
+
+- **ReyOS Remote** (was ReyRemote) is a package now, with RustDesk 1.5.5 included, unmodified; reyos-connect brings it and opens it from Remote Desktop. Its Security page can remember KDE's screen approval (off by default).
+- **System Tools [8] > [3] Update only ReyOS apps** (owner's request): `reyos-channel apps` reads only ReyOS's package list, so Arch's lists keep matching the installed system. It changes nothing when an app needs anything from Arch, or the update channel itself; then [2] is the way. "Remove old packages" is [4] now.
+- **Codex's review of 0.5.0 and the updates change, all fixed:** an app update that brought a new system package took no snapshot; "Everything is up to date" although Flatpak's server couldn't be reached; the same Flatpak app for the user and the system counted once; a text that mentions `%PDF-` had no preview; a frozen network drive blocked every later preview, and the preview's Open button could freeze the window.
+
 ## 2026-12-28 — File Explorer: Quick Preview (reyos-file-explorer 0.5.0-1)
 
 - **Owner's request, handoff Gate 2 part 1.** Space shows the selected text file, picture or PDF in a pane, without starting LibreOffice or another app. PDFs are drawn by Poppler in a sandbox without network or the user's files; pictures by Rust decoders with limits. New dependencies: bubblewrap, poppler.

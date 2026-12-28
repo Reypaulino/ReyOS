@@ -47,7 +47,7 @@ class UpdateNotice(unittest.TestCase):
     def flatpaks(self, names, code=0):
         fake = self.t / "bin/flatpak"
         fake.write_text(f'#!/bin/bash\necho "$*" >> "{self.t}/flatpak"\n'
-                        f'[ "$1" = remote-ls ] && printf "{names}"\nexit {code}\n')
+                        f'[ "$1 $2" = "remote-ls --user" ] && printf "{names}"\nexit {code}\n')
         fake.chmod(0o755)
 
     def test_flatpak_apps_count(self):
@@ -81,6 +81,31 @@ class UpdateNotice(unittest.TestCase):
         # Also when the packages failed, and that is still said.
         self.assertIn("update -y --noninteractive", (self.t / "flatpak").read_text())
         self.assertIn("Update failed", out)
+
+    def test_flatpaks_that_cannot_be_checked_are_named(self):
+        self.updates("", 2)
+        show = ("is_live_session() { return 1; }; draw_updates_menu() { :; }; box_wait() { :; }; "
+                "printf '1\\n0\\n' | system_updates")
+        self.assertIn("Everything is up to date", self.functions(show))
+        self.flatpaks("", 1)
+        out = self.functions(show)
+        self.assertIn("Flatpak apps couldn't be checked", out)
+        self.assertNotIn("Everything", out)
+
+    def test_only_reyos_apps(self):
+        def run(help_text, code=0):
+            for name, script in (("sudo", f'echo "$*" >> "{self.t}/sudo"; exit {code}'),
+                                 ("reyos-channel", f'echo "{help_text}"')):
+                (self.t / "bin" / name).write_text(f"#!/bin/bash\n{script}\n")
+                (self.t / "bin" / name).chmod(0o755)
+            return self.functions("is_live_session() { return 1; }; draw_updates_menu() { :; }; "
+                                  "box_wait() { :; }; printf '3\\n0\\n' | system_updates")
+        self.assertIn("newer update tool", run("reyos-channel upgrade [--yes]"))  # an old reyos-channel
+        self.assertFalse((self.t / "sudo").exists())
+        self.assertIn("ReyOS apps are up to date", run("reyos-channel apps [--yes]"))
+        self.assertEqual((self.t / "sudo").read_text(), "reyos-channel apps --yes\n")
+        self.assertIn("weren't updated", run("reyos-channel apps [--yes]", 3))
+        self.assertFalse((self.t / "flatpak").exists() and "update -y" in (self.t / "flatpak").read_text())
 
     def calls(self):
         path = self.t / "calls"

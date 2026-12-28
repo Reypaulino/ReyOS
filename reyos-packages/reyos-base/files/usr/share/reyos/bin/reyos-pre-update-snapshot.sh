@@ -24,14 +24,22 @@ APPS=" reyos-browser reyos-calamares reyos-calamares-core reyos-connect
  reyos-control-center reyos-control-center-engine reyos-control-center-gui
  reyos-device-preview reyos-distrobox-gui reyos-file-explorer reyos-icons
  reyos-installer-engine reyos-looks reyos-package-manager reyos-reader
- reyos-screenshot reyos-shortcuts-cheatsheet reyos-term reyos-terminal
+ reyos-remote reyos-screenshot reyos-shortcuts-cheatsheet reyos-term reyos-terminal
  reyos-themes reyos-update-channel reyos-update-notifier reyos-wallpapers
  reyos-welcome "
 APPS=${APPS//$'\n'/}
 
+names=()
+[ -t 0 ] || mapfile -t names
+
+# Nothing of it is installed yet: an app being installed, not an update.
+only_new() {
+  [[ ${#names[@]} -gt 0 && " ${names[*]} " != *"  "* ]] && pacman -Qq pacman > /dev/null 2>&1 &&
+    [ -z "$(pacman -Qq -- "${names[@]}" 2>/dev/null)" ]
+}
+
 only_apps() {
-  local name names=()
-  [ -t 0 ] || mapfile -t names
+  local name
   [ "${#names[@]}" -gt 0 ] || return 1
   for name in "${names[@]}"; do
     [[ $name == reyos-* && $APPS == *" $name "* ]] || return 1
@@ -39,7 +47,9 @@ only_apps() {
 }
 
 [ -z "${REYOS_SKIP_SNAPSHOT:-}" ] || exit 0
-if only_apps; then
+if only_new; then
+  :
+elif only_apps; then
   echo "Only ReyOS apps are updated: no snapshot needed."
 else
   /usr/share/reyos/bin/reyos-snapshots pre-update

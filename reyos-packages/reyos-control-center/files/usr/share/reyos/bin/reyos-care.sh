@@ -156,7 +156,7 @@ space() {
     done
     after=$(free_now)
     say "Free now: $(size "$after") ($(size "$((after > before ? after - before : 0))") more)."
-    say "Still full? Main menu [14] shows your largest files; [8] > [3] removes unused packages."
+    say "Still full? Main menu [14] shows your largest files; [8] > [4] removes unused packages."
 }
 
 case ${1:-} in

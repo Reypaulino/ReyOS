@@ -1,7 +1,7 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-base
 pkgver=1.1.0
-pkgrel=15
+pkgrel=16
 pkgdesc="ReyOS core identity: os-release, hostname, lsb-release branding"
 arch=('any')
 license=('MIT')

@@ -11,11 +11,30 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::TryRecvError,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// A read from a disconnected network folder may never end, nor can it be ended.
+/// After this long the next file no longer waits for it, up to this many reads.
+const PATIENCE: Duration = Duration::from_secs(1);
+const READS: usize = 4;
+
+/// Counts a read for as long as its thread lives.
+struct Reading(Arc<AtomicUsize>);
+impl Reading {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count.clone())
+    }
+}
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 const ZOOMS: [f64; 5] = [1.0, 1.5, 2.0, 3.0, 4.0];
 
@@ -42,6 +61,7 @@ pub struct Pane {
     busy: Cell<bool>,
     wanted: RefCell<Option<(PathBuf, u32)>>,
     stop: RefCell<Arc<AtomicBool>>,
+    reads: Arc<AtomicUsize>,
 }
 
 impl Pane {
@@ -133,6 +153,7 @@ impl Pane {
             busy: Cell::new(false),
             wanted: RefCell::default(),
             stop: RefCell::default(),
+            reads: Arc::default(),
         });
         // Weak: the pane owns these buttons.
         for (button, step) in [(&pane.previous, -1i64), (&pane.next, 1)] {
@@ -224,13 +245,27 @@ impl Pane {
         *self.stop.borrow_mut() = stop.clone();
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let (file, stopped) = (path.clone(), stop.clone());
+        let reading = Reading::new(&self.reads);
         std::thread::spawn(move || {
-            let _ = tx.send(preview::load(&file, page, &stopped));
+            let result = preview::load(&file, page, &stopped);
+            drop(reading);
+            let _ = tx.send(result);
         });
         let pane = self.clone();
+        let mut unwanted: Option<Instant> = None;
         glib::timeout_add_local(Duration::from_millis(30), move || {
             let result = match rx.try_recv() {
-                Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                Err(TryRecvError::Empty) => {
+                    let stuck = stop.load(Ordering::Relaxed)
+                        && unwanted.get_or_insert_with(Instant::now).elapsed() > PATIENCE
+                        && pane.reads.load(Ordering::Relaxed) < READS;
+                    if !stuck {
+                        return glib::ControlFlow::Continue;
+                    }
+                    pane.busy.set(false);
+                    pane.start();
+                    return glib::ControlFlow::Break;
+                }
                 Ok(result) => result,
                 // Never seen; a decoder that gave up must not leave "Loading…".
                 Err(_) => Err("This file can't be shown.".into()),

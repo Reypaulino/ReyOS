@@ -1,3 +1,7 @@
+# Test results, 2026-12-28 (0.5.1, fixes from Codex's review of 0.5.0)
+
+24 tests, clippy `-D warnings` and fmt pass. A text that mentions `%PDF-` is shown as text. A read that hangs no longer holds up the next file: after one second it is left behind, at most four at a time. Open in the preview looks at the file off the UI thread. Clicked through with a frozen FUSE folder: its file stays on "Loading…", the window keeps working, and files elsewhere are shown.
+
 # Test results, 2026-12-28 (0.5.0, Quick Preview, handoff Gate 2 part 1)
 
 23 tests, clippy `-D warnings` and fmt pass on the stable snapshot (2026/12/26); the package builds and installs.

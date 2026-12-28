@@ -430,6 +430,7 @@ fn open_file(v: &Rc<View>, path: PathBuf, window: &gtk::ApplicationWindow) {
 
 enum Found {
     Missing,
+    Folder,
     Special,
     File { kind: String, program: bool },
 }
@@ -438,6 +439,9 @@ fn inspect(path: &Path) -> Found {
     let Ok(meta) = std::fs::metadata(path) else {
         return Found::Missing;
     };
+    if meta.is_dir() {
+        return Found::Folder;
+    }
     if !meta.is_file() {
         return Found::Special;
     }
@@ -474,6 +478,7 @@ fn open_inspected(v: &Rc<View>, path: PathBuf, window: &gtk::ApplicationWindow, 
     let name = display_name(path.file_name().unwrap_or_default()).into_owned();
     match found {
         Found::Missing => v.status.set_text("This file is no longer there"),
+        Found::Folder => go(v, path, Nav::Go),
         Found::Special => v.status.set_text("Special or unavailable file"),
         Found::File { program: true, .. } => v.status.set_text(&format!(
             "{name} is a program. File Explorer doesn't start programs; use Dolphin or a terminal."
@@ -1512,12 +1517,7 @@ fn build(app: &gtk::Application, home: &Path) {
         let (cur, window, side) = (cur.clone(), window.clone(), Rc::downgrade(&pane));
         pane.open.connect_clicked(move |_| {
             if let Some(path) = side.upgrade().and_then(|p| p.path()) {
-                let v = cur();
-                if path.is_dir() {
-                    go(&v, path, Nav::Go);
-                } else {
-                    open_file(&v, path, &window);
-                }
+                open_file(&cur(), path, &window);
             }
         });
     }

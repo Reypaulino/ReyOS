@@ -2,6 +2,8 @@
 # a kernel is updated. After it, the snapshot had no kernel to start with.
 [Trigger]
 Operation = Upgrade
+# Also what comes new with an update: an app may bring a system package.
+Operation = Install
 Type = Package
 Target = *
 

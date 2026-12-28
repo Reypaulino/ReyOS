@@ -101,10 +101,16 @@ updates_file_current() {
     [ ! "$UPDATES_MIRRORS" -nt "$UPDATES_FILE" ] &&
     [ ! "$UPDATES_FLATPAK" -nt "$UPDATES_FILE" ] && [ ! "$UPDATES_FLATPAK_USER" -nt "$UPDATES_FILE" ]
 }
-# Flatpak apps with an update. Without a connection to their server: none.
+# Flatpak apps with an update, the user's and the system's. Returns 1 when one
+# of the two couldn't be checked.
 flatpak_waiting() {
+  local scope names rc=0
   command -v flatpak > /dev/null || return 0
-  timeout 90 flatpak remote-ls --updates --app --columns=name 2>/dev/null | grep . | sort -u | sed 's/$/ (Flatpak app)/'
+  for scope in --user --system; do
+    names=$(timeout 90 flatpak remote-ls "$scope" --updates --app --columns=name 2>/dev/null) || rc=1
+    grep . <<< "$names" | sort -u | sed 's/$/ (Flatpak app)/'
+  done
+  return "$rc"
 }
 # checkupdates deletes "$CHECKUPDATES_DB/db.lck" without quotes, so its folder
 # is only used with a plain path.
@@ -133,7 +139,8 @@ run_update_check() (
     0|2) ;;
     *) touch "$UPDATES_FILE.failed"; exit 1 ;;
   esac
-  list=$(printf '%s\n' "$list"; flatpak_waiting)
+  rm -f -- "$UPDATES_FILE.noflatpak"
+  list=$(printf '%s\n' "$list"; flatpak_waiting || touch "$UPDATES_FILE.noflatpak")
   list=$(grep . <<< "$list")   # no empty lines
   count=$(grep -c . <<< "$list")
   if [ "$count" -gt 0 ]; then rc=0; else rc=2; fi
@@ -188,6 +195,18 @@ pkg_full() {
   else
     sudo pacman -Syu
   fi
+}
+# Only ReyOS apps; the rest of the system stays as it is.
+pkg_reyos_apps() {
+  if is_live_session; then
+    printf "  ${YLW}Updates are disabled in the live session. Install ReyOS first, then update the installed system.${RST}\n"
+    return 2
+  fi
+  if ! reyos-channel help 2>/dev/null | grep -q 'reyos-channel apps '; then
+    printf "  ${YLW}Install all updates once first: this needs a newer update tool.${RST}\n"
+    return 2
+  fi
+  sudo reyos-channel apps --yes
 }
 pkg_cache_mb() { du -sm /var/cache/pacman/pkg 2>/dev/null | cut -f1; }
 PKG_CACHE=/var/cache/pacman/pkg
@@ -644,7 +663,8 @@ draw_updates_menu() {
   border_line "$MID"
   crow "  ${CYN}[1]${RST}  Check for updates (no changes)"
   crow "  ${CYN}[2]${RST}  Install updates (system, ReyOS apps and Flatpak apps)"
-  crow "  ${CYN}[3]${RST}  Remove old packages (frees disk space)"
+  crow "  ${CYN}[3]${RST}  Update only ReyOS apps (no snapshot, no restart)"
+  crow "  ${CYN}[4]${RST}  Remove old packages (frees disk space)"
   border_line "$MID"
   crow "  ${CYN}[0]${RST}  Back"
   border_line "$MID"
@@ -776,8 +796,12 @@ system_updates() {
          if [ "$update_rc" -eq 0 ]; then
            crow "  ${GRN}$(grep -c . <<< "$updates") update(s) available:${RST}"
            framed printf '%s\n' "$updates"
+         elif [ "$update_rc" -eq 2 ] && [ -e "$UPDATES_FILE.noflatpak" ]; then crow "  ${GRN}The system is up to date.${RST}"
          elif [ "$update_rc" -eq 2 ]; then crow "  ${GRN}Everything is up to date.${RST}"
          else crow "  ${RED}Could not check updates.${RST} Verify your network connection."; fi
+         if { [ "$update_rc" -eq 0 ] || [ "$update_rc" -eq 2 ]; } && [ -e "$UPDATES_FILE.noflatpak" ]; then
+           crow "  ${YLW}Flatpak apps couldn't be checked.${RST} Try again later."
+         fi
          border_line "$MID"
          box_wait ;;
       2) log_before=$(wc -l < /var/log/pacman.log 2>/dev/null || echo 0)
@@ -816,7 +840,15 @@ system_updates() {
          [ "${changed:-0}" -gt 0 ] && [ "$flatpak_rc" -eq 0 ] || box_wait
          # The main menu then opens its new version.
          menu_was_updated && return ;;
-      3) box_run "REMOVE OLD PACKAGES" remove_old_packages ;;
+      3) box_open "UPDATING REYOS APPS" "the system stays as it is"
+         framed pkg_reyos_apps; update_rc=$?
+         border_line "$MID"
+         if [ "$update_rc" -eq 0 ]; then
+           crow "  ${GRN}ReyOS apps are up to date.${RST} Close and reopen the ones you have open."
+         else crow "  ${RED}ReyOS apps weren't updated${RST} -- see the messages above."; fi
+         box_wait
+         menu_was_updated && return ;;
+      4) box_run "REMOVE OLD PACKAGES" remove_old_packages ;;
       0|"") return ;;
       *) printf "  Invalid selection.\n"; sleep 1 ;;
     esac

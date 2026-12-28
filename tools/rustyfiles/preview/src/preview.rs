@@ -97,10 +97,7 @@ pub fn load(path: &Path, page: u32, stop: &AtomicBool) -> Result<Preview, String
     // By content, not by name: that is what would be read.
     let content = if head.is_empty() {
         Content::Nothing("This file is empty.".into())
-    } else if head[..head.len().min(1024)]
-        .windows(5)
-        .any(|w| w == b"%PDF-")
-    {
+    } else if is_pdf(path, &head) {
         kind = "PDF document".into();
         pdf(&file, page, stop).unwrap_or_else(Content::Nothing)
     } else if let Some(format) = picture_format(&head) {
@@ -127,6 +124,17 @@ pub fn load(path: &Path, page: u32, stop: &AtomicBool) -> Result<Preview, String
         dimensions,
         content,
     })
+}
+
+/// Some PDFs have a few bytes before their mark; a text about PDFs has it too.
+fn is_pdf(path: &Path, head: &[u8]) -> bool {
+    head.starts_with(b"%PDF-")
+        || path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+            && head[..head.len().min(1024)]
+                .windows(5)
+                .any(|w| w == b"%PDF-")
 }
 
 fn picture_format(head: &[u8]) -> Option<ImageFormat> {
@@ -414,6 +422,13 @@ mod tests {
         assert!(nothing(&d.file("bomb.bmp", &data)).contains("too large"));
     }
 
+    #[test]
+    fn a_text_about_pdf_is_text() {
+        let d = Dir::new("pdf-text");
+        let path = d.file("notes.txt", b"A PDF starts with %PDF-1.7\n");
+        assert!(matches!(see(&path, 1).content, Content::Text { .. }));
+    }
+
     fn two_pages() -> Vec<u8> {
         let mut pdf = String::from(
             "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
@@ -459,6 +474,13 @@ mod tests {
             assert_eq!((pixels.width, pixels.height), (2000, 1000));
             assert_eq!(pixels.rgba[..3], color);
         }
+        // Something before the mark: only a PDF by its name too.
+        let mut late = b"junk\n".to_vec();
+        late.extend(two_pages());
+        assert!(matches!(
+            see(&d.file("late.PDF", &late), 1).content,
+            Content::Page { .. }
+        ));
         assert!(nothing(&d.file("bad.pdf", b"%PDF-1.4\nnothing here")).contains("damaged"));
         let start = Instant::now();
         let _ = load(&path, 1, &AtomicBool::new(true));

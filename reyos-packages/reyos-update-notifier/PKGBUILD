@@ -1,7 +1,7 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-update-notifier
 pkgver=1.0.0
-pkgrel=6
+pkgrel=7
 pkgdesc="ReyOS update notifier — a desktop notification when system, ReyOS app or Flatpak updates are available"
 arch=('any')
 license=('MIT')

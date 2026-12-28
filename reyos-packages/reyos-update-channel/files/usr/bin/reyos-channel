@@ -18,6 +18,16 @@ SYNC_DIR=/var/lib/pacman/sync
 FALLBACK_MIRROR='https://geo.mirror.pkgbuild.com/$repo/os/$arch'
 UPDATE_LOG=/var/log/reyos-update.log
 PACMAN_LOCK=/var/lib/pacman/db.lck
+# The apps `apps` updates on their own: the ones that need no snapshot before an
+# update (reyos-pre-update-snapshot.sh), without reyos-update-channel, which can
+# move the whole system to a newer Arch snapshot.
+APPS=" reyos-browser reyos-calamares reyos-calamares-core reyos-connect
+ reyos-control-center reyos-control-center-engine reyos-control-center-gui
+ reyos-device-preview reyos-distrobox-gui reyos-file-explorer reyos-icons
+ reyos-installer-engine reyos-looks reyos-package-manager reyos-reader
+ reyos-remote reyos-screenshot reyos-shortcuts-cheatsheet reyos-term reyos-terminal
+ reyos-themes reyos-update-notifier reyos-wallpapers reyos-welcome "
+APPS=${APPS//$'\n'/}
 INHIBIT_WHY="Installing updates. The computer can restart when they're done."
 
 usage() {
@@ -26,6 +36,7 @@ Usage: reyos-channel [status]
        reyos-channel stable [--yes]    switch to the tested Arch snapshot (default)
        reyos-channel rolling [--yes]   switch to Arch's live mirrors
        reyos-channel upgrade [--yes]   install updates for the current channel
+       reyos-channel apps [--yes]      update only the installed ReyOS apps
        reyos-channel install [--yes] PKG...
                                        install packages together with the
                                        channel's updates (never a partial upgrade)
@@ -249,13 +260,53 @@ install_pkgs() {
     fi
 }
 
+# Only ReyOS apps. Reads the list of ReyOS's repository and leaves Arch's lists
+# as they are, so they keep matching the installed system. When an app needs
+# anything that isn't ReyOS's, nothing is changed: installing that alone would
+# be a partial upgrade.
+apps() {
+    need_root apps
+    local yes=$1 opts=() conf out line pkgs=() rc=0 name other
+    if [ "$yes" = 1 ]; then opts=(--noconfirm); fi
+    conf=$(mktemp)
+    # shellcheck disable=SC2064
+    trap "rm -f -- '$conf'" EXIT
+    awk '/^[[:space:]]*\[/ { keep = /^[[:space:]]*\[(options|reyos-local)\][[:space:]]*$/ } keep' "$PACMAN_CONF" > "$conf"
+    if ! grep -q '^[[:space:]]*\[reyos-local\]' "$conf"; then
+        echo "reyos-channel: $PACMAN_CONF has no [reyos-local] repository" >&2
+        return 1
+    fi
+    pacman --config "$conf" -Sy
+    # "name old -> new", with "[ignored]" behind packages in IgnorePkg. pacman
+    # also returns 1 when there is no update.
+    out=$(LC_ALL=C pacman --config "$conf" -Qu) || [ -z "$out" ] || return 1
+    while read -r name line; do
+        if [[ $name == reyos-* && $APPS == *" $name "* && $line != *"[ignored]"* ]]; then
+            pkgs+=("reyos-local/$name")
+        fi
+    done <<< "$out"
+    if [ ${#pkgs[@]} -eq 0 ]; then
+        echo ":: The ReyOS apps are up to date."
+        return 0
+    fi
+    out=$(LC_ALL=C pacman -S --print --print-format '%r/%n' --noconfirm "${pkgs[@]}" 2>&1) || rc=$?
+    other=$(grep -v '^reyos-local/reyos-' <<< "$out" || true)
+    if [ "$rc" -ne 0 ] || [ -n "$other" ] || grep -qx 'reyos-local/reyos-update-channel' <<< "$out"; then
+        printf '%s\n' "$other"
+        echo ":: These ReyOS apps need the system's other updates too: nothing was changed."
+        echo "   Install all updates instead."
+        return 3
+    fi
+    pacman -S --needed "${opts[@]}" "${pkgs[@]}"
+}
+
 yes=0
 if [ "${2:-}" = "--yes" ]; then yes=1; fi
 
 # Unattended updates (--yes: Control Center, Welcome, System Tools) run as a
 # system service. Interactive ones stay in the terminal for pacman's prompts.
 case "${1:-}" in
-    upgrade|install|stable|rolling)
+    upgrade|apps|install|stable|rolling)
         if [ "$yes" = 1 ] && ! protected && can_protect; then
             need_root "$1"
             rc=0
@@ -269,6 +320,7 @@ case "${1:-status}" in
         if [ "$(channel)" = stable ]; then echo "stable $(snapshot)"; else echo rolling; fi ;;
     stable|rolling) switch_to "$1" "$yes" ;;
     upgrade) upgrade "$yes" ;;
+    apps) apps "$yes" ;;
     install)
         shift
         if [ "${1:-}" = "--yes" ]; then shift; else yes=0; fi

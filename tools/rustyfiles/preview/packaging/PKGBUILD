@@ -1,7 +1,7 @@
 # In the ReyOS repository since 2026-12-19 (owner approved); installed through reyos-kde-customization.
 # Kept out of the crate folder: makepkg uses ./src as scratch space and -c/-C delete it.
 pkgname=reyos-file-explorer
-pkgver=0.5.0
+pkgver=0.5.1
 pkgrel=1
 pkgdesc='ReyOS File Explorer, a fast file manager (based on RustyFiles)'
 # Was the Box test package; upgrading replaces it.
