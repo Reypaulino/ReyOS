@@ -1,4 +1,4 @@
-ReyRemote 0.2.2 developer preview
+ReyOS Remote 0.2.3
 
 Dashboard and build scripts under MPL-2.0. Complete dashboard source
 is included in ../source/. See LICENSE-MPL-2.0. Dependency license
@@ -7,7 +7,7 @@ notices are under rust-dependencies/ and versions are in Cargo.lock.
 Bundled RustDesk 1.5.5, unmodified user-mode components, AGPL-3.0.
 Copyright RustDesk contributors. See LICENSE-AGPL-3.0. Flutter
 notices are preserved in ../engine/data/flutter_assets/NOTICES.Z.
-ReyRemote is an independent project. RustDesk does not endorse it.
+ReyOS Remote is an independent project. RustDesk does not endorse it.
 
 Free access to the corresponding RustDesk source, submodule references,
 Linux build scripts and CI recipes is provided at

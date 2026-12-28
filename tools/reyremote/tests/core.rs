@@ -271,3 +271,18 @@ fn local_id_native_and_flatpak_use_only_get_id() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn screen_approval_is_read_for_this_app_only() {
+    let reply = br#"{"type":"a{sas}v","data":[{"com.rustdesk.RustDesk":["yes"],"com.reyos.Remote":["no"]},{"type":"y","data":0}]}"#;
+    assert!(reyremote::parse_screen_approval(
+        reply,
+        "com.rustdesk.RustDesk"
+    ));
+    assert!(!reyremote::parse_screen_approval(reply, "com.reyos.Remote"));
+    assert!(!reyremote::parse_screen_approval(reply, "other"));
+    assert!(!reyremote::parse_screen_approval(
+        b"not json",
+        "com.reyos.Remote"
+    ));
+}

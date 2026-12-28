@@ -1,6 +1,6 @@
 [Desktop Entry]
-Name=ReyRemote
-Comment=Connect to computers or receive support with the included RustDesk host
+Name=ReyOS Remote
+Comment=Control another computer, or share this one
 Exec=reyremote
 Icon=reyremote
 Terminal=false

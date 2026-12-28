@@ -1,4 +1,4 @@
-# ReyRemote 0.2.2 • Linux x86-64 preview
+# ReyOS Remote 0.2.3 • Linux x86-64
 
 > Development branch: see [v0.3 handoff](CLAUDE_HANDOFF_V0.3.md) for native Rust engine, ReyConnect and private connectivity. The runtime described below is still the 0.2.x baseline.
 
@@ -14,9 +14,9 @@ sha256sum --check --quiet MANIFEST.sha256
 ./reyremote
 ```
 
-Optional menu installation: run `bash install.sh` there as your normal user. Open **ReyRemote Preview** from KDE. The installation lives at `~/.local/opt/reyremote-0.2.2` and keeps earlier dashboard installations separate. No root privileges, startup service, or firewall changes. Launching the dashboard reads the existing local ID. A blank ID on first run is normal until the host registers.
+Optional menu installation: run `bash install.sh` there as your normal user. Open **ReyOS Remote** from KDE. The installation lives at `~/.local/opt/reyremote-0.2.3` and keeps earlier dashboard installations separate. No root privileges, startup service, or firewall changes. Launching the dashboard reads the existing local ID. A blank ID on first run is normal until the host registers.
 
-Requirements: Linux x86-64 with glibc 2.39 or newer, GTK 3, libX11/XCB, XTest, libxkbcommon, systemd runtime libraries, OpenGL, PulseAudio-compatible libraries, GStreamer base plugins, and the usual RustDesk Linux runtime dependencies. On KDE Wayland use a logged-in session with PipeWire, the GStreamer PipeWire plugin and KDE desktop portal. The archive is not an ARM desktop build.
+Requirements: Linux x86-64 with glibc 2.43 or newer, GTK 3, libX11/XCB, XTest, libxkbcommon, systemd runtime libraries, OpenGL, PulseAudio-compatible libraries, GStreamer base plugins, and the usual RustDesk Linux runtime dependencies. On KDE Wayland use a logged-in session with PipeWire, the GStreamer PipeWire plugin and KDE desktop portal. The archive is not an ARM desktop build.
 
 ## Receive support from your iPhone or a browser
 
@@ -45,6 +45,6 @@ bash packaging/build-portable.sh
 
 The script verifies the pinned official Debian asset before extraction, then packages the runtime without running any Debian installation scripts. To use an already downloaded asset, set REYREMOTE_DEB to its absolute path. The normal build without the portable feature retains legacy native/Flatpak detection for developers. The portable build never falls back to a system client. See packaging/SOURCES.txt for upstream source and licensing.
 
-## Remove the preview
+## Remove it
 
-Quit both windows. Remove the versioned application folder, the reyremote-preview.desktop application entry and the reyremote-preview*.svg scalable icons from your user data directory. Existing shortcut data at `~/.config/reyremote` and the RustDesk profile are deliberately retained. Keep any existing credentials private.
+Quit both windows. Remove the versioned application folder, the com.reyos.Remote.desktop application entry and the com.reyos.Remote.svg icon from your user data directory. Existing shortcut data at `~/.config/reyremote` and the RustDesk profile are deliberately retained. Keep any existing credentials private.

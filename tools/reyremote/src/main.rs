@@ -16,7 +16,7 @@ const LINE: Color32 = Color32::from_rgb(51, 55, 63);
 
 // Must match the name of the installed .desktop file: Wayland takes the taskbar and
 // title bar icon from there.
-const APP_ID: &str = "reyremote-preview";
+const APP_ID: &str = "com.reyos.Remote";
 // Rendered from assets/reyremote.svg: rsvg-convert -w 256 -h 256
 const LOGO: &[u8] = include_bytes!("../assets/reyremote.png");
 
@@ -67,6 +67,8 @@ struct App {
     messages: Vec<(bool, String)>,
     children: Vec<Child>,
     diagnostic: Vec<(String, String)>,
+    /// KDE lets this app share the screen without asking. None: not known.
+    screen_approval: Option<bool>,
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -85,6 +87,7 @@ impl App {
         };
         let mut app = Self::from_store(&cc.egui_ctx, path, store, storage_issue);
         app.refresh_own_id(&cc.egui_ctx);
+        app.screen_approval = reyremote::screen_approval(APP_ID);
         app
     }
     fn from_store(
@@ -139,6 +142,7 @@ impl App {
             messages: vec![],
             children: vec![],
             diagnostic: reyremote::diagnostics(),
+            screen_approval: None,
         }
     }
     fn message(&mut self, ok: bool, msg: impl Into<String>) {
@@ -332,10 +336,10 @@ impl App {
         ui.image((self.logo.id(), Vec2::splat(112.)));
         heading(
             ui,
-            concat!("ReyRemote ", env!("CARGO_PKG_VERSION")),
-            "Remote desktop for ReyOS. Linux preview.",
+            concat!("ReyOS Remote ", env!("CARGO_PKG_VERSION")),
+            "Remote desktop for ReyOS.",
         );
-        ui.label("The ReyRemote dashboard is licensed under MPL-2.0.");
+        ui.label("The ReyOS Remote dashboard is licensed under MPL-2.0.");
         ui.label(format!(
             "The portable version includes RustDesk {}, unmodified, licensed under AGPL-3.0. RustDesk makes the connection and shows its own windows and tray icon.",
             reyremote::ENGINE_VERSION
@@ -365,7 +369,28 @@ impl App {
                 if ui.button("Open host window").clicked(){self.start_host(ui.ctx());}
             });
         }
-        ui.label("The portable package does not install a boot service. Stay logged in and approve screen sharing when KDE asks.");
+        if let Some(on) = self.screen_approval {
+            egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE)).corner_radius(10.).inner_margin(egui::Margin::same(16)).show(ui,|ui|{
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new("Remember screen approval").strong().size(18.));
+                ui.label("KDE asks on this PC each time before its screen is shared. When remembered, it only shows a notification. Someone with your ID and permanent password can then connect while you are away and logged in, so use a strong password.");
+                // The box has the card's own color otherwise.
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, MUTED);
+                let mut remember = on;
+                if ui.checkbox(&mut remember, "Don’t ask again on this PC").changed() {
+                    match reyremote::set_screen_approval(APP_ID, remember) {
+                        Ok(()) => self.message(true, if remember {
+                            "Screen approval remembered. Turn it off here at any time."
+                        } else {
+                            "KDE asks again before the screen is shared."
+                        }),
+                        Err(e) => self.message(false, e),
+                    }
+                    self.screen_approval = reyremote::screen_approval(APP_ID);
+                }
+            });
+        }
+        ui.label("The portable package does not install a boot service. Stay logged in, and keep the host running: quitting RustDesk stops access to this PC.");
     }
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_own_id();
@@ -676,10 +701,10 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.image((self.logo.id(), Vec2::splat(34.)));
-                    ui.label(RichText::new("ReyRemote").size(22.).strong());
+                    ui.label(RichText::new("ReyOS Remote").size(18.).strong());
                 });
                 ui.label(
-                    RichText::new("ReyOS  /  Remote access")
+                    RichText::new("Control and share computers")
                         .color(MUTED)
                         .small(),
                 );
@@ -693,13 +718,9 @@ impl App {
                 self.nav(ui, "About", View::About);
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new(concat!(
-                            "v",
-                            env!("CARGO_PKG_VERSION"),
-                            "  •  Linux preview"
-                        ))
-                        .color(MUTED)
-                        .small(),
+                        RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .color(MUTED)
+                            .small(),
                     );
                     ui.separator();
                     ui.label(RichText::new("Powered by RustDesk").color(MUTED).small());
@@ -809,13 +830,13 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1030., 700.])
             .with_min_inner_size([850., 540.])
-            .with_title("ReyRemote")
+            .with_title("ReyOS Remote")
             .with_app_id(APP_ID)
             .with_icon(logo()),
         ..Default::default()
     };
     eframe::run_native(
-        "ReyRemote",
+        "ReyOS Remote",
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )

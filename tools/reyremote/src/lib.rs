@@ -166,7 +166,7 @@ impl Store {
                     thread::sleep(Duration::from_millis(20))
                 }
                 fs::TryLockError::WouldBlock => {
-                    return Err("Another ReyRemote window is busy saving. Try again.".into())
+                    return Err("Another ReyOS Remote window is busy saving. Try again.".into())
                 }
                 fs::TryLockError::Error(e) => return Err(failed(e)),
             }
@@ -484,7 +484,7 @@ pub fn verify_bundle() -> Result<String, String> {
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("Application folder missing")?;
     let engine =
-        bundled_engine(dir).ok_or("Incomplete ReyRemote package. Extract the whole archive.")?;
+        bundled_engine(dir).ok_or("Incomplete ReyOS Remote package. Extract the whole archive.")?;
     let mut cmd = engine.command();
     cmd.arg("--version");
     let result = read_command_output(cmd, Duration::from_secs(10))?;
@@ -492,7 +492,7 @@ pub fn verify_bundle() -> Result<String, String> {
         return Err("Unexpected engine version".into());
     }
     Ok(format!(
-        "ReyRemote {} / bundled RustDesk {} ready",
+        "ReyOS Remote {} / bundled RustDesk {} ready",
         env!("CARGO_PKG_VERSION"),
         ENGINE_VERSION
     ))
@@ -548,7 +548,8 @@ pub const ID_NOT_CONFIRMED: &str =
 /// the ID of another RustDesk on this computer. The server refuses that one and
 /// RustDesk picks a new ID; until then the first one must not be shown.
 pub fn local_id() -> Result<String, String> {
-    let engine = find_engine().ok_or("Missing engine. Extract the complete ReyRemote package.")?;
+    let engine =
+        find_engine().ok_or("Missing engine. Extract the complete ReyOS Remote package.")?;
     // Before and after, in case RustDesk changes its ID in between.
     if !confirmed_by_server(&engine)? {
         return Err(ID_NOT_CONFIRMED.into());
@@ -597,7 +598,8 @@ pub fn local_id_with(engine: &Engine) -> Result<String, String> {
 }
 /// Open RustDesk's own UI for incoming permissions and temporary password.
 pub fn open_rustdesk() -> Result<Child, String> {
-    let engine = find_engine().ok_or("Missing engine. Extract the complete ReyRemote package.")?;
+    let engine =
+        find_engine().ok_or("Missing engine. Extract the complete ReyOS Remote package.")?;
     engine
         .command()
         .stdin(Stdio::null())
@@ -608,7 +610,8 @@ pub fn open_rustdesk() -> Result<Child, String> {
 }
 
 pub fn launch(target: &Target, mode: Mode) -> Result<Child, String> {
-    let engine = find_engine().ok_or("Missing engine. Extract the complete ReyRemote package.")?;
+    let engine =
+        find_engine().ok_or("Missing engine. Extract the complete ReyOS Remote package.")?;
     launch_with(&engine, target, mode)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -633,6 +636,57 @@ pub fn launch_with(engine: &Engine, target: &Target, mode: Mode) -> Result<Child
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())
+}
+const PERMISSIONS: [&str; 3] = [
+    "org.freedesktop.impl.portal.PermissionStore",
+    "/org/freedesktop/impl/portal/PermissionStore",
+    "org.freedesktop.impl.portal.PermissionStore",
+];
+fn permission_store(method: &[&str]) -> Result<Vec<u8>, String> {
+    let busctl = find_program("busctl").ok_or("busctl is missing")?;
+    let mut args = vec!["--user", "--json=short", "--timeout=2", "call"];
+    args.extend(PERMISSIONS);
+    args.extend(method);
+    read_command(&busctl, &args, Duration::from_secs(3))
+}
+/// Whether the answer to a `Lookup` lets `app` share without asking.
+pub fn parse_screen_approval(reply: &[u8], app: &str) -> bool {
+    let reply: serde_json::Value = serde_json::from_slice(reply).unwrap_or_default();
+    reply["data"][0][app]
+        .as_array()
+        .is_some_and(|list| list.iter().any(|p| p == "yes"))
+}
+/// KDE's own list of apps that may share and control the screen without its question
+/// (`isAppMegaAuthorized` in xdg-desktop-portal-kde). None on other desktops.
+pub fn screen_approval(app: &str) -> Option<bool> {
+    let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if !desktop.split(':').any(|d| d == "KDE") || find_program("busctl").is_none() {
+        return None;
+    }
+    // An error is also the answer when nothing was ever saved.
+    let reply = permission_store(&["Lookup", "ss", "kde-authorized", "remote-desktop"]);
+    Some(reply.is_ok_and(|r| parse_screen_approval(&r, app)))
+}
+/// Changes the entry of `app` only.
+pub fn set_screen_approval(app: &str, remember: bool) -> Result<(), String> {
+    let table = ["kde-authorized", "remote-desktop"];
+    let result = if remember {
+        permission_store(&[
+            "SetPermission",
+            "sbssas",
+            table[0],
+            "true",
+            table[1],
+            app,
+            "1",
+            "yes",
+        ])
+    } else {
+        permission_store(&["DeletePermission", "sss", table[0], table[1], app])
+    };
+    result
+        .map(|_| ())
+        .map_err(|e| format!("KDE's setting could not be changed: {e}"))
 }
 pub fn diagnostics() -> Vec<(String, String)> {
     let session = env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| {
