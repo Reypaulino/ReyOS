@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     net::Ipv4Addr,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -399,6 +399,20 @@ impl Engine {
             Self::Flatpak(_) => "Installed (Flatpak)",
         }
     }
+    /// RustDesk's own settings file for this kind of installation.
+    fn config_file(&self) -> Option<PathBuf> {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
+        let config = match self {
+            Self::Flatpak(_) => home?.join(".var/app").join(FLATPAK_APP).join("config"),
+            _ => env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .or_else(|| home.map(|p| p.join(".config")))?,
+        };
+        Some(config.join("rustdesk/RustDesk.toml"))
+    }
     fn command(&self) -> Command {
         match self {
             Self::Bundled(program) => {
@@ -526,10 +540,55 @@ fn parse_local_id(bytes: &[u8]) -> Result<String, String> {
         _ => Err("Start receiving access and wait for the host to register, then refresh.".into()),
     }
 }
-/// Read the existing RustDesk ID from the same engine used to open sessions.
+pub const ID_NOT_CONFIRMED: &str =
+    "No confirmed ID yet. Open the host window and wait for its Ready status.";
+/// The RustDesk ID, once the ID server has accepted it.
+///
+/// A new RustDesk profile starts with an ID made from the machine, so it can be
+/// the ID of another RustDesk on this computer. The server refuses that one and
+/// RustDesk picks a new ID; until then the first one must not be shown.
 pub fn local_id() -> Result<String, String> {
     let engine = find_engine().ok_or("Missing engine. Extract the complete ReyRemote package.")?;
-    local_id_with(&engine)
+    // Before and after, in case RustDesk changes its ID in between.
+    if !confirmed_by_server(&engine)? {
+        return Err(ID_NOT_CONFIRMED.into());
+    }
+    let id = local_id_with(&engine)?;
+    if !confirmed_by_server(&engine)? {
+        return Err(ID_NOT_CONFIRMED.into());
+    }
+    Ok(id)
+}
+fn confirmed_by_server(engine: &Engine) -> Result<bool, String> {
+    let path = engine
+        .config_file()
+        .ok_or("No user configuration directory")?;
+    match fs::File::open(path) {
+        Ok(file) => id_confirmed(io::BufReader::new(file.take(MAX_JSON as u64))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false), // never started
+        Err(e) => Err(e),
+    }
+    .map_err(|e| format!("Could not read RustDesk's settings: {e}"))
+}
+/// Looks for RustDesk's top-level `key_confirmed = true`. Nothing else in the
+/// file (it also holds keys) is kept.
+pub fn id_confirmed(config: impl BufRead) -> io::Result<bool> {
+    for line in config.lines() {
+        let line = line?;
+        // The first [section]. Lines of a multi-line list also start with "[".
+        if line
+            .strip_prefix('[')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+        {
+            break;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "key_confirmed" {
+                return Ok(value.trim() == "true");
+            }
+        }
+    }
+    Ok(false)
 }
 pub fn local_id_with(engine: &Engine) -> Result<String, String> {
     let mut command = engine.command();

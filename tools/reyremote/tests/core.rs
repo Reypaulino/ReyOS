@@ -208,6 +208,26 @@ fn bounded_command_timeout_and_errors() {
     assert!(t.elapsed() < Duration::from_secs(2));
 }
 
+#[test]
+fn only_a_confirmed_id_counts() {
+    use reyremote::id_confirmed;
+    assert!(id_confirmed(
+        "enc_id = 'x'\nkey_confirmed = true\n\n[keys_confirmed]\nrs-ny = true\n".as_bytes()
+    )
+    .unwrap());
+    let list =
+        "enc_id = 'x'\nkey_pair = [\n    [\n    1,\n],\n[\n    2,\n],\n]\nkey_confirmed = true\n";
+    assert!(id_confirmed(list.as_bytes()).unwrap());
+    for no in [
+        "",
+        "key_confirmed = false\n[keys_confirmed]\nrs-ny = true\n",
+        "[other]\nkey_confirmed = true\n",
+        "not_key_confirmed = true\n",
+    ] {
+        assert!(!id_confirmed(no.as_bytes()).unwrap(), "{no}");
+    }
+    assert!(id_confirmed(&b"\xff\n"[..]).is_err()); // unreadable is not "not confirmed"
+}
 #[cfg(unix)]
 #[test]
 fn local_id_native_and_flatpak_use_only_get_id() {

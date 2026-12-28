@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 [[ $(uname -sm) == "Linux x86_64" ]] || { echo "Requires Linux x86_64" >&2; exit 1; }
-version=0.2.0
+version=0.2.1
 engine=1.5.5
 sha=351ad84e10042e061170287ef5332c9fd8d2c8a41596441ea1fefbc452f4f26f
 work=$(mktemp -d)

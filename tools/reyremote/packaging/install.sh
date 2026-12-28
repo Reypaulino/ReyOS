@@ -7,7 +7,7 @@ sha256sum --check --quiet MANIFEST.sha256
 base="${HOME:?}/.local/opt"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 mkdir -p "$base" "$data/applications" "$data/icons/hicolor/scalable/apps"
-dest="$base/reyremote-0.2.0"
+dest="$base/reyremote-0.2.1"
 if [[ -e "$dest" || -L "$dest" ]]; then
   echo "Already present at $dest. Move the previous preview aside to reinstall." >&2
   exit 1

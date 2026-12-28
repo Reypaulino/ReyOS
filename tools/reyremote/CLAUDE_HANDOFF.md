@@ -25,8 +25,8 @@ Archive SHA-256: 37296f1b1b99342ee23d26e8ba345764da255fefda54485063a1afb6a8d8f6c
 ## v0.2.0 results (Claude, 2026-12-28, ReyOS laptop)
 
 Task: ReyRemote 0.2 acceptance. Owner: Claude. Reviewer: Codex. Status:
-**step 1 passed; waiting for the owner's iPhone test on Wayland.** Installed for
-the owner's user on the laptop 2026-12-28. Not merged, published or deployed.
+**passed: the owner connected from the iPhone to the Wayland desktop
+(2026-12-28).** 0.2.1 installed for the owner's user on the laptop 2026-12-28. Not merged, published or deployed.
 
 Passed: 13 tests, clippy, fmt, portable build from the pinned package,
 packaging/smoke.sh. No missing linked libraries on ReyOS. Live, two clean
@@ -44,12 +44,18 @@ then a real Wayland test; a ReyOS package would depend on both.
 Owner's decision: the ReyOS package must depend on `gst-plugin-pipewire`, so
 users never install it by hand.
 
-**Bug to fix next:** RustDesk derives its first ID from the machine, so beside an
-existing RustDesk (Flathub) both start with the same ID. The server refuses the
-second (`UUID_MISMATCH`) and the host picks a new one. Until then the dashboard
-shows the other RustDesk's ID, and it stops reading after the first answer. Keep
-re-reading for the whole registration window and don't show an ID as usable
-before `key_confirmed`. On the laptop both ended with different, confirmed IDs.
+**0.2.1, first-ID bug fixed:** RustDesk derives its first ID from the machine, so
+beside an existing RustDesk both start with the same ID; the server refuses the
+second (`UUID_MISMATCH`) and the host picks a new one. The dashboard showed the
+refused ID. Now an ID is shown only once RustDesk's settings say
+`key_confirmed = true` (only that line is used), and it is read again for the
+whole 32 s after the host is opened. Reproduced with two containers sharing a
+MAC address: "Waiting for host", then the same ID as the host window. 14 tests,
+Codex SHIP.
+
+Next: ReyOS package (depends on `gst-plugin-pipewire`; `libxdo` for X11), start
+at login, file copy test, one host instead of two on a computer with the
+Flathub app.
 
 Fixed after Codex's review: folder names with `:`, `;` or `$` are refused
 (library path); a tracking error no longer ends the host; an ID read before the
@@ -61,7 +67,7 @@ the ports for Docker (binding to the Tailscale address alone isn't enough).
 Open, before the archive is shared: host the complete RustDesk source
 ourselves or confirm it stays available (AGPL section 6).
 
-Not tested: Wayland, iPhone, web viewer, file copy, approval/rejection, relay.
+Not tested: web viewer, file copy, approval/rejection, relay.
 
 # Claude handoff — ReyRemote v0.1 (2026-12-27)
 

@@ -1,4 +1,4 @@
-# ReyRemote 0.2.0 • Linux x86-64 preview
+# ReyRemote 0.2.1 • Linux x86-64 preview
 
 The portable folder includes the native Rust dashboard, the unmodified RustDesk 1.5.5 user-mode host and viewer, a menu installer, licenses and source information. A separate RustDesk or Flatpak installation is unnecessary. This is a packaged integration. Session, password and incoming approval windows still display RustDesk branding.
 
@@ -12,7 +12,7 @@ sha256sum --check --quiet MANIFEST.sha256
 ./reyremote
 ```
 
-Optional menu installation: run `bash install.sh` there as your normal user. Open **ReyRemote Preview** from KDE. The installation lives at `~/.local/opt/reyremote-0.2.0` and keeps earlier dashboard installations separate. No root privileges, startup service, or firewall changes. Launching the dashboard reads the existing local ID. A blank ID on first run is normal until the host registers.
+Optional menu installation: run `bash install.sh` there as your normal user. Open **ReyRemote Preview** from KDE. The installation lives at `~/.local/opt/reyremote-0.2.1` and keeps earlier dashboard installations separate. No root privileges, startup service, or firewall changes. Launching the dashboard reads the existing local ID. A blank ID on first run is normal until the host registers.
 
 Requirements: Linux x86-64 with glibc 2.39 or newer, GTK 3, libX11/XCB, XTest, libxkbcommon, systemd runtime libraries, OpenGL, PulseAudio-compatible libraries, GStreamer base plugins, and the usual RustDesk Linux runtime dependencies. On KDE Wayland use a logged-in session with PipeWire, the GStreamer PipeWire plugin and KDE desktop portal. The archive is not an ARM desktop build.
 

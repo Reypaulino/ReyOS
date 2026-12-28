@@ -210,8 +210,10 @@ impl App {
         if self.own_id_request.is_some() {
             return;
         }
-        self.own_id = None;
-        self.own_id_note = "Reading your RustDesk ID…".into();
+        // The shown ID stays while it is read again, and goes if that fails.
+        if self.own_id.is_none() && self.register_until.is_none() {
+            self.own_id_note = "Reading your RustDesk ID…".into();
+        }
         let (tx, rx) = mpsc::channel();
         self.own_id_request = Some(rx);
         let ctx = ctx.clone();
@@ -230,7 +232,12 @@ impl App {
             }
             Some(Ok(Err(err))) => {
                 self.own_id = None;
-                self.own_id_note = err;
+                self.own_id_note =
+                    if self.register_until.is_some() && err == reyremote::ID_NOT_CONFIRMED {
+                        "Waiting for the host to register…".into()
+                    } else {
+                        err
+                    };
                 self.own_id_request = None;
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
@@ -327,8 +334,13 @@ impl App {
         self.poll_own_id();
         if let Some(at) = self.retry_id_at {
             let now = std::time::Instant::now();
-            if self.own_id.is_some() || self.register_until.is_none_or(|end| now >= end) {
+            // Keeps reading for the whole time: the host may still change its ID.
+            if self.register_until.is_none_or(|end| now >= end) {
                 self.retry_id_at = None;
+                self.register_until = None;
+                if self.own_id.is_none() && self.own_id_request.is_none() {
+                    self.refresh_own_id(ctx); // says why there is still no ID
+                }
             } else if now >= at && self.own_id_request.is_none() {
                 self.retry_id_at = Some(now + Duration::from_secs(3));
                 self.refresh_own_id(ctx);
@@ -640,7 +652,7 @@ impl App {
                 self.nav(ui, "Diagnostics", View::Diagnostics);
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("v0.2.0  •  Linux preview")
+                        RichText::new("v0.2.1  •  Linux preview")
                             .color(MUTED)
                             .small(),
                     );
