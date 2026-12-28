@@ -1,4 +1,4 @@
-# ReyRemote — 0.1.0 developer preview
+# ReyRemote — 0.1.1 developer preview
 
 A separate native Rust desktop launcher for ReyOS and other Linux desktops.
 The first milestone improves the device-management and connection experience
@@ -37,10 +37,16 @@ menu hasn't refreshed. To uninstall, remove the launcher executable, its
 desktop entry and icon under your user-local data directory. Saved devices
 remain until you intentionally remove the config file.
 
-## What works in v0.1
+## What works in v0.1.1
 
 - Devices, favorites, groups, search, add/remove, persistent recent request
   indicator, direct connection and file-transfer shortcuts.
+- Receive remote support: the dashboard reads the existing local RustDesk ID
+  via the native or Flatpak CLI, displays it, and offers Copy ID and Refresh.
+  The Security screen explains temporary/permanent passwords and approvals.
+  Open RustDesk for actual password setup and permission changes.
+  An ID is not proof that the host is reachable, and no separate ID service
+  or credentials are created or stored by ReyRemote.
 - Quick connect using a RustDesk ID or private IPv4 address. This preview
   accepts IDs of 6–32 ASCII alphanumerics, hyphen and underscore, containing
   at least one digit, beginning with an alphanumeric. No URLs, custom

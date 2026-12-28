@@ -304,8 +304,13 @@ pub fn parse_tailnet(bytes: &[u8]) -> Result<Vec<Peer>, String> {
 
 /// Bounded local child process. No shell, no login, no remote settings changes.
 pub fn read_command(program: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args);
+    read_command_output(command, timeout)
+}
+
+fn read_command_output(mut command: Command, timeout: Duration) -> Result<Vec<u8>, String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -441,6 +446,43 @@ pub fn find_engine() -> Option<Engine> {
         &installations,
     )
 }
+/// Interpret the ID response only, never echo unrecognized command output.
+fn parse_local_id(bytes: &[u8]) -> Result<String, String> {
+    let id = std::str::from_utf8(bytes)
+        .map_err(|_| "RustDesk returned an invalid ID")?
+        .trim();
+    // A single valid ID is expected. Reject spaces, other lines, IP addresses,
+    // and messages instead of treating arbitrary CLI output as a device ID.
+    match Target::parse(id) {
+        Ok(Target::RustDeskId(parsed)) if parsed == id && !id.bytes().all(|b| b == b'0') => {
+            Ok(parsed)
+        }
+        _ => Err("No valid ID returned. Open RustDesk, check its ID, and refresh.".into()),
+    }
+}
+/// Read the existing RustDesk ID from the same engine used to open sessions.
+pub fn local_id() -> Result<String, String> {
+    let engine =
+        find_engine().ok_or("RustDesk is not installed. Install or open RustDesk first.")?;
+    local_id_with(&engine)
+}
+pub fn local_id_with(engine: &Engine) -> Result<String, String> {
+    let mut command = engine.command();
+    command.arg("--get-id");
+    parse_local_id(&read_command_output(command, Duration::from_secs(8))?)
+}
+/// Open RustDesk's own UI for incoming permissions and temporary password.
+pub fn open_rustdesk() -> Result<Child, String> {
+    let engine = find_engine().ok_or("RustDesk is not installed")?;
+    engine
+        .command()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+
 pub fn launch(target: &Target, mode: Mode) -> Result<Child, String> {
     let engine = find_engine().ok_or("RustDesk is not installed (no program or Flatpak found)")?;
     launch_with(&engine, target, mode)

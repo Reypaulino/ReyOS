@@ -207,3 +207,47 @@ fn bounded_command_timeout_and_errors() {
     assert!(read_command(Path::new("/bin/sleep"), &["4"], Duration::from_millis(80)).is_err());
     assert!(t.elapsed() < Duration::from_secs(2));
 }
+
+#[cfg(unix)]
+#[test]
+fn local_id_native_and_flatpak_use_only_get_id() {
+    use reyremote::local_id_with;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("local-id");
+    let native = dir.join("rustdesk");
+    let flatpak = dir.join("flatpak");
+    fs::write(
+        &native,
+        "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --get-id ] || exit 17\nprintf '123456789\\n'\n",
+    )
+    .unwrap();
+    fs::write(&flatpak, "#!/bin/sh\n[ \"$#\" = 3 ] && [ \"$1\" = run ] && [ \"$2\" = com.rustdesk.RustDesk ] && [ \"$3\" = --get-id ] || exit 17\nprintf '987654321\\n'\n").unwrap();
+    for p in [&native, &flatpak] {
+        fs::set_permissions(p, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(
+        local_id_with(&Engine::Native(native.clone())).unwrap(),
+        "123456789"
+    );
+    assert_eq!(
+        local_id_with(&Engine::Flatpak(flatpak)).unwrap(),
+        "987654321"
+    );
+    for bad in [
+        "",
+        "0",
+        "000000000",
+        "192.168.1.2",
+        "123 456789",
+        "--password",
+        "123456789\\n987654321",
+        "not found",
+    ] {
+        fs::write(&native, format!("#!/bin/sh\nprintf '%b\\n' '{}'\n", bad)).unwrap();
+        assert!(
+            local_id_with(&Engine::Native(native.clone())).is_err(),
+            "{bad}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -126,3 +126,40 @@ RustDesk bugs before proposing a targeted patch.
 
 Report changed files, pass/fail evidence, remaining bugs and next action.
 Do not proceed into a stable update or new ISO automatically.
+
+## v0.1.1 follow-up — receive access and password setup
+
+User clarified that the app should show its own ID like RustDesk, include
+password settings, and asked whether RustDesk needs to be separately
+installed. The currently implemented launcher **still requires RustDesk**.
+Do not present it as a standalone remote-access app.
+
+- Dashboard reads the existing RustDesk local ID on startup and refresh via
+  `rustdesk --get-id` or `flatpak run com.rustdesk.RustDesk --get-id`.
+  Copy ID uses the clipboard only on explicit request. The ID is not
+  persisted or evidence of host reachability. No new ID service is created.
+- Security screen explains temporary/permanent passwords and approvals.
+  Actual settings and password entry remain in RustDesk's own window,
+  opened by the explicit Open RustDesk button. Do not expose any password
+  through argv, logs, files, or insecure IPC. No authentication change
+  is performed by ReyRemote.
+- Verified: 11 automated tests (including native/Flatpak mock ID commands,
+  malformed replies, and all five views rendered headlessly), Clippy with
+  warnings denied, and debug build. Headless UI preview used sample IDs.
+  Real Flatpak ID retrieval and actual incoming connection/password setting
+  still require testing on the ReyOS laptop. Existing Claude fixes retained.
+
+### Next scope if owner confirms standalone requirements
+
+Design the standalone ReyRemote application as its own installable package,
+with the RustDesk engine built/bundled under the applicable AGPL-3.0 terms,
+not a user-installed graphical client prerequisite. Keep an independently
+licensed fork with upstream source and corresponding-source/build
+compliance. Review the official host/client APIs and licensing before
+incorporating them. Provide a persistent unique device ID, actual in-app
+temporary/permanent password controls via secure in-process APIs, host
+lifecycle and incoming consent, session UI, and safe startup defaults.
+An own ID/relay service may be deployed separately on the private Pi 5
+tailnet after user approval; no service or network policy changes yet.
+Validate with a clean ReyOS machine where RustDesk is not installed. Keep
+this launcher preview separate, no stable merge or ISO change.

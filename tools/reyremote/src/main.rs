@@ -25,6 +25,7 @@ enum View {
     Devices,
     Favorites,
     Tailnet,
+    Security,
     Diagnostics,
 }
 struct Editor {
@@ -41,6 +42,9 @@ struct App {
     storage_issue: Option<String>,
     query: String,
     quick: String,
+    own_id: Option<String>,
+    own_id_note: String,
+    own_id_request: Option<Receiver<Result<String, String>>>,
     editor: Option<Editor>,
     delete: Option<Target>,
     peers: Vec<Peer>,
@@ -68,7 +72,9 @@ impl App {
             },
             Err(e) => (None, Store::default(), Some(e.to_string())),
         };
-        Self::from_store(&cc.egui_ctx, path, store, storage_issue)
+        let mut app = Self::from_store(&cc.egui_ctx, path, store, storage_issue);
+        app.refresh_own_id(&cc.egui_ctx);
+        app
     }
     fn from_store(
         ctx: &egui::Context,
@@ -97,6 +103,9 @@ impl App {
             storage_issue,
             query: String::new(),
             quick: String::new(),
+            own_id: None,
+            own_id_note: "Refresh to read your existing ID from RustDesk.".into(),
+            own_id_request: None,
             editor: None,
             delete: None,
             peers: vec![],
@@ -192,7 +201,99 @@ impl App {
             ctx.request_repaint();
         });
     }
+    fn refresh_own_id(&mut self, ctx: &egui::Context) {
+        if self.own_id_request.is_some() {
+            return;
+        }
+        self.own_id = None;
+        self.own_id_note = "Reading your RustDesk ID…".into();
+        let (tx, rx) = mpsc::channel();
+        self.own_id_request = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(reyremote::local_id());
+            ctx.request_repaint();
+        });
+    }
+    fn poll_own_id(&mut self) {
+        match self.own_id_request.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(Ok(id))) => {
+                self.own_id = Some(id);
+                self.own_id_note =
+                    "ID read from RustDesk. This does not confirm online status.".into();
+                self.own_id_request = None;
+            }
+            Some(Ok(Err(err))) => {
+                self.own_id = None;
+                self.own_id_note = err;
+                self.own_id_request = None;
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.own_id = None;
+                self.own_id_note = "ID lookup stopped. Refresh to try again.".into();
+                self.own_id_request = None;
+            }
+            _ => {}
+        }
+    }
+    fn local_access_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE))
+            .corner_radius(12.).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
+            ui.label(RichText::new("Receive remote support").strong().size(18.));
+            ui.label(RichText::new("Your ID").small().color(MUTED));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(self.own_id.as_deref().unwrap_or("Not available")).size(26.).strong().color(COPPER));
+                if ui.add_enabled(self.own_id.is_some(), egui::Button::new("Copy ID")).clicked() {
+                    if let Some(id) = &self.own_id { ctx.copy_text(id.clone()); self.message(true, "ID copied. Share it only with a trusted person."); }
+                }
+                if ui.add_enabled(self.own_id_request.is_none(), egui::Button::new("Refresh")).clicked() { self.refresh_own_id(ctx); }
+                if self.own_id_request.is_some() { ui.spinner(); }
+            });
+            ui.label(RichText::new(&self.own_id_note).small().color(MUTED));
+            ui.label("Share this ID with someone you trust. RustDesk handles incoming approvals and temporary passwords.");
+            if ui.button("Password & security settings").clicked() {
+                self.view = View::Security;
+            }
+        });
+    }
+    fn security_settings(&mut self, ui: &mut egui::Ui) {
+        heading(
+            ui,
+            "Password & security",
+            "Manage incoming access. Passwords are configured securely in RustDesk.",
+        );
+        egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE))
+            .corner_radius(12.).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
+            ui.label(RichText::new("RustDesk security settings").strong().size(20.));
+            ui.label("Open RustDesk, select the menu beside your ID, then go to Settings → Security. Unlock the settings if required.");
+            if ui.add(primary("Open RustDesk")).clicked() {
+                match reyremote::open_rustdesk() {
+                    Ok(child) => { self.children.push(child); self.message(true, "Open Settings → Security in the RustDesk window."); }
+                    Err(err) => self.message(false, err),
+                }
+            }
+            ui.label(RichText::new("ReyRemote never reads, saves or passes passwords.").small().color(MUTED));
+        });
+        ui.add_space(10.);
+        for (title, desc, detail) in [
+            ("Temporary password", "For one-time support sessions.", "View or refresh the one-time password in RustDesk. Share it only with a trusted person."),
+            ("Permanent password", "For access to your own computers.", "In RustDesk Security, choose the permanent password option and set a strong, unique password. Enable unattended access only if you need it."),
+            ("Incoming approvals", "Decide how connections are authorized.", "Use manual approval for attended support, or choose the appropriate authentication policy in RustDesk. Review clipboard and file-transfer permissions."),
+        ] {
+            egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32, LINE)).corner_radius(10.).inner_margin(egui::Margin::same(15)).show(ui, |ui| {
+                ui.label(RichText::new(title).strong().size(17.));
+                ui.label(RichText::new(desc).color(COPPER));
+                ui.label(detail);
+            });
+        }
+        ui.label(
+            RichText::new("Current password and approval settings are not read by ReyRemote.")
+                .small()
+                .color(MUTED),
+        );
+    }
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_own_id();
         let event = self.discovery.as_ref().map(|rx| rx.try_recv());
         match event {
             Some(Ok(Ok((peers, read_at)))) => {
@@ -249,7 +350,7 @@ impl App {
                 }
             }
         }
-        if self.discovery.is_some() || !self.children.is_empty() {
+        if self.own_id_request.is_some() || self.discovery.is_some() || !self.children.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
@@ -490,10 +591,11 @@ impl App {
                 self.nav(ui, "Devices", View::Devices);
                 self.nav(ui, "Favorites", View::Favorites);
                 self.nav(ui, "Tailscale network", View::Tailnet);
+                self.nav(ui, "Security", View::Security);
                 self.nav(ui, "Diagnostics", View::Diagnostics);
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("v0.1  •  Linux developer preview")
+                        RichText::new("v0.1.1  •  Linux developer preview")
                             .color(MUTED)
                             .small(),
                     );
@@ -542,6 +644,8 @@ impl App {
                         let is_fav=self.view==View::Favorites;
                         heading(ui,if is_fav{"Favorites"}else{"Your devices"},"Open remote desktops or transfer files with the installed RustDesk client.");
                         if !is_fav {
+                            self.local_access_card(ui, ctx);
+                            ui.add_space(10.);
                             egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1_f32,LINE)).corner_radius(12.).inner_margin(egui::Margin::same(18)).show(ui,|ui|{
                                 ui.label(RichText::new("Quick connect").strong().size(18.));
                                 ui.horizontal(|ui|{
@@ -568,6 +672,7 @@ impl App {
                         let peers=self.peers.clone();for p in peers {self.peer_card(ui,p);}
                         ui.add_space(8.);ui.label(RichText::new("Only peers with Tailscale IPv4 addresses appear. RustDesk and direct IP must be enabled by the remote owner.").color(MUTED).small());
                     }
+                    View::Security=>{self.security_settings(ui);}
                     View::Diagnostics=>{
                         heading(ui,"Connection diagnostics","Read-only checks to help troubleshoot the Linux desktop. They do not change the capture backend.");
                         if ui.button("Refresh local checks").clicked(){self.diagnostic=reyremote::diagnostics();}
@@ -638,11 +743,13 @@ mod ui_tests {
         }];
         app.tailnet_fresh = true;
         app.tailnet_read = SystemTime::now();
+        app.own_id = Some("123456789".into());
         for size in [[850., 540.], [1030., 700.]] {
             for view in [
                 View::Devices,
                 View::Favorites,
                 View::Tailnet,
+                View::Security,
                 View::Diagnostics,
             ] {
                 app.view = view;
