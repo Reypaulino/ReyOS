@@ -17,11 +17,13 @@ sys.path.insert(0, str(APP_DIR))
 
 from PySide6.QtCore import QObject, QProcess, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
 import kdeconnect_dbus as kdc
 from providers import bluetooth_provider as bt
+from providers import connection_diagnostics
 from providers import linked_devices
 from providers import remote_provider
 from providers import rustdesk_provider
@@ -607,11 +609,43 @@ class Backend(QObject):
 
     @Slot()
     def refreshBluetoothStatus(self):
+        if getattr(self, "_bt_status_worker", None) is not None and self._bt_status_worker.isRunning():
+            self._bt_refresh_pending = True
+            return
+        self._bt_refresh_pending = False
         def fetch():
-            return {"adapter": bt.adapter_status(), "devices": bt.list_paired_devices()}
+            adapter = bt.adapter_status(strict=True)
+            devices = bt.list_paired_devices(strict=True) if adapter["available"] and adapter["hasAdapter"] else []
+            return {"adapter": adapter, "devices": devices}
         self._bt_status_worker = InfoWorker(fetch)
-        self._bt_status_worker.ready.connect(lambda info: self.bluetoothStatusReady.emit(info or {}))
+        self._bt_status_worker.ready.connect(self._bluetooth_status_ready)
+        self._bt_status_worker.finished.connect(self._finish_bluetooth_refresh)
         self._bt_status_worker.start()
+
+    @Slot(object)
+    def _bluetooth_status_ready(self, info):
+        self.bluetoothStatusReady.emit(info if isinstance(info, dict) else {
+            "error": "Could not read Bluetooth status. Check the service and retry."
+        })
+
+    @Slot()
+    def _finish_bluetooth_refresh(self):
+        if getattr(self, "_bt_refresh_pending", False):
+            QTimer.singleShot(0, self.refreshBluetoothStatus)
+
+    @Slot()
+    def openBluetoothSettings(self):
+        # Let KDE's own BlueDevil pairing agent manage PINs and consent.
+        # Do not automatically enable discovery, trust, or pair a device.
+        launcher = shutil.which("kcmshell6") or shutil.which("systemsettings")
+        if not launcher:
+            self.actionFinished.emit(False, "Open Bluetooth in System Settings; its launcher was not found.")
+            return
+        try:
+            subprocess.Popen([launcher, "kcm_bluetooth"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.actionFinished.emit(False, "Could not open Bluetooth Settings.")
 
     @Slot(str)
     def connectBluetoothDevice(self, mac):
@@ -639,8 +673,11 @@ class Backend(QObject):
                 "calls": bt.probe_calls(),
             }
         worker = InfoWorker(fetch)
-        worker.ready.connect(lambda result: self.phoneCapabilitiesReady.emit(mac, result or {}))
-        worker.ready.connect(lambda *_: self._workers.remove(worker) if worker in self._workers else None)
+        worker.ready.connect(lambda result: self.phoneCapabilitiesReady.emit(mac, result or {
+            key: {"result": "ERROR", "detail": "Phone capability test could not complete."}
+            for key in ("contacts", "messages", "calls")
+        }))
+        worker.finished.connect(lambda: self._workers.remove(worker) if worker in self._workers else None)
         self._workers.append(worker)
         worker.start()
 
@@ -672,91 +709,37 @@ class Backend(QObject):
 
     @Slot()
     def refreshConnectionDiagnostics(self):
-        def fetch():
-            rows = []
-
-            kdc_running = self._watcher.backend_running()
-            rows.append({"check": "KDE Connect", "result": "PASS" if kdc_running else "FAIL",
-                         "detail": "Daemon is running." if kdc_running else "kdeconnectd is not running."})
-
-            adapter = bt.adapter_status()
-            rows.append({"check": "BlueZ", "result": "PASS" if adapter["available"] else "FAIL",
-                         "detail": "bluetoothd is reachable over D-Bus." if adapter["available"] else "org.bluez is not registered."})
-            rows.append({"check": "Bluetooth", "result": "PASS" if adapter["hasAdapter"] else "FAIL",
-                         "detail": "Adapter present." if adapter["hasAdapter"] else "No Bluetooth adapter found."})
-
-            devices = bt.list_paired_devices() if adapter["available"] else []
-            iphone = next((d for d in devices if "iphone" in d["name"].lower()), None)
-            rows.append({"check": "iPhone Pairing", "result": "PASS" if iphone else "NOT_TESTED",
-                         "detail": f"{iphone['name']} is paired." if iphone else "No iPhone Bluetooth-paired yet."})
-
-            backends = vpn_provider.detect_backends()
-            vpn_connected = False
-            if backends["tailscale"]:
-                vpn_connected = vpn_provider.tailscale_status()["connected"]
-            elif backends["wireguard"]:
-                vpn_connected = bool(vpn_provider.wireguard_status()["active"])
-            has_backend = backends["tailscale"] or backends["wireguard"]
-            rows.append({
-                "check": "VPN",
-                "result": "PASS" if vpn_connected else ("NOT_TESTED" if not has_backend else "FAIL"),
-                "detail": "VPN connected." if vpn_connected else ("No VPN backend installed." if not has_backend else "No VPN backend connected."),
-            })
-
-            if backends["tailscale"]:
-                remote = vpn_provider.test_remote_connection("tailscale")
-                failing = [c["detail"] for c in remote["checks"] if not c["passed"]]
-                rows.append({"check": "Remote Route", "result": "PASS" if remote["ready"] else "FAIL",
-                             "detail": "All checks passed." if remote["ready"] else "; ".join(failing)})
-            else:
-                rows.append({"check": "Remote Route", "result": "NOT_TESTED", "detail": "No VPN backend configured."})
-
-            if iphone:
-                contacts = bt.probe_contacts(iphone["mac"])
-                messages = bt.probe_messages(iphone["mac"])
-                calls = bt.probe_calls()
-                rows.append({"check": "Contacts", "result": contacts["result"], "detail": contacts["detail"]})
-                rows.append({"check": "Messages", "result": messages["result"], "detail": messages["detail"]})
-                rows.append({"check": "Calls", "result": calls["result"], "detail": calls["detail"]})
-            else:
-                rows.append({"check": "Contacts", "result": "NOT_TESTED", "detail": "Requires a real Bluetooth-paired iPhone."})
-                rows.append({"check": "Messages", "result": "NOT_TESTED", "detail": "Requires a real Bluetooth-paired iPhone."})
-                rows.append({"check": "Calls", "result": "NOT_TESTED", "detail": "Requires a real Bluetooth-paired iPhone."})
-
-            sshd = remote_provider.ssh_status()
-            rows.append({"check": "SSH", "result": "PASS" if sshd["active"] else "NOT_TESTED",
-                         "detail": "sshd is active." if sshd["active"] else "sshd is not enabled."})
-
-            fw_open = None
-            try:
-                fw_result = subprocess.run(["sudo", "-n", "/usr/share/reyos/bin/reyos-admin", "firewall", "status"], capture_output=True, text=True, timeout=10)
-                if fw_result.returncode == 0:
-                    out = fw_result.stdout
-                    if "inactive" in out.lower():
-                        fw_open = True
-                    elif "1714:1764" in out or "KDEConnect" in out:
-                        fw_open = True
-                    else:
-                        fw_open = False
-            except Exception:
-                pass
-            rows.append({
-                "check": "Firewall",
-                "result": "PASS" if fw_open else ("NOT_TESTED" if fw_open is None else "FAIL"),
-                "detail": "KDE Connect ports allowed (or firewall inactive)." if fw_open else "KDE Connect ports may be blocked.",
-            })
-            return rows
-
-        self._diag_worker = InfoWorker(fetch)
-        self._diag_worker.ready.connect(lambda rows: self.connectionDiagnosticsReady.emit(rows or []))
+        if getattr(self, "_diag_worker", None) is not None and self._diag_worker.isRunning():
+            # Coalesce repeated requests, including reopening a page while
+            # an earlier result is already queued for delivery.
+            self._diag_refresh_pending = True
+            return
+        self._diag_refresh_pending = False
+        self._diag_worker = InfoWorker(lambda: connection_diagnostics.collect(
+            self._watcher.backend_running, bt, vpn_provider, remote_provider.ssh_status,
+        ))
+        self._diag_worker.ready.connect(self._connection_diagnostics_ready)
+        self._diag_worker.finished.connect(self._finish_diagnostics_refresh)
         self._diag_worker.start()
+
+    @Slot()
+    def _finish_diagnostics_refresh(self):
+        if getattr(self, "_diag_refresh_pending", False):
+            QTimer.singleShot(0, self.refreshConnectionDiagnostics)
+
+    @Slot(object)
+    def _connection_diagnostics_ready(self, rows):
+        self.connectionDiagnosticsReady.emit(rows if isinstance(rows, list) and rows else [{
+            "check": "Diagnostics", "result": "ERROR",
+            "detail": "No results were returned. Retry or check the application log.",
+        }])
 
 
 def main():
     _setup_logging()
     if setproctitle is not None:
         setproctitle.setproctitle("reyos-connect")
-    app = QGuiApplication(sys.argv)
+    app = QApplication(sys.argv)
     app.setApplicationName("ReyOS Connect")
     app.setDesktopFileName("org.reyos.Connect")
     app.setOrganizationName("ReyOS")

@@ -1,2 +1,10 @@
 #!/usr/bin/env bash
+# Use Plasma's platform theme and Qt Quick desktop controls on KDE, while
+# respecting explicit user overrides and leaving other desktops alone.
+case ":${XDG_CURRENT_DESKTOP:-}:" in
+    *:KDE:*|*:Plasma:*)
+        export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-kde}"
+        export QT_QUICK_CONTROLS_STYLE="${QT_QUICK_CONTROLS_STYLE:-org.kde.desktop}"
+        ;;
+esac
 exec /usr/bin/python3 /usr/share/reyos/connect/main.py "$@"

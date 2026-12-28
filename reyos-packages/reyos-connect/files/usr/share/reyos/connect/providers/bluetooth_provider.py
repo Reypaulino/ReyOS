@@ -50,6 +50,7 @@ def _call(service, path, iface, method, *args):
     interface = QDBusInterface(service, path, iface, QDBusConnection.systemBus())
     if not interface.isValid():
         return None
+    interface.setTimeout(15000 if method in ("Connect", "Disconnect") else 5000)
     reply = interface.call(method, *args)
     if reply.type() == QDBusMessage.MessageType.ErrorMessage:
         return None
@@ -61,15 +62,23 @@ def bluez_available():
     return QDBusConnection.systemBus().interface().isServiceRegistered(SERVICE).value()
 
 
-def _managed_objects():
-    result = _call(SERVICE, ROOT_PATH, OBJECT_MANAGER_IFACE, "GetManagedObjects")
-    return dict(result) if result else {}
+def _managed_objects(strict=False):
+    try:
+        result = _call(SERVICE, ROOT_PATH, OBJECT_MANAGER_IFACE, "GetManagedObjects")
+        if result is None:
+            raise RuntimeError("BlueZ object inventory could not be read")
+        return dict(result)
+    except (RuntimeError, TypeError, ValueError):
+        if strict:
+            raise
+        log.warning("BlueZ object inventory could not be read")
+        return {}
 
 
-def adapter_status():
+def adapter_status(strict=False):
     if not bluez_available():
         return {"available": False, "hasAdapter": False, "powered": False, "discoverable": False}
-    for path, ifaces in _managed_objects().items():
+    for path, ifaces in _managed_objects(strict=strict).items():
         if ADAPTER_IFACE in ifaces:
             props = ifaces[ADAPTER_IFACE]
             return {
@@ -91,11 +100,11 @@ def _device_capabilities(uuids):
     }
 
 
-def list_paired_devices():
+def list_paired_devices(strict=False):
     if not bluez_available():
         return []
     devices = []
-    for path, ifaces in _managed_objects().items():
+    for path, ifaces in _managed_objects(strict=strict).items():
         if DEVICE_IFACE not in ifaces:
             continue
         props = ifaces[DEVICE_IFACE]
@@ -160,6 +169,7 @@ def _obex_call(path, iface, method, *args):
     interface = QDBusInterface(OBEX_SERVICE, path, iface, QDBusConnection.sessionBus())
     if not interface.isValid():
         return None, "obexd is not available (org.bluez.obex not registered on the session bus)."
+    interface.setTimeout(5000)
     reply = interface.call(method, *args)
     if reply.type() == QDBusMessage.MessageType.ErrorMessage:
         return None, reply.errorMessage() or reply.errorName()
@@ -178,10 +188,13 @@ def probe_contacts(mac):
     session = str(session)
     try:
         pbap = QDBusInterface(OBEX_SERVICE, session, "org.bluez.obex.PhonebookAccess1", QDBusConnection.sessionBus())
+        pbap.setTimeout(5000)
         select_reply = pbap.call("Select", "int", "pb")
         if select_reply.type() == QDBusMessage.MessageType.ErrorMessage:
             return {"result": "UNAVAILABLE", "detail": f"PBAP Select failed: {select_reply.errorMessage()}"}
         size_reply = pbap.call("GetSize")
+        if size_reply.type() == QDBusMessage.MessageType.ErrorMessage:
+            return {"result": "ERROR", "detail": "PBAP size query failed."}
         args = size_reply.arguments()
         size = int(args[0]) if args else 0
     finally:
@@ -223,11 +236,8 @@ def probe_calls():
     active call). Same iOS MFi restriction as contacts/messages, not a
     ReyOS gap. See docs/connect.md."""
     return {
-        "result": "UNAVAILABLE",
-        "detail": ("iOS refuses standard Handsfree (HFP) call-control connections outside "
-                   "MFi-certified car-kit accessories -- confirmed by real testing (oFono profile "
-                   "registers, but every connection attempt is refused by the phone, even mid-call). "
-                   "Not a ReyOS gap."),
+        "result": "NOT_TESTED",
+        "detail": "Live call-control testing is not implemented. Earlier iPhone tests did not establish call-control support.",
     }
 
 

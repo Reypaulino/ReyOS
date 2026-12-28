@@ -9,6 +9,8 @@ Kirigami.ScrollablePage {
     property var adapter: ({available: false, hasAdapter: false, powered: false})
     property var devices: []
     property bool busy: false
+    property string statusError: ""
+    property bool loaded: false
     property var probeResults: ({})   // mac -> {contacts, messages, calls}
     property var probingMac: ""
 
@@ -20,6 +22,9 @@ Kirigami.ScrollablePage {
         target: backend
         function onBluetoothStatusReady(info) {
             busy = false
+            statusError = info.error || ""
+            if (statusError.length) return
+            loaded = true
             adapter = info.adapter || {available: false, hasAdapter: false, powered: false}
             devices = info.devices || []
         }
@@ -32,8 +37,16 @@ Kirigami.ScrollablePage {
         }
     }
 
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (Qt.application.state === Qt.ApplicationActive) refresh()
+        }
+    }
+
     actions: [
-        Kirigami.Action { text: "Refresh"; icon.name: "view-refresh"; onTriggered: refresh() }
+        Kirigami.Action { text: "Pair new device"; icon.name: "list-add"; onTriggered: backend.openBluetoothSettings() },
+        Kirigami.Action { text: "Refresh"; icon.name: "view-refresh"; enabled: !busy; onTriggered: refresh() }
     ]
 
     function capLabel(state) {
@@ -50,8 +63,52 @@ Kirigami.ScrollablePage {
 
         SectionCard {
             Layout.fillWidth: true
+            accented: true
+            contentItem: ColumnLayout {
+                Kirigami.Heading { level: 3; text: "Pair a Bluetooth device" }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "Open Bluetooth Settings, select your phone or accessory, and confirm the pairing request on both devices. Return here and refresh to see paired devices."
+                }
+                StatusPill {
+                    text: busy ? "Checking…" : statusError.length ? "Status unavailable"
+                        : !loaded ? "Not checked" : !adapter.available ? "Service unavailable"
+                        : !adapter.hasAdapter ? "No adapter" : adapter.powered ? "Bluetooth on" : "Bluetooth off"
+                    tone: loaded && !statusError.length && adapter.powered && !busy ? "positive" : "neutral"
+                }
+                Controls.Button {
+                    text: "Pair new device"
+                    icon.name: "list-add"
+                    onClicked: backend.openBluetoothSettings()
+                }
+            }
+        }
+
+        SectionCard {
+            Layout.fillWidth: true
+            visible: statusError.length > 0
+            contentItem: ColumnLayout {
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: Kirigami.Theme.negativeTextColor
+                    text: statusError
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: loaded
+                    wrapMode: Text.Wrap
+                    text: "Previous device list may be out of date."
+                }
+                Controls.Button { text: "Retry"; enabled: !busy; onClicked: refresh() }
+            }
+        }
+
+        SectionCard {
+            Layout.fillWidth: true
             padding: Kirigami.Units.gridUnit
-            visible: !busy && !adapter.available
+            visible: loaded && !busy && !statusError.length && !adapter.available
             contentItem: RowLayout {
                 spacing: Kirigami.Units.largeSpacing
                 Kirigami.Icon {
@@ -76,7 +133,7 @@ Kirigami.ScrollablePage {
         SectionCard {
             Layout.fillWidth: true
             padding: Kirigami.Units.gridUnit
-            visible: !busy && adapter.available && !adapter.hasAdapter
+            visible: loaded && !busy && !statusError.length && adapter.available && !adapter.hasAdapter
             contentItem: RowLayout {
                 spacing: Kirigami.Units.largeSpacing
                 Kirigami.Icon {
@@ -114,7 +171,7 @@ Kirigami.ScrollablePage {
                         }
                         Controls.Button {
                             text: modelData.connected ? "Disconnect" : "Connect"
-                            enabled: !busy
+                            enabled: !busy && !statusError.length && adapter.powered
                             onClicked: {
                                 busy = true
                                 if (modelData.connected) backend.disconnectBluetoothDevice(modelData.mac)
@@ -139,7 +196,7 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         Controls.Button {
                             text: probingMac === modelData.mac ? "Testing…" : "Test Phone Capabilities"
-                            enabled: probingMac === ""
+                            enabled: probingMac === "" && !statusError.length && adapter.powered
                             onClicked: { probingMac = modelData.mac; backend.probePhoneCapabilities(modelData.mac) }
                         }
                     }
@@ -177,9 +234,9 @@ Kirigami.ScrollablePage {
         }
 
         Controls.Label {
-            visible: !busy && adapter.hasAdapter && devices.length === 0
+            visible: loaded && !busy && !statusError.length && adapter.hasAdapter && devices.length === 0
             opacity: 0.6
-            text: "No paired Bluetooth devices."
+            text: "No paired Bluetooth devices. Use Pair new device above."
         }
 
     }

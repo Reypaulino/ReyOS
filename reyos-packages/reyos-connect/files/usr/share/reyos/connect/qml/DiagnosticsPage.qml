@@ -19,12 +19,12 @@ Kirigami.ScrollablePage {
     }
 
     actions: [
-        Kirigami.Action { text: "Refresh"; icon.name: "view-refresh"; onTriggered: refresh() }
+        Kirigami.Action { text: "Refresh"; icon.name: "view-refresh"; enabled: !busy; onTriggered: refresh() }
     ]
 
     function resultColor(result) {
         if (result === "PASS") return Kirigami.Theme.positiveTextColor
-        if (result === "FAIL") return Kirigami.Theme.negativeTextColor
+        if (result === "FAIL" || result === "ERROR") return Kirigami.Theme.negativeTextColor
         return Kirigami.Theme.disabledTextColor
     }
 
@@ -33,6 +33,21 @@ Kirigami.ScrollablePage {
         spacing: Kirigami.Units.largeSpacing
 
         ReyOSProgressBar { Layout.fillWidth: true; indeterminate: true; visible: busy }
+
+        Controls.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: busy ? "Checking connection services… Previous results may be stale."
+                : "Connection health • " + rows.length + " checks"
+            font.bold: true
+        }
+
+        Controls.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: "Not tested means a check requires an enabled service, an explicit device test, or more information."
+            opacity: 0.8
+        }
 
         SectionCard {
             Layout.fillWidth: true
@@ -46,10 +61,10 @@ Kirigami.ScrollablePage {
                         spacing: 2
                         RowLayout {
                             Layout.fillWidth: true
-                            Controls.Label { text: modelData.check; font.bold: true; Layout.preferredWidth: Kirigami.Units.gridUnit * 8 }
+                            Controls.Label { text: modelData.check; font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
                             StatusPill {
-                                text: modelData.result === "PASS" ? "Pass" : modelData.result === "FAIL" ? "Fail" : "Not tested"
-                                tone: modelData.result === "PASS" ? "positive" : modelData.result === "FAIL" ? "negative" : "muted"
+                                text: modelData.result === "PASS" ? "Pass" : modelData.result === "FAIL" ? "Fail" : modelData.result === "ERROR" ? "Error" : "Not tested"
+                                tone: modelData.result === "PASS" ? "positive" : (modelData.result === "FAIL" || modelData.result === "ERROR") ? "negative" : "muted"
                             }
                         }
                         Controls.Label {
@@ -66,7 +81,7 @@ Kirigami.ScrollablePage {
                 Controls.Label {
                     visible: rows.length === 0 && !busy
                     opacity: 0.6
-                    text: "No diagnostics yet -- click Refresh."
+                    text: "No diagnostics returned. Click Refresh to retry."
                 }
             }
         }
