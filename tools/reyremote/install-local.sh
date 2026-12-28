@@ -2,10 +2,11 @@
 # Installs only a user-local launcher. No sudo, service or OS package changes.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-cargo build --release --locked
 bin="${HOME:?HOME is required}/.local/bin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
-install -Dm755 target/release/reyremote "$bin/reyremote"
+# Builds in release mode and installs exactly what it built, wherever Cargo is
+# configured to put build files.
+cargo install --path . --locked --force --no-track --root "$HOME/.local"
 install -Dm644 assets/reyremote.desktop "$data/applications/reyremote.desktop"
 install -Dm644 assets/reyremote.svg "$data/icons/hicolor/scalable/apps/reyremote.svg"
 # The desktop entry uses an absolute executable path so KDE launches it even

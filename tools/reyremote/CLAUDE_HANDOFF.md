@@ -36,6 +36,38 @@ Raspberry Pi 5 and an NVIDIA 940MX laptop; prioritize those machines.
   to prove a live remote session. Mocked CLI verifies exact arguments,
   not remote accessibility or security. No claims of improved framerate.
 
+## Gate 1 results (Claude, 2026-12-27, ReyOS laptop)
+
+Task: ReyRemote Gate 1. Owner: Claude. Reviewer: Codex. Status: **partly done**,
+waiting for a live session with the owner. Not merged, packaged or installed.
+
+Environment: ReyOS (Arch, Plasma 6.8.4 Wayland), Rust 1.101.0 in an Arch
+container, eframe 0.31.1, RustDesk 1.5.5 (Flathub, user installation).
+
+Fixed:
+- RustDesk from Flathub was never found (only a `rustdesk` program on PATH was).
+  ReyOS Connect and Welcome install the Flathub app. Now
+  `flatpak run com.rustdesk.RustDesk --connect|--file-transfer TARGET`.
+- Long names ran under the card buttons; now shortened, full text on hover.
+- Logo and status dots showed as empty squares (not in the built-in fonts).
+- Two open windows could undo each other's saved devices: changes now reload the
+  file under a lock (gives up after 1 s).
+- The Tailscale list stayed "fresh" forever; it is stale after 60 s.
+- A failed save was hidden by the "request opened" message.
+- The installer failed when Cargo's build folder was configured elsewhere.
+
+Passed: 10 tests, clippy, fmt, release build. On a virtual X11 display at
+1030x700: Connect (exact arguments, fake `flatpak`), favorite, Add and Remove
+dialogs open, corrupt file kept unchanged, RustDesk missing, Tailscale signed
+out. Layout also at 850x540 and at 2x scale. Installer into a temporary HOME.
+On the real Wayland desktop: starts, no listening port.
+
+Not tested: a real RustDesk session or file transfer, whether RustDesk 1.5.5
+accepts these arguments while already running, saving from the Add dialog,
+confirming Remove, clicks on the Wayland desktop, Ubuntu, X11 on real hardware.
+
+Next: owner names two authorized machines for step 4 below; then Gate 2.
+
 ## Gate 1 — on Ubuntu developer machine
 
 1. From a checked-out branch, run locked Cargo tests/clippy/build; report

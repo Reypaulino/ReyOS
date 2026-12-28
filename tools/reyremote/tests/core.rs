@@ -1,4 +1,7 @@
-use reyremote::{is_tailnet, launch_with, parse_tailnet, read_command, Mode, Store, Target};
+use reyremote::{
+    is_tailnet, launch_with, parse_tailnet, read_command, select_engine, Engine, Mode, Store,
+    Target,
+};
 use std::{
     fs,
     net::Ipv4Addr,
@@ -73,6 +76,29 @@ fn store_roundtrip_and_duplicate_rejection() {
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
+fn parallel_updates_keep_every_change() {
+    let dir = scratch("parallel");
+    let file = dir.join("devices.json");
+    std::thread::scope(|scope| {
+        for i in 0..12 {
+            let file = &file;
+            scope.spawn(move || {
+                let target = Target::parse(&format!("10000000{i}")).unwrap();
+                Store::update(file, |s| s.add(&format!("PC {i}"), "", target)).unwrap();
+            });
+        }
+    });
+    assert_eq!(Store::load(&file).unwrap().devices.len(), 12);
+    let lock = fs::File::open(file.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(Store::update(&file, |_| Ok(())).is_err()); // held elsewhere: gives up
+    drop(lock);
+    fs::write(&file, "{broken").unwrap();
+    assert!(Store::update(&file, |_| Ok(())).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{broken");
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn refuses_corrupt_config_without_overwriting() {
     let dir = scratch("corrupt");
     let file = dir.join("devices.json");
@@ -119,25 +145,54 @@ fn exact_launch_arguments_without_password() {
     )
     .unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+    let native = Engine::Native(file.clone());
     let target = Target::parse("100.70.4.3").unwrap();
-    let mut child = launch_with(&file, &target, Mode::Desktop).unwrap();
+    let mut child = launch_with(&native, &target, Mode::Desktop).unwrap();
     assert!(child.wait().unwrap().success());
     assert_eq!(
         fs::read_to_string(&output).unwrap(),
         "--connect\n100.70.4.3\n"
     );
-    let mut child = launch_with(&file, &target, Mode::Files).unwrap();
+    let mut child = launch_with(&native, &target, Mode::Files).unwrap();
     assert!(child.wait().unwrap().success());
     assert_eq!(
         fs::read_to_string(&output).unwrap(),
         "--file-transfer\n100.70.4.3\n"
     );
     assert!(launch_with(
-        &file,
+        &native,
         &Target::RustDeskId("--password".into()),
         Mode::Desktop
     )
     .is_err());
+    let mut child = launch_with(&Engine::Flatpak(file), &target, Mode::Desktop).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(&output).unwrap(),
+        "run\ncom.rustdesk.RustDesk\n--connect\n100.70.4.3\n"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn engine_prefers_native_and_needs_the_flatpak_app_installed() {
+    let dir = scratch("engine");
+    let native = Some("/usr/bin/rustdesk".into());
+    let flatpak = Some("/usr/bin/flatpak".into());
+    let roots = [dir.join("user"), dir.join("system")];
+    assert_eq!(select_engine(None, flatpak.clone(), &roots), None);
+    let app = roots[1].join("app/com.rustdesk.RustDesk/current/active");
+    fs::create_dir_all(&app).unwrap();
+    assert_eq!(select_engine(None, flatpak.clone(), &roots), None); // leftover folder
+    fs::write(app.join("metadata"), "").unwrap();
+    assert_eq!(select_engine(None, None, &roots), None);
+    assert_eq!(
+        select_engine(None, flatpak.clone(), &roots),
+        Some(Engine::Flatpak("/usr/bin/flatpak".into()))
+    );
+    assert_eq!(
+        select_engine(native, flatpak, &roots),
+        Some(Engine::Native("/usr/bin/rustdesk".into()))
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 #[cfg(unix)]

@@ -9,8 +9,9 @@ file-transfer and session lifetime are unchanged.
 ## Build and run on ReyOS or Ubuntu
 
 Prerequisites: current stable Rust/Cargo (validated with 1.101.0), a native
-X11 or Wayland graphical session with OpenGL runtime libraries, a working
-RustDesk desktop installation with its executable on PATH, and optionally
+X11 or Wayland graphical session with OpenGL runtime libraries, RustDesk
+installed (a `rustdesk` program on PATH, or the Flathub app
+`com.rustdesk.RustDesk` in the normal user or system location), and optionally
 the Tailscale CLI. Install RustDesk separately from its official sources;
 this repository does not redistribute it. On a build machine, use the
 distribution's C compiler/build essentials and X11/Wayland/OpenGL development
@@ -50,13 +51,15 @@ remain until you intentionally remove the config file.
 - Local checks for desktop session, RustDesk/Tailscale executable presence,
   PipeWire socket, session D-Bus and GPU vendor.
 - Session launch uses separate process arguments: `rustdesk --connect TARGET`
-  or `rustdesk --file-transfer TARGET`. No shell, password parameters, sudo,
+  or `rustdesk --file-transfer TARGET`, or the same after
+  `flatpak run com.rustdesk.RustDesk`. No shell, password parameters, sudo,
   scheduled reconnects, background services or network scanning. Invoked
   RustDesk process status is not the actual session status.
 - JSON storage at `${XDG_CONFIG_HOME:-$HOME/.config}/reyremote/devices.json`.
   File created with owner-only permissions on Linux. No secrets, screenshots,
   recordings, or file contents stored. Invalid config is preserved rather than
-  silently overwritten. Use one ReyRemote instance at a time.
+  silently overwritten. Changes are made under a lock (`devices.lock`), so two
+  open windows keep each other's changes.
 
 ## Direct IP with Tailscale
 
@@ -98,6 +101,7 @@ Official sources checked:
 
 ## Known limitations
 
+Flatpak apps in a custom installation location (`installations.d`) are not found.
 Native X11/Wayland window presentation and live remote sessions require
 testing on actual graphics hardware. The launcher does not repair
 black/green screens, force a capture backend, configure codecs, report

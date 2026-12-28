@@ -13,6 +13,8 @@ use std::{
 };
 
 pub const DIRECT_PORT: u16 = 21118;
+pub const FLATPAK_APP: &str = "com.rustdesk.RustDesk";
+const LOCK_WAIT: Duration = Duration::from_secs(1);
 const MAX_JSON: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +141,40 @@ impl Store {
             entry.last_requested = d.last_requested;
         }
         Ok(validated)
+    }
+    /// Changes the saved file under a lock, starting from what is on disk, so
+    /// two open windows don't undo each other's changes. Returns the new state.
+    pub fn update(
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> Result<(), &'static str>,
+    ) -> Result<Self, String> {
+        let failed = |e: io::Error| format!("Could not save devices: {e}");
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(failed)?;
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))
+            .map_err(failed)?;
+        // Released when `lock` is dropped. Bounded: this runs on the window's thread.
+        let start = Instant::now();
+        while let Err(e) = lock.try_lock() {
+            match e {
+                fs::TryLockError::WouldBlock if start.elapsed() < LOCK_WAIT => {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                fs::TryLockError::WouldBlock => {
+                    return Err("Another ReyRemote window is busy saving. Try again.".into())
+                }
+                fs::TryLockError::Error(e) => return Err(failed(e)),
+            }
+        }
+        let mut store = Self::load(path).map_err(failed)?;
+        change(&mut store)?;
+        store.save(path).map_err(failed)?;
+        Ok(store)
     }
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let dir = path
@@ -342,16 +378,79 @@ pub fn discover() -> Result<Vec<Peer>, String> {
         Duration::from_secs(5),
     )?)
 }
+/// Installed RustDesk client: a program on PATH, or the Flathub app that
+/// ReyOS Connect and ReyOS Welcome install.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Engine {
+    Native(PathBuf),
+    /// Path of the `flatpak` program; only `FLATPAK_APP` is ever run with it.
+    Flatpak(PathBuf),
+}
+impl Engine {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Native(_) => "Installed",
+            Self::Flatpak(_) => "Installed (Flatpak)",
+        }
+    }
+    fn command(&self) -> Command {
+        match self {
+            Self::Native(program) => Command::new(program),
+            Self::Flatpak(flatpak) => {
+                let mut command = Command::new(flatpak);
+                command.args(["run", FLATPAK_APP]);
+                command
+            }
+        }
+    }
+}
+/// Prefers a native client. `installations` are Flatpak installation folders.
+pub fn select_engine(
+    native: Option<PathBuf>,
+    flatpak: Option<PathBuf>,
+    installations: &[PathBuf],
+) -> Option<Engine> {
+    native.map(Engine::Native).or_else(|| {
+        let installed = installations.iter().any(|dir| {
+            dir.join("app")
+                .join(FLATPAK_APP)
+                .join("current/active/metadata")
+                .is_file()
+        });
+        flatpak.filter(|_| installed).map(Engine::Flatpak)
+    })
+}
+pub fn find_engine() -> Option<Engine> {
+    let user = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".local/share"))
+        })
+        .map(|p| p.join("flatpak"));
+    let installations: Vec<_> = user
+        .into_iter()
+        .chain([PathBuf::from("/var/lib/flatpak")])
+        .collect();
+    select_engine(
+        find_program("rustdesk"),
+        find_program("flatpak"),
+        &installations,
+    )
+}
 pub fn launch(target: &Target, mode: Mode) -> Result<Child, String> {
-    let program = find_program("rustdesk").ok_or("RustDesk is not installed or not on PATH")?;
-    launch_with(&program, target, mode)
+    let engine = find_engine().ok_or("RustDesk is not installed (no program or Flatpak found)")?;
+    launch_with(&engine, target, mode)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Desktop,
     Files,
 }
-pub fn launch_with(program: &Path, target: &Target, mode: Mode) -> Result<Child, String> {
+pub fn launch_with(engine: &Engine, target: &Target, mode: Mode) -> Result<Child, String> {
     if !target.is_valid() {
         return Err("Invalid connection target".into());
     }
@@ -359,7 +458,8 @@ pub fn launch_with(program: &Path, target: &Target, mode: Mode) -> Result<Child,
         Mode::Desktop => "--connect",
         Mode::Files => "--file-transfer",
     };
-    Command::new(program)
+    engine
+        .command()
         .arg(verb)
         .arg(target.value())
         .stdin(Stdio::null())
@@ -382,9 +482,7 @@ pub fn diagnostics() -> Vec<(String, String)> {
         ("Desktop session".into(), session),
         (
             "RustDesk engine".into(),
-            find_program("rustdesk")
-                .map(|_| "Installed".into())
-                .unwrap_or("Not found".into()),
+            find_engine().map_or("Not found", |e| e.label()).into(),
         ),
         (
             "Tailscale CLI".into(),

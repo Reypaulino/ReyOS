@@ -14,6 +14,12 @@ const MUTED: Color32 = Color32::from_rgb(151, 158, 170);
 const GREEN: Color32 = Color32::from_rgb(128, 211, 161);
 const LINE: Color32 = Color32::from_rgb(51, 55, 63);
 
+// Room kept free for the buttons on the right of a card.
+const DEVICE_BUTTONS: f32 = 300.;
+// A peer list older than this is shown as stale and can't be connected to.
+const TAILNET_FRESH_FOR: Duration = Duration::from_secs(60);
+const PEER_BUTTONS: f32 = 190.;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Devices,
@@ -26,6 +32,8 @@ struct Editor {
     group: String,
     address: String,
 }
+/// Peers and when they were read.
+type Discovery = Result<(Vec<Peer>, SystemTime), String>;
 struct App {
     view: View,
     store: Store,
@@ -36,9 +44,11 @@ struct App {
     editor: Option<Editor>,
     delete: Option<Target>,
     peers: Vec<Peer>,
-    discovery: Option<Receiver<Result<Vec<Peer>, String>>>,
+    discovery: Option<Receiver<Discovery>>,
     tailnet_note: String,
     tailnet_fresh: bool,
+    /// Wall clock, so time spent suspended counts too.
+    tailnet_read: SystemTime,
     messages: Vec<(bool, String)>,
     children: Vec<Child>,
     diagnostic: Vec<(String, String)>,
@@ -93,6 +103,7 @@ impl App {
             discovery: None,
             tailnet_note: "Refresh to list devices from your own Tailscale network.".into(),
             tailnet_fresh: false,
+            tailnet_read: UNIX_EPOCH,
             messages: vec![],
             children: vec![],
             diagnostic: reyremote::diagnostics(),
@@ -104,51 +115,60 @@ impl App {
             self.messages.remove(0);
         }
     }
-    fn change(&mut self, f: impl FnOnce(&mut Store) -> Result<(), &'static str>) {
+    /// Returns whether the change was saved.
+    fn change(&mut self, f: impl FnOnce(&mut Store) -> Result<(), &'static str>) -> bool {
         if self.storage_issue.is_some() {
             self.message(
                 false,
                 "Saved-device storage is read-only until the configuration issue is resolved.",
             );
-            return;
-        }
-        let mut next = self.store.clone();
-        if let Err(e) = f(&mut next) {
-            self.message(false, e);
-            return;
+            return false;
         }
         let Some(path) = &self.path else {
             self.message(false, "No saved-device path");
-            return;
+            return false;
         };
-        match next.save(path) {
-            Ok(()) => {
-                self.store = next;
+        match Store::update(path, f) {
+            Ok(store) => {
+                self.store = store;
                 self.message(true, "Saved devices updated.");
+                true
             }
-            Err(e) => self.message(false, format!("Could not save devices: {e}")),
+            Err(e) => {
+                self.message(false, e);
+                false
+            }
         }
     }
     fn connect(&mut self, target: Target, mode: Mode) {
         match reyremote::launch(&target, mode) {
             Ok(child) => {
                 self.children.push(child);
-                if self.store.devices.iter().any(|d| d.target == target)
-                    && self.storage_issue.is_none()
-                {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    self.change(|s| {
-                        if let Some(d) = s.devices.iter_mut().find(|d| d.target == target) {
-                            d.last_requested = Some(now);
-                        }
-                        Ok(())
-                    });
-                }
                 self.message(true,format!("{} request opened in RustDesk. Complete authentication in RustDesk; session status is not tracked here.",target.route()));
+                self.record_request(&target);
             }
+            Err(e) => self.message(false, e),
+        }
+    }
+    /// Remembers when a saved device was last opened. A failed save is reported
+    /// after the launch message, so it isn't hidden by it.
+    fn record_request(&mut self, target: &Target) {
+        if self.storage_issue.is_some() || !self.store.devices.iter().any(|d| &d.target == target) {
+            return;
+        }
+        let Some(path) = &self.path else { return };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let updated = Store::update(path, |s| {
+            if let Some(d) = s.devices.iter_mut().find(|d| &d.target == target) {
+                d.last_requested = Some(now);
+            }
+            Ok(())
+        });
+        match updated {
+            Ok(store) => self.store = store,
             Err(e) => self.message(false, e),
         }
     }
@@ -168,14 +188,14 @@ impl App {
         self.tailnet_fresh = false;
         self.tailnet_note = "Reading local Tailscale status…".into();
         std::thread::spawn(move || {
-            let _ = tx.send(reyremote::discover());
+            let _ = tx.send(reyremote::discover().map(|peers| (peers, SystemTime::now())));
             ctx.request_repaint();
         });
     }
     fn poll(&mut self, ctx: &egui::Context) {
         let event = self.discovery.as_ref().map(|rx| rx.try_recv());
         match event {
-            Some(Ok(Ok(peers))) => {
+            Some(Ok(Ok((peers, read_at)))) => {
                 self.discovery = None;
                 self.tailnet_note = format!(
                     "{} devices reported by Tailscale. Online status is not RustDesk reachability.",
@@ -183,6 +203,7 @@ impl App {
                 );
                 self.peers = peers;
                 self.tailnet_fresh = true;
+                self.tailnet_read = read_at;
             }
             Some(Ok(Err(e))) => {
                 self.discovery = None;
@@ -195,6 +216,16 @@ impl App {
                 self.tailnet_fresh = false;
             }
             _ => {}
+        }
+        if self.tailnet_fresh {
+            // An error means the clock went back: treat the list as old.
+            let age = self.tailnet_read.elapsed().unwrap_or(TAILNET_FRESH_FOR);
+            if age >= TAILNET_FRESH_FOR {
+                self.tailnet_fresh = false;
+                self.tailnet_note = "This list is out of date. Refresh before connecting.".into();
+            } else {
+                ctx.request_repaint_after(TAILNET_FRESH_FOR - age);
+            }
         }
         let mut index = 0;
         while index < self.children.len() {
@@ -244,6 +275,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("▣").size(25.).color(COPPER));
                     ui.vertical(|ui| {
+                        // Long names end in "…" (full text on hover), not under the buttons.
+                        ui.set_max_width((ui.available_width() - DEVICE_BUTTONS).max(80.));
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                         ui.label(RichText::new(&d.name).size(17.).strong());
                         ui.label(
                             RichText::new(format!("{}  ·  {}", d.target.route(), d.target.value()))
@@ -269,7 +303,7 @@ impl App {
                                 if let Some(item) =
                                     s.devices.iter_mut().find(|item| item.target == d.target)
                                 {
-                                    item.favorite = !item.favorite;
+                                    item.favorite = !d.favorite;
                                 }
                                 Ok(())
                             });
@@ -292,12 +326,17 @@ impl App {
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("●").color(if p.online && self.tailnet_fresh {
-                        GREEN
-                    } else {
-                        MUTED
-                    }));
+                    dot(
+                        ui,
+                        if p.online && self.tailnet_fresh {
+                            GREEN
+                        } else {
+                            MUTED
+                        },
+                    );
                     ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - PEER_BUTTONS).max(80.));
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                         ui.label(RichText::new(&p.name).size(17.).strong());
                         ui.label(
                             RichText::new(format!(
@@ -372,9 +411,7 @@ impl App {
             if save {
                 match Target::parse(&e.address) {
                     Ok(t) => {
-                        let before = self.store.devices.len();
-                        self.change(|s| s.add(&e.name, &e.group, t));
-                        if self.store.devices.len() == before {
+                        if !self.change(|s| s.add(&e.name, &e.group, t)) {
                             self.editor = Some(e);
                         }
                     }
@@ -419,6 +456,11 @@ impl App {
 fn primary(label: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label).strong().color(INK)).fill(COPPER)
 }
+/// Drawn, because the built-in fonts have no "●".
+fn dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, color);
+}
 fn heading(ui: &mut egui::Ui, title: &str, desc: &str) {
     ui.label(RichText::new(title).size(29.).strong());
     ui.label(RichText::new(desc).color(MUTED).size(14.));
@@ -436,7 +478,7 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("◈").size(28.).color(COPPER));
+                    ui.label(RichText::new("🖥").size(28.).color(COPPER));
                     ui.label(RichText::new("ReyRemote").size(22.).strong());
                 });
                 ui.label(
@@ -471,12 +513,12 @@ impl App {
             )
             .show(ctx, |ui| {
                 if let Some((ok, msg)) = self.messages.last().cloned() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(if ok { "●" } else { "!" }).color(if ok {
-                            GREEN
+                    ui.horizontal_wrapped(|ui| {
+                        if ok {
+                            dot(ui, GREEN);
                         } else {
-                            COPPER
-                        }));
+                            ui.label(RichText::new("!").color(COPPER));
+                        }
                         ui.label(msg);
                         if ui.small_button("Dismiss").clicked() {
                             self.messages.clear();
@@ -564,6 +606,18 @@ fn main() -> eframe::Result {
 mod ui_tests {
     use super::*;
     #[test]
+    fn peer_list_becomes_stale() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_store(&ctx, None, Store::default(), None);
+        app.tailnet_fresh = true;
+        app.tailnet_read = SystemTime::now();
+        app.poll(&ctx);
+        assert!(app.tailnet_fresh);
+        app.tailnet_read = SystemTime::now() - TAILNET_FRESH_FOR;
+        app.poll(&ctx);
+        assert!(!app.tailnet_fresh);
+    }
+    #[test]
     fn all_views_render_headlessly_at_minimum_and_default_window_sizes() {
         let ctx = egui::Context::default();
         let mut store = Store::default();
@@ -583,6 +637,7 @@ mod ui_tests {
             online: true,
         }];
         app.tailnet_fresh = true;
+        app.tailnet_read = SystemTime::now();
         for size in [[850., 540.], [1030., 700.]] {
             for view in [
                 View::Devices,
