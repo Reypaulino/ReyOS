@@ -72,7 +72,7 @@ ensure_sudo() {
     sudo -v || { printf "  ${RED}Authentication failed.${RST}\n"; return 1; }
   fi
   # keep the sudo credential cache alive for the rest of the session so
-  # later actions (updates, system care, permissions, reboot...)
+  # later authenticated actions (system care, permissions, reboot...)
   # don't prompt again
   ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 60; done ) < /dev/null > /dev/null 2>&1 &
   disown
@@ -170,12 +170,23 @@ pkg_full() {
   # tested snapshot, which a plain pacman -Syu doesn't. --yes (this menu item
   # is the confirmation) runs it as a system service, so closing the terminal
   # or a desktop restart mid-update can't stop it half-way.
-  if command -v reyos-channel >/dev/null; then
-    sudo reyos-channel upgrade --yes
+  # These exact commands already have narrowly scoped packaged sudoers
+  # authorization. Never run ensure_sudo/sudo -v here and never retry
+  # interactively if the installed authorization is missing.
+  local rc
+  if pkg_has_update_channel; then
+    sudo -n /usr/bin/reyos-channel upgrade --yes
+    rc=$?
   else
-    sudo pacman -Syu
+    sudo -n /usr/bin/pacman -Syu --noconfirm
+    rc=$?
   fi
+  if [ "$rc" -ne 0 ]; then
+    printf "  ${YLW}Update did not complete. If authorization was refused, check the installed ReyOS updater permissions; see the output above.${RST}\\n"
+  fi
+  return "$rc"
 }
+pkg_has_update_channel() { [ -e /usr/bin/reyos-channel ] || [ -L /usr/bin/reyos-channel ]; }
 pkg_cache_mb() { du -sm /var/cache/pacman/pkg 2>/dev/null | cut -f1; }
 PKG_CACHE=/var/cache/pacman/pkg
 CLEANUP_LOG="${XDG_STATE_HOME:-$HOME/.local/state}/reyos/cleanup.log"  # shared with Control Center
@@ -769,7 +780,7 @@ system_updates() {
          box_wait ;;
       2) log_before=$(wc -l < /var/log/pacman.log 2>/dev/null || echo 0)
          box_open "INSTALLING UPDATES" "please don't turn the computer off"
-         framed as_admin pkg_full; update_rc=$?
+         framed pkg_full; update_rc=$?
          border_line "$MID"
          changed=0
          if [ "$update_rc" -eq 0 ]; then
