@@ -2,6 +2,13 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-28 — File Explorer: own Trash, roomier layout (reyos-file-explorer 0.4.0-1)
+
+- **Owner's report:** Trash opened Dolphin. It now opens inside, with the original folder and date, Restore (never replaces a file; unknown origin goes to Home) and Empty Trash with a question. Empty deletes only what was counted. It reads the home Trash itself, because GIO's trash needs gvfs, which ReyOS doesn't ship. Trash on other drives still opens in Dolphin ("Other drives…").
+- **Layout** (handoff Gate 1): the path has its own row and shows its end when long, bigger icons and rows, wider Places, accent color behind one button. Narrow windows no longer cut off the tools.
+- Moving and renaming use the kernel's own "don't replace" rename where the drive supports it.
+- **Tested:** 18 tests, clicked through in a container with throwaway files, 500 to 1280 px, split, 200%, dark and light, update from 0.3.0. Codex FIX x2, then SHIP. Not tested: Wayland by hand. Details in `tools/rustyfiles/preview/TEST-RESULTS.md`.
+
 ## 2026-12-28 — System Tools: no password for updates and restart (reyos-control-center 1.0.0-39)
 
 - **Bug (owner's report):** Install updates asked for the password. ReyOS's sudo rules allow `reyos-channel upgrade --yes` and `reboot` without one, but the menu asked for it before every admin action. These two now go straight to sudo, which only asks where the rules don't allow it. Everything else still asks.

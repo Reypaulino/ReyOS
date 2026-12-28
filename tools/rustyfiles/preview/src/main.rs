@@ -706,7 +706,11 @@ fn build(app: &gtk::Application, home: &Path) {
     ]);
     themes.set_tooltip_text(Some("Accent color"));
     let appearance = gtk::MenuButton::new();
-    appearance.set_icon_name("preferences-desktop-theme-symbolic");
+    appearance.set_child(Some(&icon(&[
+        "color-fill-symbolic",
+        "preferences-desktop-theme-symbolic",
+        "applications-graphics-symbolic",
+    ])));
     appearance.set_tooltip_text(Some("Appearance"));
     appearance.set_size_request(40, 40);
     let appearance_menu = gtk::Popover::new();
@@ -817,6 +821,10 @@ fn build(app: &gtk::Application, home: &Path) {
     main.set_end_child(Some(&content));
     main.set_resize_start_child(false);
     main.set_shrink_start_child(false);
+    // The window gets no narrower than its tools instead of cutting them off.
+    main.set_shrink_end_child(false);
+    pair.set_shrink_start_child(false);
+    pair.set_shrink_end_child(false);
     main.set_position(260);
 
     let window = gtk::ApplicationWindow::builder()
@@ -866,6 +874,8 @@ fn build(app: &gtk::Application, home: &Path) {
             trash_tools[0].set_sensitive(some);
             if !location.has_focus() {
                 location.set_text(&path.to_string_lossy());
+                // A long path shows its end: the folder you are in.
+                location.set_position(-1);
             }
             back.set_sensitive(!v.back.borrow().is_empty());
             forward.set_sensitive(!v.forward.borrow().is_empty());
@@ -1173,7 +1183,7 @@ fn build(app: &gtk::Application, home: &Path) {
                     1 => "1 item".to_string(),
                     n => format!("{n} items"),
                 };
-                let hidden = if entries.len() > v.trashed.borrow().len() {
+                let hidden = if entries.iter().any(|e| !v.trashed.borrow().contains(e)) {
                     "\nThat includes items the list doesn't show now."
                 } else {
                     ""

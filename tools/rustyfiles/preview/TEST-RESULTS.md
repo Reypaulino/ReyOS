@@ -1,8 +1,14 @@
-# Test results, 2026-12-28 (0.4.0, Trash view)
+# Test results, 2026-12-28 (0.4.0, Trash view and roomier layout)
 
-16 tests, clippy `-D warnings` and fmt pass on the stable snapshot (2026/12/26). Clicked through in a container (X11) with throwaway files, disk checked after each step: open from the sidebar and by typing `trash:/`, restore a file and a folder, refuse to replace a newer file, restore an item with an empty `.trashinfo` to Home, file shortcuts do nothing in the Trash, Enter in the Empty question cancels, Empty deletes only what was counted (a file trashed meanwhile stays), Back.
+18 tests, clippy `-D warnings` and fmt pass on the stable snapshot (2026/12/26); the package builds, installs and has all its libraries.
 
-**Not tested:** Wayland by hand, a very large Trash, restoring to another drive (refused by design).
+**Trash**, clicked through in a container (X11) with throwaway files, disk checked after each step: open from the sidebar, restore a file and a folder, refuse to replace a newer file, restore an item with an empty `.trashinfo` to Home, file shortcuts do nothing in the Trash, Enter in the Empty question cancels. Empty deletes only what was counted: a file trashed meanwhile and one replaced under the same name both stay. With a filter on, the question says it includes items not shown.
+
+**Layout** (handoff Gate 1), looked at in screenshots: 500, 720, 900, 1150 and 1280 px, single and split, 200% scale, a dark and a light palette, long path, long and non-UTF-8 names. Changed after the first look: content was cut off in narrow windows, a grey band behind the toolbar, the Appearance icon, and a long path now shows its end.
+
+**Not tested:** Wayland by hand, 150% scale, each of the six other Looks, long drive names, a very large Trash, restoring to another drive (refused by design).
+
+**Known limits:** a folder restored by another program at the very moment Empty deletes it can lose files. On network and FUSE drives that lack the kernel's "don't replace" rename, GIO checks first instead, as before.
 
 # Test results, 2026-12-17 (0.3.0, Dolphin-style layout)
 

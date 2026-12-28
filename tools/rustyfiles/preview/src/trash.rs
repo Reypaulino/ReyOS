@@ -16,6 +16,7 @@ use std::{
         },
     },
     path::{Component, Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 const INFO_BYTES: usize = 64 * 1024;
@@ -30,7 +31,7 @@ pub struct Entry {
     pub deleted: String,
     pub is_dir: bool,
     pub size: u64,
-    /// Device, inode and change time: tells whether a name still holds the same file.
+    /// Device, inode and modification time: tells whether a name still holds the same file.
     id: (u64, u64, i64, i64),
     /// The .trashinfo as it was read.
     info: Option<Vec<u8>>,
@@ -53,11 +54,19 @@ pub fn home_trash() -> PathBuf {
     glib::user_data_dir().join("Trash")
 }
 
+/// One change at a time: a folder must not be restored while it is being deleted.
+static CHANGING: Mutex<()> = Mutex::new(());
+
+fn changing() -> MutexGuard<'static, ()> {
+    CHANGING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The opened trash. Everything goes through these folders, so swapping one for a link
 /// meanwhile can't lead to files that aren't trash.
 struct Trash {
     files: fs::File,
-    info: fs::File,
+    /// Missing: the files are still listed, from an unknown folder.
+    info: Option<fs::File>,
 }
 
 fn open_dir(path: &Path) -> io::Result<fs::File> {
@@ -85,23 +94,26 @@ impl Trash {
         let base = open_dir(path)?;
         Ok(Self {
             files: open_dir(&inside(&base, "files"))?,
-            info: open_dir(&inside(&base, "info"))?,
+            info: match open_dir(&inside(&base, "info")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                info => Some(info?),
+            },
         })
     }
     fn file(&self, stored: &OsStr) -> PathBuf {
         inside(&self.files, stored)
     }
-    fn info(&self, stored: &OsStr) -> PathBuf {
+    fn info(&self, stored: &OsStr) -> Option<PathBuf> {
         let mut name = stored.to_os_string();
         name.push(".trashinfo");
-        inside(&self.info, name)
+        Some(inside(self.info.as_ref()?, name))
     }
     fn read_info(&self, stored: &OsStr) -> Option<Vec<u8>> {
         let mut data = Vec::new();
         fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(self.info(stored))
+            .open(self.info(stored)?)
             .and_then(|f| f.take(INFO_BYTES as u64 + 1).read_to_end(&mut data))
             .ok()?;
         Some(data)
@@ -112,14 +124,18 @@ impl Trash {
     }
     /// Its file is gone from the trash. Keeps the information of a newer one.
     fn forget(&self, entry: &Entry) {
-        if entry.info.is_some() && self.read_info(&entry.stored) == entry.info {
-            let _ = fs::remove_file(self.info(&entry.stored));
+        if entry.info.is_some()
+            && self.read_info(&entry.stored) == entry.info
+            && let Some(path) = self.info(&entry.stored)
+        {
+            let _ = fs::remove_file(path);
         }
     }
 }
 
 fn id(meta: &fs::Metadata) -> (u64, u64, i64, i64) {
-    (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+    // Not the change time: deleting one hard link changes it for the others.
+    (meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec())
 }
 
 fn percent_decode(text: &[u8]) -> Option<Vec<u8>> {
@@ -214,6 +230,7 @@ pub fn list(trash: &Path, query: &str) -> io::Result<Vec<Entry>> {
 /// Put it back where it was, or into `home` when that isn't known. Never replaces
 /// anything. Returns the new place.
 pub fn restore(trash: &Path, entry: &Entry, home: &Path) -> Result<PathBuf, String> {
+    let _changing = changing();
     let trash = Trash::open(trash).map_err(|e| e.to_string())?;
     match trash.unchanged(entry) {
         Ok(true) => {}
@@ -247,6 +264,7 @@ pub fn restore(trash: &Path, entry: &Entry, home: &Path) -> Result<PathBuf, Stri
 /// Delete these entries for good. Only what the user was asked about: what was trashed
 /// or changed meanwhile stays. Links are removed, never followed.
 pub fn delete(trash: &Path, entries: &[Entry]) -> Result<(), String> {
+    let _changing = changing();
     let trash = Trash::open(trash).map_err(|e| e.to_string())?;
     let (mut failed, mut reason) = (0, String::new());
     for entry in entries {
@@ -462,6 +480,19 @@ mod tests {
         fs::remove_file(trash.join("files/a")).unwrap();
         delete(&trash, &shown).unwrap();
         assert!(trash.join("info/a.trashinfo").exists());
+    }
+
+    #[test]
+    fn hard_links_are_deleted_and_missing_information_is_no_empty_trash() {
+        let f = Fixture::new("hardlinks");
+        let trash = f.trash();
+        fs::write(trash.join("files/a"), "x").unwrap();
+        fs::hard_link(trash.join("files/a"), trash.join("files/b")).unwrap();
+        fs::remove_dir(trash.join("info")).unwrap();
+        let shown = list(&trash, "").unwrap();
+        assert_eq!((shown.len(), shown[0].folder()), (2, None));
+        delete(&trash, &shown).unwrap();
+        assert!(list(&trash, "").unwrap().is_empty());
     }
 
     #[test]

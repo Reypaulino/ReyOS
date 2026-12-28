@@ -77,6 +77,7 @@ impl Palette {
         format!(
             "window, dialog {{ background: {window}; color: {text}; }}
 headerbar {{ background: {window}; color: {text}; border-bottom: 1px solid alpha({text}, 0.12); box-shadow: none; }}
+popover > contents {{ background: {window}; color: {text}; border: 1px solid alpha({text}, 0.12); }}
 .dim-label {{ color: {muted}; opacity: 1; }}
 paned > separator {{ background: alpha({text}, 0.10); min-width: 1px; background-image: none; }}
 {b}, entry, dropdown > button {{ background: alpha({text}, 0.07); color: {text}; border: 1px solid alpha({text}, 0.12); border-radius: 8px; box-shadow: none; text-shadow: none; }}
@@ -86,7 +87,7 @@ paned > separator {{ background: alpha({text}, 0.10); min-width: 1px; background
 entry:focus-within {{ border-color: {accent}; outline: none; }}
 .pathbar {{ padding: 10px 12px 0 12px; }}
 .pathbar entry.location {{ min-height: 34px; }}
-.toolbar {{ padding: 10px 12px 8px 12px; }}
+.toolbar {{ background: transparent; padding: 10px 12px 8px 12px; }}
 .toolbar separator {{ background: alpha({text}, 0.12); margin: 4px 4px; min-width: 1px; }}
 .views {{ padding: 0 12px 12px 12px; }}
 .views > separator {{ background: transparent; min-width: 10px; }}

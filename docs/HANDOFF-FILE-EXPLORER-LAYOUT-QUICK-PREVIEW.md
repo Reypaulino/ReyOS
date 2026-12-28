@@ -1,6 +1,8 @@
 # ReyOS File Explorer — layout fixes and Quick Preview roadmap
 **Claude first-read handoff — 2026-12-28; Codex review.**
 
+**Status 2026-12-28:** Gate 1 built, tested and released with the in-app Trash as 0.4.0-1 (owner approved the update). Results in `tools/rustyfiles/preview/TEST-RESULTS.md`. Gate 2 and 3 not started.
+
 ## Baseline and issue
 User reports address bar too long and touching Hide/Split icons, small toolbar/file icons, narrow Places and Devices. Wants to see documents without opening LibreOffice. Base is main `e4874613d5226dd0861f8b79d7d2616fd13f49b3` (current packaged File Explorer 0.3.0-2 in `tools/rustyfiles/preview/packaging/PKGBUILD`; README/test notes still describe earlier previews, so check installed version on owner's desktop). This candidate uses existing native Rust/GTK4 and ReyOS theme sync, not a replacement file manager or web shell.
 
