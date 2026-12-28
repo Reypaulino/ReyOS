@@ -22,6 +22,36 @@ Archive SHA-256: 37296f1b1b99342ee23d26e8ba345764da255fefda54485063a1afb6a8d8f6c
 4. Test the optional private relay only if needed in the owner's tailnet with access rules in place. Validate actual Docker Compose and ARM64, turn off the test service afterward, and keep private keys out of Git.
 5. The next UI milestone is a single integrated password and session interface. Use the supported upstream UI bridge in a source-built, license-compliant engine fork if pursuing it. Keep the official credential and authorization checks. No change to main, system packages, or ISO in this preview.
 
+## v0.2.0 results (Claude, 2026-12-28, ReyOS laptop)
+
+Task: ReyRemote 0.2 acceptance. Owner: Claude. Reviewer: Codex. Status:
+**step 1 passed in isolation; Wayland step blocked** (see below). Not installed,
+merged, published or deployed.
+
+Passed: 13 tests, clippy, fmt, portable build from the pinned package,
+packaging/smoke.sh. No missing linked libraries on ReyOS. Live, two clean
+containers (X11, no RustDesk or Flatpak installed): dashboard and host show the
+same ID; Quick connect, password prompt, remote screen; the one-time password
+changed after use; the host stays open when the dashboard closes.
+
+**Blocker on ReyOS Wayland:** the bundled engine captures with GStreamer's
+`pipewiresrc`, and ReyOS doesn't ship `gst-plugin-pipewire` (checked on the
+laptop). The Flathub app has its own copy, so it isn't affected. Diagnostics now
+shows this. `libxdo` is also absent (X11 input). Needs the owner's OK to install,
+then a real Wayland test; a ReyOS package would depend on both.
+
+Fixed after Codex's review: folder names with `:`, `;` or `$` are refused
+(library path); a tracking error no longer ends the host; an ID read before the
+host started is dropped; relay `stop` works without Tailscale.
+
+Open, before the relay is ever started: check that a wrong key is really
+refused (an empty key after a storage failure turns the check off), and firewall
+the ports for Docker (binding to the Tailscale address alone isn't enough).
+Open, before the archive is shared: host the complete RustDesk source
+ourselves or confirm it stays available (AGPL section 6).
+
+Not tested: Wayland, iPhone, web viewer, file copy, approval/rejection, relay.
+
 # Claude handoff — ReyRemote v0.1 (2026-12-27)
 
 ## Scope and boundaries

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+if [[ "${1:-check}" == stop ]]; then
+    # Must work without Tailscale. Compose only needs some value to read the file.
+    TAILNET_IP=100.64.0.1 docker compose down
+    exit
+fi
 TAILNET_IP=$(tailscale ip -4)
 export TAILNET_IP
 python3 - <<'PY'
@@ -25,6 +30,5 @@ case "${1:-check}" in
         done
         echo "Public key unavailable. Inspect the hbbs container before continuing." >&2
         exit 1 ;;
-    stop) docker compose down ;;
     *) echo "Usage: bash private-relay.sh [check|start|stop]" >&2; exit 2 ;;
 esac

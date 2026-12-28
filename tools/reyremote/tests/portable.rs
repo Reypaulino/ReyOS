@@ -58,6 +58,11 @@ esac
         let mut child = launch_with(&engine, &Target::parse("987654321").unwrap(), mode).unwrap();
         assert!(child.wait().unwrap().success());
     }
+    for bad in ["a:b", "a;b", "a$b"] {
+        let link = dir.join(bad);
+        symlink(&dir, &link).unwrap();
+        assert!(bundled_engine(&link).is_none(), "{bad}");
+    }
     fs::remove_file(root.join("lib/libapp.so")).unwrap();
     assert!(bundled_engine(&dir).is_none());
     fs::remove_dir_all(dir).unwrap();

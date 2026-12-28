@@ -440,7 +440,9 @@ pub const WEB_VIEWER: &str = "https://rustdesk.com/web/";
 pub const IPHONE_VIEWER: &str =
     "https://apps.apple.com/us/app/rustdesk-remote-desktop/id1581225015";
 pub fn bundled_engine(dir: &Path) -> Option<Engine> {
-    if !dir.is_absolute() {
+    // The folder ends up in LD_LIBRARY_PATH, where these characters separate or
+    // expand paths and could load libraries from somewhere else.
+    if !dir.is_absolute() || dir.to_str().is_none_or(|p| p.contains([':', ';', '$'])) {
         return None;
     }
     let root = dir.join("engine");
@@ -606,6 +608,25 @@ pub fn diagnostics() -> Vec<(String, String)> {
         result.push((
             label.into(),
             if exists { "Detected" } else { "Not detected" }.into(),
+        ));
+    }
+    if !matches!(find_engine(), None | Some(Engine::Flatpak(_))) {
+        // The Flathub app brings its own copy.
+        let found = [
+            "/usr/lib/gstreamer-1.0",
+            "/usr/lib64/gstreamer-1.0",
+            "/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+        ]
+        .iter()
+        .any(|dir| Path::new(dir).join("libgstpipewire.so").is_file());
+        result.push((
+            "Wayland screen sharing plugin".into(),
+            if found {
+                "Found"
+            } else {
+                "Missing (gst-plugin-pipewire on ReyOS)"
+            }
+            .into(),
         ));
     }
     let mut gpu = Vec::new();

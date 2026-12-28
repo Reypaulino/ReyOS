@@ -245,6 +245,7 @@ impl App {
         match reyremote::open_rustdesk() {
             Ok(child) => {
                 self.children.push(child);
+                self.own_id_request = None; // an answer from before the host started
                 self.register_until = Some(std::time::Instant::now() + Duration::from_secs(32));
                 self.retry_id_at = Some(std::time::Instant::now() + Duration::from_secs(2));
                 self.own_id = None;
@@ -387,9 +388,8 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    let mut child = self.children.swap_remove(index);
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    // Stop tracking only: it may be the host of a live session.
+                    drop(self.children.swap_remove(index));
                     self.message(false, format!("Unable to track launched process: {e}"));
                 }
             }
