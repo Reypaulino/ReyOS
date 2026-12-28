@@ -1,6 +1,6 @@
 [package]
 name = "reyos-box-preview"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 publish = false
 
@@ -9,8 +9,9 @@ name = "reyos-file-explorer"
 path = "src/main.rs"
 
 [dependencies]
-gtk = { package = "gtk4", version = "0.10", features = ["v4_6"] }
+gtk = { package = "gtk4", version = "0.10", features = ["v4_8"] }
 rf-core = { git = "https://github.com/gelenmedya/rustyfiles", rev = "e2eade58ab1afb60ac74961da9f1b4b63e817ae7" }
 
 libc = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "pnm"] }
 rustix = { version = "1", features = ["fs"] }

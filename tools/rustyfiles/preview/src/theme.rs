@@ -90,10 +90,12 @@ entry:focus-within {{ border-color: {accent}; outline: none; }}
 .toolbar {{ background: transparent; padding: 10px 12px 8px 12px; }}
 .toolbar separator {{ background: alpha({text}, 0.12); margin: 4px 4px; min-width: 1px; }}
 .views {{ padding: 0 12px 12px 12px; }}
-.views > separator {{ background: transparent; min-width: 10px; }}
+.views > separator, .pair > separator {{ background: transparent; min-width: 10px; }}
 .view {{ background: {view}; border: 1px solid alpha({text}, 0.12); border-radius: 10px; }}
 .view.active {{ border-color: {accent}; }}
 .view .status {{ padding: 5px 12px; border-top: 1px solid alpha({text}, 0.08); font-size: 0.92em; }}
+.preview {{ background: {view}; border: 1px solid alpha({text}, 0.12); border-radius: 10px; padding: 10px; margin-left: 10px; }}
+.preview-name {{ font-weight: bold; }}
 .sidebar {{ background: alpha({text}, 0.035); }}
 list, textview, textview text {{ background: {view}; color: {text}; }}
 list {{ padding: 4px; }}

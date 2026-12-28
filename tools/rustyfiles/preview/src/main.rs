@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+mod pane;
 mod theme;
 
 /// Stands for the Trash in a view's path and history. Not a real path, and not
@@ -742,6 +743,15 @@ fn build(app: &gtk::Application, home: &Path) {
     header.pack_end(&appearance);
     header.pack_end(&split);
     header.pack_end(&hidden);
+    let preview = gtk::ToggleButton::new();
+    preview.set_child(Some(&icon(&[
+        "view-preview-symbolic",
+        "document-preview-symbolic",
+        "view-right-pane-symbolic",
+    ])));
+    preview.set_tooltip_text(Some("Preview the selected file (Space)"));
+    preview.set_size_request(40, 40);
+    header.pack_end(&preview);
 
     // Toolbar over the folder view.
     let copy_b = icon_button(&["edit-copy-symbolic"], "Copy (Ctrl+C)");
@@ -793,13 +803,21 @@ fn build(app: &gtk::Application, home: &Path) {
     let pair = gtk::Paned::new(gtk::Orientation::Horizontal);
     pair.set_start_child(Some(&views[0].frame));
     pair.set_end_child(Some(&views[1].frame));
-    pair.set_vexpand(true);
-    pair.add_css_class("views");
+    let pane = pane::Pane::new();
+    let body = gtk::Paned::new(gtk::Orientation::Horizontal);
+    body.set_start_child(Some(&pair));
+    body.set_end_child(Some(&pane.frame));
+    body.set_resize_end_child(false);
+    body.set_shrink_start_child(false);
+    body.set_shrink_end_child(false);
+    body.set_vexpand(true);
+    body.add_css_class("views");
+    pair.add_css_class("pair");
     views[1].frame.set_visible(false);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.append(&pathbar);
     content.append(&toolbar);
-    content.append(&pair);
+    content.append(&body);
 
     // Places sidebar.
     let places_list = gtk::ListBox::new();
@@ -850,7 +868,7 @@ fn build(app: &gtk::Application, home: &Path) {
         let (cur, clipboard, location) = (cur.clone(), clipboard.clone(), location.clone());
         let (back, forward, up, paste_b) =
             (back.clone(), forward.clone(), up.clone(), paste_b.clone());
-        let (filter, window) = (filter.clone(), window.clone());
+        let (filter, window, pane) = (filter.clone(), window.clone(), pane.clone());
         let file_tools: Vec<gtk::Widget> = vec![
             copy_b.clone().upcast(),
             cut_b.clone().upcast(),
@@ -891,6 +909,7 @@ fn build(app: &gtk::Application, home: &Path) {
                 None => "/".into(),
             };
             window.set_title(Some(&format!("{name} — ReyOS File Explorer")));
+            pane.show(selected(&v).as_deref());
         })
     };
     for v in &views {
@@ -922,6 +941,31 @@ fn build(app: &gtk::Application, home: &Path) {
         let s = set_active.clone();
         focus.connect_enter(move |_| s(i));
         v.frame.add_controller(focus);
+        // The preview follows the selection of the active view.
+        let (view, act, side) = (Rc::downgrade(v), active.clone(), pane.clone());
+        v.list.connect_row_selected(move |_, _| {
+            if let Some(view) = view.upgrade().filter(|_| act.get() == i) {
+                side.show(selected(&view).as_deref());
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        let toggle = preview.clone();
+        keys.connect_key_pressed(move |_, key, _, held| {
+            let plain = !held.intersects(
+                gtk::gdk::ModifierType::CONTROL_MASK
+                    | gtk::gdk::ModifierType::ALT_MASK
+                    | gtk::gdk::ModifierType::SHIFT_MASK,
+            );
+            if plain
+                && (key == gtk::gdk::Key::space
+                    || key == gtk::gdk::Key::Escape && toggle.is_active())
+            {
+                toggle.set_active(!toggle.is_active());
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        v.list.add_controller(keys);
         let w = window.clone();
         let view = v.clone();
         v.list.connect_row_activated(move |_, row| {
@@ -1441,6 +1485,39 @@ fn build(app: &gtk::Application, home: &Path) {
                     });
                 }
                 _ => {}
+            }
+        });
+    }
+
+    {
+        let (cur, pane, body) = (cur.clone(), pane.clone(), body.clone());
+        preview.connect_toggled(move |b| {
+            pane.frame.set_visible(b.is_active());
+            if b.is_active() {
+                body.set_position(body.width() * 55 / 100);
+                pane.show(selected(&cur()).as_deref());
+            } else {
+                pane.clear();
+            }
+        });
+    }
+    {
+        let (preview, cur) = (preview.clone(), cur.clone());
+        pane.close.connect_clicked(move |_| {
+            preview.set_active(false);
+            cur().list.grab_focus();
+        });
+    }
+    {
+        let (cur, window, side) = (cur.clone(), window.clone(), Rc::downgrade(&pane));
+        pane.open.connect_clicked(move |_| {
+            if let Some(path) = side.upgrade().and_then(|p| p.path()) {
+                let v = cur();
+                if path.is_dir() {
+                    go(&v, path, Nav::Go);
+                } else {
+                    open_file(&v, path, &window);
+                }
             }
         });
     }

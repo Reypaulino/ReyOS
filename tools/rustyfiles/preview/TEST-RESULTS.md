@@ -1,3 +1,17 @@
+# Test results, 2026-12-28 (0.5.0, Quick Preview, handoff Gate 2 part 1)
+
+23 tests, clippy `-D warnings` and fmt pass on the stable snapshot (2026/12/26); the package builds and installs.
+
+**What it does:** Space (or the button) opens a pane that follows the selection: text (first 64 KB), PNG, JPEG, WebP, GIF (first frame) and BMP pictures, PDF pages with page and zoom buttons. Other files say so. Selecting never starts another app; double-click works as before, and Open does the same from the pane.
+
+**Limits and safety:** by content, not by name. Pictures: Rust decoders, 100 MB file, 30000 px a side, 400 MB memory. PDF: Poppler in bubblewrap, without network, home or /etc, only the opened file as its input; 2 GB memory, 15 s. One file is read at a time, the newest wish wins, and closing the pane ends it and frees the content. Nothing is stored on disk. Without a working sandbox there is no PDF preview, never an unprotected one.
+
+**Clicked through in a container (X11):** text, photo, two-page PDF, .docx, pipe, quick scrolling, next page, zoom, split view, 900 px window, Escape, Space inside the filter box. File checksums unchanged, no helper left running.
+
+**Not tested:** Wayland by hand, password-locked PDF, very large real PDFs, network drives. **Not reviewed by Codex** (usage limit; the owner said to go ahead).
+
+**Not in it yet:** Word, Excel, PowerPoint and OpenDocument files, SVG, HEIC, previous/next file buttons.
+
 # Test results, 2026-12-28 (0.4.0, Trash view and roomier layout)
 
 18 tests, clippy `-D warnings` and fmt pass on the stable snapshot (2026/12/26); the package builds, installs and has all its libraries.

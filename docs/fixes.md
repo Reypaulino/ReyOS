@@ -2,6 +2,11 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-28 — File Explorer: Quick Preview (reyos-file-explorer 0.5.0-1)
+
+- **Owner's request, handoff Gate 2 part 1.** Space shows the selected text file, picture or PDF in a pane, without starting LibreOffice or another app. PDFs are drawn by Poppler in a sandbox without network or the user's files; pictures by Rust decoders with limits. New dependencies: bubblewrap, poppler.
+- **Tested:** 23 tests, clicked through in a container. Not reviewed by Codex (usage limit). Not tested: Wayland by hand. Details in `tools/rustyfiles/preview/TEST-RESULTS.md`.
+
 ## 2026-12-28 — Updates: no snapshot for app updates, Flatpak counts everywhere (reyos-base 1.1.0-15, reyos-control-center 1.0.0-40, reyos-control-center-gui 1.0.0-168, reyos-update-notifier 1.0.0-6)
 
 - **Owner's request.** An update with only ReyOS apps no longer takes a snapshot; with only two kept, app updates pushed out the one from before the last system update. The pre-update hook now gets the package names (`NeedsTargets`) and skips only when all are on its list of apps. Arch packages, ReyOS's boot, login, base and desktop setup, and any package it doesn't know still get one. `tests/test_update_snapshot.py` fails when a new ReyOS package isn't sorted into either group.

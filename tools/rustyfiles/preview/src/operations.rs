@@ -95,6 +95,11 @@ pub fn text_preview(path: &Path) -> io::Result<String> {
     if !f.metadata()?.is_file() {
         return Err(invalid("Not a regular file"));
     }
+    text_of(f).map(|(text, _)| text)
+}
+
+/// The start of an opened file, and whether there is more.
+pub fn text_of(f: fs::File) -> io::Result<(String, bool)> {
     let mut data = Vec::new();
     f.take(PREVIEW_BYTES as u64 + 1).read_to_end(&mut data)?;
     let cut = data.len() > PREVIEW_BYTES;
@@ -117,7 +122,7 @@ pub fn text_preview(path: &Path) -> io::Result<String> {
         end -= 1;
     }
     text.truncate(end);
-    Ok(text)
+    Ok((text, cut))
 }
 
 #[cfg(test)]
