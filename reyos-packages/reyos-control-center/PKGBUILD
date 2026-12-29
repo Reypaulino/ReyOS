@@ -1,7 +1,7 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-control-center
 pkgver=1.0.0
-pkgrel=41
+pkgrel=42
 pkgdesc="ReyOS System Tools — terminal quick-launcher for system care, updates, network, and disk utilities"
 arch=('any')
 license=('MIT')
@@ -9,7 +9,7 @@ license=('MIT')
 # note) -- swapped to fastfetch here too, and skel.bashrc's hook now calls
 # `fastfetch` instead of `neofetch`.
 depends=('htop' 'flatpak' 'openssh' 'rsync' 'fastfetch' 'libnotify' 'pacman-contrib' 'ufw' 'python' 'smartmontools' 'fakeroot')
-optdepends=('reyos-system-services: optional native update notification and diagnostics')
+optdepends=('reyos-system-services: native update history, notification and diagnostics')
 source=()
 sha256sums=()
 

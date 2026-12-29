@@ -632,35 +632,32 @@ class PkgWorker(_Worker):
         return [p for p in REYOS_DEFAULT_APPS if p in repo_names and p not in installed]
 
     def _update_reyos_apps(self, emit):
-        """Upgrades installed reyos-* packages (and installs missing default
-        ReyOS apps) together with the rest of the system's waiting updates,
-        in one transaction -- never `pacman -Sy` + a partial `-S`. Which
-        ReyOS apps are new is read from the repo over HTTPS, like the login
-        notifier, so nothing is synced unless something is installed.
-        Returns (ok, message)."""
-        emit("Checking for ReyOS app updates...")
-        repo = app_updates.repo_versions()
-        if not repo:
-            return False, "Couldn't reach the ReyOS package repository. Check your network connection."
+        """Use the same guarded, installed-apps-only action as System Tools.
+        Never silently upgrade Arch or install missing default apps from this
+        button. A dependency conflict is a request for a full update instead.
+        """
         try:
-            updates = app_updates.reyos_updates(repo)
-        except (app_updates.VersionCheckError, OSError, ValueError, subprocess.SubprocessError):
-            return False, "Couldn't compare ReyOS app versions, so nothing was changed. Try again later."
-        to_install = [u["package"] for u in updates] + self._missing_default_apps(set(repo))
-        if not to_install:
-            return True, "ReyOS apps are already up to date."
-        emit("Updating " + ", ".join(to_install) + " with the system's other waiting updates...")
-        _wait_for_pacman_lock(emit)
-        rc, out = _run_kept(["sudo", "-n", REYOS_ADMIN, "install-reyos"] + to_install, emit)
+            probe = subprocess.run([REYOS_CHANNEL, "help"], capture_output=True,
+                                   text=True, timeout=5)
+            supported = probe.returncode == 0 and "reyos-channel apps " in probe.stdout
+        except (OSError, subprocess.SubprocessError):
+            supported = False
+        if not supported:
+            return False, "Install the latest system updates first: the application-only updater is unavailable."
+        if not _wait_for_pacman_lock(emit):
+            return False, "Another package operation is still running. Try again after it finishes."
+        emit(f"$ sudo {REYOS_CHANNEL} apps --yes")
+        rc, out = _run_kept(["sudo", "-n", REYOS_CHANNEL, "apps", "--yes"], emit)
         if rc == 0:
-            _record_successful_update(emit)
-        return rc == 0, (f"Updated {len(to_install)} ReyOS app(s) and the rest of the system." if rc == 0
-                         else update_errors.explain(out))
+            return True, "ReyOS applications are up to date. Close and reopen any updated applications."
+        if rc == 3:
+            return False, "These applications require a system update. Choose Update everything; no fallback update was started."
+        return False, update_errors.explain(out, "ReyOS application update")
 
     def _run_action(self):
         try:
             emit = self._emit
-            if self.action in ("upgrade", "full", "clean", "reyos", "apps", "channel-stable", "channel-rolling") and _is_live_session():
+            if self.action in ("upgrade", "full", "clean", "reyos", "apps", "flatpak", "channel-stable", "channel-rolling") and _is_live_session():
                 self.finished_ok.emit(False, "Updates and cleanup are disabled in the live session. Install ReyOS first, then update the installed system.")
                 return
             if self.action == "check":
@@ -733,6 +730,8 @@ class PkgWorker(_Worker):
                     self.finished_ok.emit(True, "Full update complete.")
             elif self.action == "reyos":
                 self.finished_ok.emit(*self._update_reyos_apps(emit))
+            elif self.action == "flatpak":
+                self.finished_ok.emit(*_flatpak_update(emit))
             elif self.action == "apps":
                 # The "Updates are ready" dialog: the whole system through the
                 # update channel (ReyOS apps included), missing default ReyOS
@@ -928,6 +927,7 @@ class Backend(QObject):
     pkgFinished = Signal(bool, str)
     restartRecommended = Signal()
     updateOfferReady = Signal("QVariantMap")
+    updateHistoryReady = Signal("QVariantMap")
     # Emitted when any background action starts, so Main.qml can show one
     # app-wide "Working..." message instead of every page needing its own.
     actionStarted = Signal()
@@ -985,6 +985,7 @@ class Backend(QObject):
         self._pkg_worker = None
         self._action_worker = None
         self._offer_worker = None
+        self._history_worker = None
         self._picker_worker = None
         self._browse_worker = None
         self._network_worker = None
@@ -1081,6 +1082,32 @@ class Backend(QObject):
         self._offer_worker.ready.connect(self.updateOfferReady.emit)
         self._offer_worker.start()
 
+    @staticmethod
+    def _read_update_history():
+        # Native read-only parser; no elevation, package sync or log writes.
+        unavailable = {"available": False, "limited": False, "entries": []}
+        try:
+            result = subprocess.run(
+                ["/usr/bin/reyos-system-services", "update-history"],
+                capture_output=True, text=True, timeout=5, check=True,
+            )
+            data = json.loads(result.stdout)
+            if (data.get("schema") == 1 and data.get("available") is True
+                    and isinstance(data.get("entries"), list)):
+                return {"available": True, "limited": bool(data.get("limited")),
+                        "entries": data["entries"][:100]}
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            pass
+        return unavailable
+
+    @Slot()
+    def refreshUpdateHistory(self):
+        if self._history_worker is not None and self._history_worker.isRunning():
+            return
+        self._history_worker = InfoWorker(self._read_update_history)
+        self._history_worker.ready.connect(self.updateHistoryReady.emit)
+        self._history_worker.start()
+
     @Slot(str)
     def runPkgAction(self, action):
         repair = getattr(self, "_boot_repair_worker", None)
@@ -1097,7 +1124,7 @@ class Backend(QObject):
         worker.progress.connect(self.pkgProgress.emit)
         worker.finished_ok.connect(self.pkgFinished.emit)
         worker.finished_ok.connect(
-            lambda ok, _msg: ok and worker.changed and action != "clean" and self.restartRecommended.emit()
+            lambda ok, _msg: ok and worker.changed and action not in ("clean", "reyos", "flatpak") and self.restartRecommended.emit()
         )
         worker.start()
 

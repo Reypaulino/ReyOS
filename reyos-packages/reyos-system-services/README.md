@@ -39,6 +39,12 @@ additional elevated permission, or systemd unit is introduced.
   permission to read smaps_rollup and may be null. RSS includes shared pages;
   don't add up all process RSS. A higher page cache alone isn't a leak.
 
+- **Package update history** (`update-history`, `update-history --text`):
+  read-only recent ALPM package changes from /var/log/pacman.log, max 100
+  from its last 1 MiB, newest first. Displays action and prior/new versions;
+  does not replay commands or infer whole transaction success. Missing logs
+  are explicitly unavailable. No Flatpak/rotated-log history yet.
+
 ## Build, test and enable on a test ReyOS installation
 
 Build the package with `makepkg` as an unprivileged user in Arch/ReyOS,

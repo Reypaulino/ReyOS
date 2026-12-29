@@ -12,6 +12,14 @@ Kirigami.ScrollablePage {
     property string logText: running ? "A package operation started earlier is still running...\n" : ""
     // Why the last update failed, shown above the log so it isn't lost in pacman's output.
     property string pkgError: ""
+    property bool historyVisible: false
+    property bool historyLoading: false
+    property var historyData: ({available: false, limited: false, entries: []})
+
+    function refreshHistory() {
+        historyLoading = true
+        backend.refreshUpdateHistory()
+    }
 
     function appendLog(line) {
         logText += line + "\n"
@@ -28,6 +36,11 @@ Kirigami.ScrollablePage {
             kernelInfo = backend.kernelRestart()
             appendLog(ok ? "\n✓ " + message : "\n✗ " + message)
             pkgError = ok ? "" : message
+            if (historyVisible) page.refreshHistory()
+        }
+        function onUpdateHistoryReady(data) {
+            historyData = data
+            historyLoading = false
         }
         function onOrphansListed(list) {
             orphansLabel.text = list.length > 0
@@ -249,11 +262,11 @@ Kirigami.ScrollablePage {
             visible: moreOptions
 
             Controls.Button {
-                text: "System only"
+                text: "System packages"
                 enabled: !running
                 onClicked: { running = true; logText = ""; backend.runPkgAction("upgrade") }
                 Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: "Updates the system packages, not Flatpak apps, and doesn't clean up."
+                Controls.ToolTip.text: "Updates system and native ReyOS packages through the selected channel, without Flatpak or cleanup."
             }
             Controls.Button {
                 text: "ReyOS apps only"
@@ -261,12 +274,19 @@ Kirigami.ScrollablePage {
                 enabled: !running
                 onClicked: { running = true; logText = ""; backend.runPkgAction("reyos") }
             }
-            Controls.Label {
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                opacity: 0.7
-                text: "ReyOS apps only: Reyva, Reader, Control Center and the other ReyOS apps, nothing else."
+            Controls.Button {
+                text: "Flatpak only"
+                icon.name: "system-software-update"
+                enabled: !running
+                onClicked: { running = true; logText = ""; backend.runPkgAction("flatpak") }
             }
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            visible: moreOptions
+            wrapMode: Text.Wrap
+            opacity: 0.7
+            text: "ReyOS apps only uses the guarded application updater. If system dependencies are needed, it stops and asks you to update everything. Flatpak only does not update native packages."
         }
 
         Kirigami.AbstractCard {
@@ -326,6 +346,79 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             visible: text.length > 0
+        }
+
+        Kirigami.AbstractCard {
+            Layout.fillWidth: true
+            padding: Kirigami.Units.gridUnit
+            contentItem: ColumnLayout {
+                spacing: Kirigami.Units.smallSpacing
+                RowLayout {
+                    Layout.fillWidth: true
+                    Kirigami.Heading { text: "Update history"; level: 3; Layout.fillWidth: true }
+                    Controls.Button {
+                        text: page.historyVisible ? "Hide history" : "Show history"
+                        icon.name: "view-history"
+                        onClicked: {
+                            page.historyVisible = !page.historyVisible
+                            if (page.historyVisible) page.refreshHistory()
+                        }
+                    }
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "Recent pacman package changes, including previous and installed versions. Flatpak history is not included."
+                    opacity: 0.7
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: page.historyVisible
+                    Controls.Button {
+                        text: "Refresh history"
+                        icon.name: "view-refresh"
+                        enabled: !page.historyLoading
+                        onClicked: page.refreshHistory()
+                    }
+                    Controls.BusyIndicator { running: page.historyLoading; visible: running }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        visible: !page.historyLoading
+                        text: !page.historyData.available ? "Package history unavailable."
+                            : page.historyData.entries.length === 0 ? "No package changes in the available log."
+                            : page.historyData.entries.length + " recent package changes" + (page.historyData.limited ? " (limited to recent log records)" : "")
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: page.historyVisible && !page.historyLoading && page.historyData.available
+                    Repeater {
+                        model: page.historyVisible && page.historyData.available ? page.historyData.entries : []
+                        delegate: ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Kirigami.Units.smallSpacing
+                            Controls.Label {
+                                Layout.fillWidth: true
+                                text: modelData.package + " · " + modelData.action
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                font.bold: true
+                            }
+                            Controls.Label {
+                                Layout.fillWidth: true
+                                text: (modelData.previous && modelData.version && modelData.previous !== modelData.version
+                                      ? modelData.previous + " → " + modelData.version
+                                      : modelData.version || modelData.previous) + " · " + modelData.time
+                                textFormat: Text.PlainText
+                                opacity: 0.7
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            Kirigami.Separator { Layout.fillWidth: true }
+                        }
+                    }
+                }
+            }
         }
 
         Kirigami.AbstractCard {

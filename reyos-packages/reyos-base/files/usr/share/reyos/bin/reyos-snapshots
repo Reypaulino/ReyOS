@@ -5,14 +5,14 @@ New installs use btrfs with the @ / @home subvolume layout. This helper
 points Timeshift at the system disk in btrfs mode and takes one snapshot
 before every system update, kept small because ReyOS partitions are small:
 
-- Only the last KEEP automatic snapshots stay (the ones this helper made,
-  recognized by their comment); snapshots a person makes in Timeshift are
+- Normally the last KEEP automatic snapshots stay. Rotation happens only
+  after a new snapshot has its own verified kernel and initramfs. A failed
+  snapshot must not evict existing recovery points. Manual snapshots are
   never touched.
-- Space guard: when the system disk has less than MIN_FREE free or is more
-  than MAX_USED full, automatic snapshots are deleted oldest first, then
-  the "Before restoring" snapshot Timeshift keeps of the system it replaced
-  on a restore; if that isn't enough the update runs without a snapshot. A snapshot never blocks
-  or fails an update.
+- Space guard: when space is short, older automatic snapshots and "Before
+  restoring" snapshots can be reclaimed, but preserve at least the newest
+  of these recovery points. If that isn't enough, warn and update without
+  a new snapshot (the update hook never blocks package transactions).
 - Boot menu: the kernel and initramfs live on the EFI partition, which no
   snapshot contains, so booting an old snapshot with a newer kernel would
   find no matching modules. The running kernel's files are copied to
@@ -280,6 +280,19 @@ def copy_kernel(name, what="before update"):
     os.sync()
 
 
+def has_own_kernel(top, name):
+    """A bootable rollback must not depend on today's EFI kernel."""
+    try:
+        system = TOP / top.folder / "snapshots" / name / top.system
+        return kernel_for(name, system) == esp_path() / "reyos-snapshots" / name
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def newest_bootable(top, names):
+    return next((n for n in sorted(names, reverse=True) if has_own_kernel(top, n)), None)
+
+
 def pre_update():
     cfg = config()
     if not configured(cfg):
@@ -301,42 +314,72 @@ def pre_update():
     with TopLevel(cfg["backup_device_uuid"]) as top:
         if not top.mounted:
             return 0
-        auto = [n for n, c in top.snapshots() if c == COMMENT]
-        # Make room for the new one: keep KEEP - 1, then free space if short.
-        while len(auto) > KEEP - 1 and delete_snapshot(auto[0]):
-            auto.pop(0)
+        auto = [n for n, c in top.snapshots() if c == COMMENT and SNAPSHOT_NAME.fullmatch(n)]
+        # Do not rotate merely because an update started. A failed Timeshift
+        # call, full ESP, or missing kernel must not erase a good rollback.
+        # Under actual space pressure, we can sacrifice older recovery points
+        # first, but never the newest automatic one (or newest pre-restore
+        # point when no automatic point exists). Manual ones are not candidates.
         ok, free, total, used = disk_ok()
-        spare = auto + [n for n, c in top.snapshots() if c.startswith(PRE_RESTORE)]
+        restored = [n for n, c in top.snapshots() if c.startswith(PRE_RESTORE) and SNAPSHOT_NAME.fullmatch(n)]
+        spare = auto[:-1] + (restored if auto else restored[:-1])
+        if not ok:
+            # An earlier failed rotation may have left a newer snapshot with
+            # no kernel. Also protect the newest independently bootable one.
+            protected = newest_bootable(top, auto + restored)
+            spare = [n for n in spare if n != protected]
         while not ok and spare and delete_snapshot(spare[0]):
             spare.pop(0)
             ok, free, total, used = disk_ok()
         if not ok:
-            log(f"only {free / 1024 ** 3:.1f} GB free ({used:.0%} used); updating without a snapshot")
+            log(f"WARNING: only {free / 1024 ** 3:.1f} GB free ({used:.0%} used); "
+                "updating without a new snapshot; newest recovery point retained when present")
             sync_boot_entries({n for n, _ in top.snapshots()})
             return 0
         before = {n for n, _ in top.snapshots()}
-        r = run(["timeshift", "--create", "--comments", COMMENT, "--tags", "O", "--scripted"], timeout=3600)
-        after = {n for n, _ in top.snapshots()}
-        new = sorted(after - before)
-        if r.returncode != 0 or not new:
-            log(f"snapshot failed; updating anyway: {r.stdout.strip()[-300:]} {r.stderr.strip()[-300:]}")
+        try:
+            r = run(["timeshift", "--create", "--comments", COMMENT, "--tags", "O", "--scripted"], timeout=3600)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log(f"WARNING: snapshot creation failed; existing snapshots retained; updating anyway: {e}")
+            sync_boot_entries({n for n, _ in top.snapshots()})
+            return 0
+        current = top.snapshots()
+        # Only identify one new snapshot from this helper, never a coincident
+        # manual Timeshift snapshot or a malformed directory name.
+        new = [n for n, c in current if n not in before and c == COMMENT and SNAPSHOT_NAME.fullmatch(n)]
+        if r.returncode != 0 or len(new) != 1:
+            log(f"WARNING: snapshot creation failed or ambiguous; updating anyway: "
+                f"{r.stdout.strip()[-300:]} {r.stderr.strip()[-300:]}")
         else:
             log(f"snapshot {new[-1]} taken")
             # Taken while pacman holds its lock: without this, pacman refuses
             # to run after booting or restoring the snapshot ("could not lock
             # database").
             lock = TOP / "timeshift-btrfs" / "snapshots" / new[-1] / "@" / "var/lib/pacman/db.lck"
+            lock_removed = True
             try:
                 lock.unlink()
             except FileNotFoundError:
                 pass
             except OSError as e:
+                lock_removed = False
                 log(f"couldn't remove pacman's lock from the snapshot: {e}")
             try:
                 copy_kernel(new[-1])
-            except OSError as e:
-                log(f"couldn't copy the kernel for the boot entry: {e}")
-        sync_boot_entries(after)
+                if lock_removed and has_own_kernel(top, new[-1]):
+                    old_auto = [n for n, c in top.snapshots() if c == COMMENT and n != new[-1]
+                                and SNAPSHOT_NAME.fullmatch(n)]
+                    # Prefer a verified older rollback over a newer incomplete
+                    # one. If no old one verifies, keep the newest old one.
+                    keep_old = newest_bootable(top, old_auto) or (old_auto[-1] if old_auto else None)
+                    for name in old_auto:
+                        if name != keep_old and not delete_snapshot(name):
+                            break
+                else:
+                    log("WARNING: new snapshot could not be fully verified; keeping prior recovery points")
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
+                log(f"WARNING: could not verify new snapshot boot files; keeping prior recovery points: {e}")
+        sync_boot_entries({n for n, _ in top.snapshots()})
     return 0
 
 

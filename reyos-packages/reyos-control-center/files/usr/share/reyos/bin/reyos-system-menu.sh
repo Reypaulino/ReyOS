@@ -190,10 +190,10 @@ pkg_full() {
   # tested snapshot, which a plain pacman -Syu doesn't. --yes (this menu item
   # is the confirmation) runs it as a system service, so closing the terminal
   # or a desktop restart mid-update can't stop it half-way.
-  if command -v reyos-channel >/dev/null; then
-    sudo reyos-channel upgrade --yes
+  if [ -x /usr/bin/reyos-channel ]; then
+    sudo -n /usr/bin/reyos-channel upgrade --yes
   else
-    sudo pacman -Syu
+    sudo -n /usr/bin/pacman -Syu --noconfirm
   fi
 }
 # Only ReyOS apps; the rest of the system stays as it is.
@@ -206,7 +206,9 @@ pkg_reyos_apps() {
     printf "  ${YLW}Install all updates once first: this needs a newer update tool.${RST}\n"
     return 2
   fi
-  sudo reyos-channel apps --yes
+  # Exact packaged sudoers rule; do not fall back to an interactive password
+  # prompt (or a full system upgrade) if authorization is missing.
+  sudo -n /usr/bin/reyos-channel apps --yes
 }
 pkg_cache_mb() { du -sm /var/cache/pacman/pkg 2>/dev/null | cut -f1; }
 PKG_CACHE=/var/cache/pacman/pkg
@@ -665,6 +667,7 @@ draw_updates_menu() {
   crow "  ${CYN}[2]${RST}  Install updates (system, ReyOS apps and Flatpak apps)"
   crow "  ${CYN}[3]${RST}  Update only ReyOS apps (no snapshot, no restart)"
   crow "  ${CYN}[4]${RST}  Remove old packages (frees disk space)"
+  crow "  ${CYN}[5]${RST}  View recent package update history"
   border_line "$MID"
   crow "  ${CYN}[0]${RST}  Back"
   border_line "$MID"
@@ -849,6 +852,14 @@ system_updates() {
          box_wait
          menu_was_updated && return ;;
       4) box_run "REMOVE OLD PACKAGES" remove_old_packages ;;
+      5) box_open "PACKAGE UPDATE HISTORY" "pacman records; no changes are made"
+         if [ -x /usr/bin/reyos-system-services ]; then
+           framed /usr/bin/reyos-system-services update-history --text
+         else
+           crow "  Update history requires the latest ReyOS System Services package."
+         fi
+         border_line "$MID"
+         box_wait ;;
       0|"") return ;;
       *) printf "  Invalid selection.\n"; sleep 1 ;;
     esac

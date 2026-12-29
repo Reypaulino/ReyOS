@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 mod gpu;
 mod health;
+mod history;
 mod memory;
 mod updates;
 
@@ -50,6 +51,9 @@ fn run() -> io::Result<()> {
             };
             writeln!(out, "{value}")?;
         }
+        ["update-history"] | ["update-history", "--text"] => {
+            writeln!(out, "{}", history::report(args.len() == 2))?;
+        }
         ["update-message"] => {
             if let Some(message) = updates::message()? {
                 writeln!(out, "{message}")?;
@@ -75,7 +79,7 @@ fn run() -> io::Result<()> {
             }
         }
         ["--version"] => writeln!(out, "reyos-system-services {}", env!("CARGO_PKG_VERSION"))?,
-        _ => return Err(invalid("usage: reyos-system-services gpu [--json|--packages|--lib32-vulkan] | update-message | gpu-inventory | health | memory [--pss] | memory-watch SAMPLES SECONDS [--pss] | --version")),
+        _ => return Err(invalid("usage: reyos-system-services gpu [--json|--packages|--lib32-vulkan] | update-message | update-history [--text] | gpu-inventory | health | memory [--pss] | memory-watch SAMPLES SECONDS [--pss] | --version")),
     }
     out.flush()
 }
