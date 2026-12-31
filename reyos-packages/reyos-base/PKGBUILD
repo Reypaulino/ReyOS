@@ -1,7 +1,7 @@
 # Maintainer: Rey Paulino
 pkgname=reyos-base
 pkgver=1.1.0
-pkgrel=16
+pkgrel=17
 pkgdesc="ReyOS core identity: os-release, hostname, lsb-release branding"
 arch=('any')
 license=('MIT')
@@ -34,6 +34,7 @@ package() {
     install -Dm755 "$startdir/gpu-detect-dispatch" "$pkgdir/usr/share/reyos/bin/reyos-gpu-detect"
     chmod 750 "$pkgdir/etc/sudoers.d"
     chmod 440 "$pkgdir/etc/sudoers.d/90-reyos"
+    chmod 644 "$pkgdir/usr/share/polkit-1/rules.d/60-reyos-gamemode.rules"
 }
 
 check() {

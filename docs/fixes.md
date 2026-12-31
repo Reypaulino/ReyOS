@@ -2,6 +2,12 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2026-12-30 — GameMode's performance boost was refused in every game (reyos-base 1.1.0-17)
+
+- **Found on the laptop** while checking a ReyStream session: `gamemoded` logged "Failed to update cpu governor policy" and "Failed to update split_lock_mitigate" (`pkexec`: Not authorized). GameMode's polkit rule only allows members of the `gamemode` group; its package creates the group empty and nothing in ReyOS added anyone. Games ran, on the normal governor.
+- **Fix:** `/usr/share/polkit-1/rules.d/60-reyos-gamemode.rules` allows the user of the local, active session the governor and split-lock helpers. No group change and no new login needed, and it covers GameMode installed later. SSH and switched-away sessions are still refused; GPU clocks and CPU core parking still need the group.
+- **Tested:** `tests/test_gamemode_rule.js`; the built package's rule in a QEMU VM (snapshot 2026/12/26, a real login session, a user without the group): refused before, both helpers allowed after, split-lock off during a `gamemoderun` program and back on afterwards; SSH and the GPU/core helpers refused. The VM has no CPU frequency control, so the governor itself still has to be seen on the laptop.
+
 ## 2026-12-28 — ReyOS Remote for everyone, update only ReyOS apps, Codex's findings (reyos-remote 0.2.3-1, reyos-connect 1.0.0-25, reyos-control-center 1.0.0-41, reyos-update-channel 2026.12.26-2, reyos-base 1.1.0-16, reyos-update-notifier 1.0.0-7, reyos-file-explorer 0.5.1-1)
 
 - **ReyOS Remote** (was ReyRemote) is a package now, with RustDesk 1.5.5 included, unmodified; reyos-connect brings it and opens it from Remote Desktop. Its Security page can remember KDE's screen approval (off by default).

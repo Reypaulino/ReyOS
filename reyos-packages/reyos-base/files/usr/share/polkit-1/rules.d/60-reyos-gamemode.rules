@@ -1,0 +1,12 @@
+// GameMode's own rule only allows members of the "gamemode" group, and nothing
+// adds anyone to it: its performance boost was refused in every game. Allow
+// the person sitting at the computer the two helpers GameMode uses by default:
+// cpugovctl (CPU governor) and procsysctl (only kernel.split_lock_mitigate).
+// Its GPU clock and CPU core helpers still need the group.
+polkit.addRule(function (action, subject) {
+    if ((action.id == "com.feralinteractive.GameMode.governor-helper" ||
+         action.id == "com.feralinteractive.GameMode.procsys-helper") &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});
