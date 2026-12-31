@@ -3,10 +3,12 @@
 // the person sitting at the computer the two helpers GameMode uses by default:
 // cpugovctl (CPU governor) and procsysctl (only kernel.split_lock_mitigate).
 // Its GPU clock and CPU core helpers still need the group.
+// Not limited to subject.active: a game that ends after switching to another
+// user must still be able to put both settings back.
 polkit.addRule(function (action, subject) {
     if ((action.id == "com.feralinteractive.GameMode.governor-helper" ||
          action.id == "com.feralinteractive.GameMode.procsys-helper") &&
-        subject.local && subject.active) {
+        subject.local) {
         return polkit.Result.YES;
     }
 });

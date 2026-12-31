@@ -15,7 +15,7 @@ const ask = (id, local, active) => rules[0]({id}, {local, active, isInGroup: () 
 
 for (const helper of ["governor-helper", "procsys-helper"]) {
     assert.equal(ask(gm + helper, true, true), "yes");
-    assert.equal(ask(gm + helper, true, false), undefined);   // another user switched in
+    assert.equal(ask(gm + helper, true, false), "yes");       // switched away: must be able to restore
     assert.equal(ask(gm + helper, false, true), undefined);   // SSH
     assert.equal(ask(gm + helper, false, false), undefined);
 }
