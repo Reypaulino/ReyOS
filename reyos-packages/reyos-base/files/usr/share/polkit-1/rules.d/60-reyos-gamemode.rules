@@ -4,7 +4,9 @@
 // cpugovctl (CPU governor) and procsysctl (only kernel.split_lock_mitigate).
 // Its GPU clock and CPU core helpers still need the group.
 // Split-lock mitigation protects the other users of the computer, so only
-// administrators turn it off; anyone may turn it back on. Don't use
+// administrators may turn it off here; anyone may turn it back on. Members of
+// "gamemode" keep everything GameMode's own rule gives them (root's choice).
+// Don't use
 // subject.active for this: gamemoded runs in the user's systemd manager, which
 // polkit counts as active even after switching to another user.
 polkit.addRule(function (action, subject) {
