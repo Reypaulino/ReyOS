@@ -2,13 +2,14 @@
 """ReyOS Games: the emulation game library as its own app, so games can be
 started from the app menu without opening Control Center. Setup (installing
 emulators, controllers, BIOS) stays on Control Center's Gaming page."""
+import json
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QFileSystemWatcher, QObject, QSettings, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
 
@@ -319,6 +320,7 @@ class GamesBackend(QObject):
     coverReady = Signal(str, str)
     message = Signal(bool, str)
     gamesChanged = Signal()
+    recentGamesChanged = Signal()
     addProgress = Signal(str, float)
     addFinished = Signal(bool, str, "QVariantList")
     pcAddFinished = Signal(bool, str, str)
@@ -331,6 +333,12 @@ class GamesBackend(QObject):
     def __init__(self):
         super().__init__()
         self._cover_worker = None
+        self._cover_lookup = {}
+        self._cover_active = ()
+        self._cover_pending = None
+        self._stopping = False
+        self._library_counts = None
+        self._history = QSettings("ReyOS", "Games")
         self._add_worker = None
         # Games copied into ~/Games/ROMs show up by themselves: watch every
         # ROM folder (and their subfolders), and reload shortly after a
@@ -393,19 +401,28 @@ class GamesBackend(QObject):
 
     @Slot(result="QVariantList")
     def emulationSystems(self):
+        # emulationGames() already scanned the library; avoid scanning it a
+        # second time just to populate console counts.
+        counts = self._library_counts
         systems = [{"id": s["id"], "name": s["name"], "short": s["short"],
                     "installed": emulation.system_installed(s),
-                    "games": sum(1 for _ in emulation.scan_games(s))} for s in EMU_SYSTEMS]
-        return systems + [dict(pc_games.SYSTEM, installed=pc_games.ready(), games=len(pc_games.list_games()))]
+                    "games": counts.get(s["id"], 0) if counts is not None
+                             else sum(1 for _ in emulation.scan_games(s))} for s in EMU_SYSTEMS]
+        return systems + [dict(pc_games.SYSTEM, installed=pc_games.ready(),
+                               games=counts.get("pc", 0) if counts is not None else len(pc_games.list_games()))]
 
     @Slot(result="QVariantList")
     def emulationGames(self):
         games = []
+        cover_lookup = {}
+        counts = {}
         settings = emulation.load_settings()
         windowed = set(settings["windowed_games"])
         for system in EMU_SYSTEMS:
             playable = emulation.system_installed(system)
             for path in emulation.scan_games(system):
+                cover_lookup[str(path)] = (system, path)
+                counts[system["id"]] = counts.get(system["id"], 0) + 1
                 games.append({
                     "title": emulation.game_title(path),
                     "system": system["name"], "short": system["short"], "systemId": system["id"],
@@ -425,6 +442,8 @@ class GamesBackend(QObject):
         nvidia_available = emulation.nvidia_offload_ready()
         playable = pc_games.ready()
         for game in pc_games.list_games():
+            cover_lookup[f"lutris:{game['id']}"] = (pc_games.SYSTEM, game)
+            counts["pc"] = counts.get("pc", 0) + 1
             games.append({
                 "title": game["name"], "system": pc_games.SYSTEM["name"], "short": pc_games.SYSTEM["short"],
                 "systemId": "pc", "path": f"lutris:{game['id']}", "playable": playable, "windowed": False,
@@ -434,6 +453,8 @@ class GamesBackend(QObject):
                 "gamepadList": pc_games.gamepad_list(pc_games.game_exe(game["id"])) is not None,
             })
         games.sort(key=lambda g: (g["title"].lower(), g["system"]))
+        self._cover_lookup = cover_lookup
+        self._library_counts = counts
         return games
 
     @Slot(result=bool)
@@ -443,24 +464,79 @@ class GamesBackend(QObject):
     @Slot(bool)
     def setBoxart(self, enabled):
         emulation.save_settings({"boxart": bool(enabled)})
+        if not enabled:
+            self._cover_pending = None
+            if self._cover_worker is not None and self._cover_worker.isRunning():
+                self._cover_worker.cancelled = True
+
+    @Slot("QVariantList")
+    def fetchCoversFor(self, paths):
+        """Request only the current page's missing covers, not the whole
+        library. Keep just the newest page request while a worker winds down."""
+        if self._stopping or not self.boxartEnabled():
+            return
+        paths = tuple(dict.fromkeys(p for p in paths if isinstance(p, str)))[:49]
+        worker = self._cover_worker
+        if worker is not None and worker.isRunning():
+            if paths == self._cover_active and not worker.cancelled:
+                return
+            self._cover_pending = paths
+            worker.cancelled = True
+            return
+        self._cover_pending = paths
+        self._start_pending_covers()
+
+    @Slot()
+    def _start_pending_covers(self):
+        # finished is emitted just before the QThread fully stops.
+        if self._stopping:
+            return
+        if self._cover_worker is not None and self._cover_worker.isRunning():
+            QTimer.singleShot(50, self._start_pending_covers)
+            return
+        paths, self._cover_pending = self._cover_pending, None
+        if self._stopping or not paths or not self.boxartEnabled():
+            return
+        todo = []
+        for path in paths:
+            entry = self._cover_lookup.get(path)
+            if entry is None:
+                continue
+            system, rom = entry
+            if system is pc_games.SYSTEM:
+                if pc_games.cover_missing(rom["slug"]):
+                    todo.append(entry)
+            elif not emulation.local_cover(system, rom) and not emulation.cover_cached(system, rom):
+                todo.append(entry)
+        if todo:
+            self._cover_active = paths
+            self._cover_worker = CoverWorker(todo)
+            self._cover_worker.coverReady.connect(self.coverReady.emit)
+            self._cover_worker.finished.connect(self._start_pending_covers)
+            self._cover_worker.start()
 
     @Slot()
     def fetchCovers(self):
-        """Downloads missing box art in the background, one coverReady per
-        game found, if box art downloads are on."""
-        if not self.boxartEnabled():
-            return
-        if self._cover_worker is not None and self._cover_worker.isRunning():
-            return
-        todo = [(s, p) for s in EMU_SYSTEMS for p in emulation.scan_games(s)
-                if not emulation.local_cover(s, p) and not emulation.cover_cached(s, p)]
-        todo += [(pc_games.SYSTEM, g) for g in pc_games.list_games() if pc_games.cover_missing(g["slug"])]
-        if todo:
-            self._cover_worker = CoverWorker(todo)
-            self._cover_worker.coverReady.connect(self.coverReady.emit)
-            self._cover_worker.start()
+        """Compatibility entry point; never enqueue the entire collection."""
+        self.fetchCoversFor(list(self._cover_lookup)[:48])
+
+    @Slot(result="QVariantList")
+    def recentGames(self):
+        try:
+            games = json.loads(self._history.value("recent_paths", "[]", type=str))
+        except (TypeError, ValueError):
+            return []
+        return [p for p in games if isinstance(p, str)][:24] if isinstance(games, list) else []
+
+    def _remember_game(self, path):
+        recent = [p for p in self.recentGames() if p != path]
+        self._history.setValue("recent_paths", json.dumps([path, *recent][:24]))
+        self._history.sync()
+        self.recentGamesChanged.emit()
 
     def stop(self):
+        self._stopping = True
+        self._cover_pending = None
         # A download can take up to its 30 s timeout. Every cache write is
         # atomic (.part + rename), so if it hasn't stopped after a moment,
         # leave without waiting -- destroying the still-running QThread
@@ -510,11 +586,15 @@ class GamesBackend(QObject):
             ok, text = pc_games.launch(path)
             self.message.emit(ok, text)
             if ok:
+                self._remember_game(path)
                 self._proton_game = text.removeprefix("Starting ").removesuffix("...")
                 self._proton_build, self._proton_ticks = "", 0
                 self._proton_timer.start()
         else:
-            self.message.emit(*emulation.launch_game(system_id, path))
+            ok, text = emulation.launch_game(system_id, path)
+            self.message.emit(ok, text)
+            if ok:
+                self._remember_game(path)
 
     @Slot()
     def addPcGame(self):
@@ -761,3 +841,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
