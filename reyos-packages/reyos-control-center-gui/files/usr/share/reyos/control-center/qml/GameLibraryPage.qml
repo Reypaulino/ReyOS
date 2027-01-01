@@ -5,10 +5,56 @@ import org.kde.kirigami as Kirigami
 
 Kirigami.Page {
     id: libraryPage
-    title: "Game Library"
+    title: "ReyOS Games"
     padding: Kirigami.Units.largeSpacing
 
     property var allGames: []
+    property var gamesByPath: ({})
+    property string viewMode: "home"
+    property bool viewReady: false
+    readonly property int pageSize: 48
+    property int pageIndex: 0
+    property int filteredCount: 0
+    readonly property int totalPages: Math.max(1, Math.ceil(filteredCount / pageSize))
+    property var filteredGames: []
+    property var recentPaths: []
+    property var featuredGame: null
+    property bool hasRecentGames: false
+    property string controllerSignature: ""
+    function refreshControllers() {
+        var pads = backend.controllers()
+        var sig = JSON.stringify(pads)
+        if (sig !== controllerSignature) {
+            controllerSignature = sig
+            controllers = pads
+        }
+    }
+    function goTo(mode) {
+        if (mode === viewMode) return
+        viewMode = mode
+        mainTabs.currentIndex = ["home", "library", "consoles", "settings"].indexOf(mode)
+        applyFilter(true)
+        syncTab()
+    }
+    function chooseConsole(id) {
+        filterChosen = true
+        gameSearch = ""
+        gameFilter = id
+        goTo("library")
+        applyFilter(true)
+    }
+    Timer {
+        interval: 1800
+        repeat: true
+        running: viewReady && libraryPage.Window.window && libraryPage.Window.window.active
+        onTriggered: refreshControllers()
+    }
+    Timer {
+        id: searchDelay
+        interval: 180
+        repeat: false
+        onTriggered: applyFilter(true)
+    }
     // An update replaced the running kernel and its modules are gone, so a
     // controller connected now gets no driver (laptop 2026-11-16).
     property bool kernelModulesMissing: backend.kernelRestart().modulesMissing
@@ -142,87 +188,103 @@ Kirigami.Page {
         backend.shrinkGame(path)
     }
 
-    actions: [
-        Kirigami.Action {
-            text: "Add games…"
-            icon.name: "list-add"
-            enabled: !adding
-            tooltip: "Add PlayStation 2, PSP or PlayStation games (.7z, .zip, .rar, .iso or .cue). They're shrunk to save space: the same game in a smaller file."
-            onTriggered: addGames()
-        },
-        Kirigami.Action {
-            text: "Add PC game…"
-            icon.name: "applications-games"
-            enabled: !adding
-            tooltip: "Add a Windows game: its installer (setup.exe) or the .exe of a game that's already installed. It runs through Lutris and Proton, with GameMode, the overlay and (on a laptop) the NVIDIA card set up for you."
-            onTriggered: addPcGame()
-        },
-        Kirigami.Action {
-            text: "Controller…"
-            icon.name: "input-gamepad"
-            tooltip: "Set up your controller for games: press each button it shows."
-            onTriggered: setUpController(null)
-        },
-        Kirigami.Action {
-            text: "Play on another device…"
-            icon.name: "video-display"
-            visible: showRemotePlay
-            tooltip: "Stream your games to a TV, phone or tablet with Moonlight (Remote Play)."
-            onTriggered: { remotePlayDialog.open(); remotePlayPanel.refresh() }
-        },
-        Kirigami.Action {
-            text: "Set up emulators"
-            icon.name: "configure"
-            onTriggered: backend.openSetup()
-        },
-        Kirigami.Action {
-            text: "Open games folder"
-            icon.name: "folder-open"
-            onTriggered: backend.openGamesFolder(gameFilter === "emu" ? "" : gameFilter)
-        },
-        Kirigami.Action {
-            text: "Refresh"
-            icon.name: "view-refresh"
-            onTriggered: { gamesSignature = ""; reload() }
-        }
-    ]
+    // Global setup actions now live in Settings, leaving Home and Library
+    // free of installation and troubleshooting controls.
 
     property string gamesSignature: ""
 
     function reload() {
         showRemotePlay = remotePlay.showInGames()
         var games = backend.emulationGames()
-        // Only rebuild the grid when something changed, so a focus-change
-        // rescan doesn't lose the scroll position.
-        var sig = JSON.stringify(games.map(function (g) { return [g.path, g.playable, g.cover] }))
+        // Keep the scroll position on unchanged focus-change rescans.
+        var sig = JSON.stringify(games)
         systems = backend.emulationSystems()
-        controllers = backend.controllers()
+        refreshControllers()
         defaultResolution = backend.defaultResolution()
         defaultGpu = backend.defaultGpu()
         boxart = backend.boxartEnabled()
+        recentPaths = backend.recentGames()
         if (sig !== gamesSignature) {
             gamesSignature = sig
             allGames = games
-            // "All" unless a tab was picked (and still has games).
-            if (!filterChosen || !filterValid(gameFilter))
-                gameFilter = ""
-            applyFilter()
+            var lookup = Object.create(null)
+            for (var i = 0; i < games.length; i++) lookup[games[i].path] = games[i]
+            gamesByPath = lookup
+            if (!filterChosen || !filterValid(gameFilter)) gameFilter = ""
+            applyFilter(false)
             syncTab()
+        } else {
+            requestCovers()
         }
-        backend.fetchCovers()
     }
 
-    function applyFilter() {
-        gameModel.clear()
-        var q = gameSearch.toLowerCase()
-        for (var i = 0; i < allGames.length; i++) {
-            var g = allGames[i]
-            // A search looks through every system, not just the open tab.
-            if ((q !== "" ? g.title.toLowerCase().indexOf(q) >= 0
-                          : (gameFilter === "" || g.systemId === gameFilter
-                             || (gameFilter === "emu" && g.systemId !== "pc"))))
-                gameModel.append(g)
+    function requestCovers() {
+        if (!boxart || (viewMode !== "home" && viewMode !== "library")) return
+        var paths = []
+        if (viewMode === "home" && featuredGame) paths.push(featuredGame.path)
+        for (var i = 0; i < gameModel.count; i++) paths.push(gameModel.get(i).path)
+        backend.fetchCoversFor(paths)
+    }
+
+    function applyFilter(resetPage) {
+        if (!viewReady) return
+        if (resetPage) pageIndex = 0
+        if (viewMode === "home") {
+            var recent = recentPaths.map(function (p) { return gamesByPath[p] })
+                                    .filter(function (g) { return !!g })
+            hasRecentGames = recent.length > 0
+            featuredGame = recent.find(function (g) { return g.playable }) || recent[0]
+                           || allGames.find(function (g) { return g.playable }) || allGames[0] || null
+            var homeGames = (recent.length ? recent.concat(allGames) : allGames)
+            var shown = Object.create(null)
+            if (featuredGame) shown[featuredGame.path] = true
+            var cards = []
+            for (var j = 0; j < homeGames.length && cards.length < 6; j++) {
+                if (!shown[homeGames[j].path]) {
+                    shown[homeGames[j].path] = true
+                    cards.push(homeGames[j])
+                }
+            }
+            fillGrid(cards, resetPage)
+            return
         }
+        if (viewMode !== "library") {
+            gameModel.clear()
+            return
+        }
+
+        var q = gameSearch.trim().toLowerCase()
+        // Global search across all systems; filtering never loads cover files.
+        var matches = allGames.filter(function (g) {
+            return q !== "" ? (g.title + " " + g.system + " " + g.short).toLowerCase().indexOf(q) >= 0
+                            : gameFilter === "" || g.systemId === gameFilter
+                              || (gameFilter === "emu" && g.systemId !== "pc")
+        })
+        filteredGames = matches
+        filteredCount = matches.length
+        pageIndex = Math.min(pageIndex, Math.max(0, Math.ceil(matches.length / pageSize) - 1))
+        showPage(resetPage)
+    }
+
+    function fillGrid(cards, resetScroll) {
+        var oldY = grid.contentY
+        gameModel.clear()
+        for (var i = 0; i < cards.length; i++) gameModel.append(cards[i])
+        if (resetScroll) grid.positionViewAtBeginning()
+        else grid.contentY = Math.max(grid.originY, Math.min(oldY, grid.originY + Math.max(0, grid.contentHeight - grid.height)))
+        requestCovers()
+    }
+
+    function showPage(resetScroll) {
+        var start = pageIndex * pageSize
+        fillGrid(filteredGames.slice(start, start + pageSize), resetScroll)
+    }
+
+    function turnPage(index) {
+        var next = Math.max(0, Math.min(totalPages - 1, index))
+        if (pageIndex === next) return
+        pageIndex = next
+        showPage(true)
     }
 
     // Set, not bound: clicking a tab breaks a currentIndex binding, after
@@ -237,9 +299,10 @@ Kirigami.Page {
         consolePicker.currentIndex = Math.max(0, consoleSystems.findIndex(function (s) { return s.id === console }) + 1)
     }
 
-    onGameFilterChanged: { applyFilter(); syncTab() }
-    onGameSearchChanged: applyFilter()
+    onGameFilterChanged: { if (viewReady) { applyFilter(true); syncTab() } }
+    onGameSearchChanged: { if (viewReady) searchDelay.restart() }
     Component.onCompleted: {
+        viewReady = true
         reload()
         var start = backend.startWith()
         if (start === "add") addGames()
@@ -248,6 +311,7 @@ Kirigami.Page {
             backend.shrinkAll()
         }
         else if (start.indexOf("buttons:") === 0) buttonsDialog.openFor(start.slice(8))
+        else if (start === "library") goTo("library")
     }
 
     // Also rescan when the window comes back to the front (a game added
@@ -613,6 +677,10 @@ Kirigami.Page {
     Connections {
         target: backend
         function onGamesChanged() { reload() }
+        function onRecentGamesChanged() {
+            recentPaths = backend.recentGames()
+            if (viewMode === "home") Qt.callLater(function () { if (viewMode === "home") applyFilter(false) })
+        }
         function onUninstallInfoReady(info) {
             uninstallDialog.info = info
             uninstallDialog.measuring = false
@@ -629,7 +697,7 @@ Kirigami.Page {
         function onPcAddFinished(ok, text, path) {
             adding = false
             if (text === "") return  // cancelled in a dialog
-            if (ok) { filterChosen = true; gameFilter = "pc" }
+            if (ok) chooseConsole("pc")
             pcAddDialog.ok = ok
             pcAddDialog.path = path
             pcAddDialog.subtitle = text
@@ -648,8 +716,9 @@ Kirigami.Page {
             addResult.visible = true
         }
         function onCoverReady(path, cover) {
-            for (var i = 0; i < allGames.length; i++)
-                if (allGames[i].path === path) allGames[i].cover = cover
+            if (gamesByPath[path]) gamesByPath[path].cover = cover
+            if (featuredGame && featuredGame.path === path)
+                featuredGame = Object.assign({}, featuredGame, { cover: cover })
             for (var j = 0; j < gameModel.count; j++)
                 if (gameModel.get(j).path === path) gameModel.setProperty(j, "cover", cover)
         }
@@ -658,6 +727,20 @@ Kirigami.Page {
     ColumnLayout {
         anchors.fill: parent
         spacing: Kirigami.Units.largeSpacing
+
+        Controls.TabBar {
+            id: mainTabs
+            Layout.fillWidth: true
+            currentIndex: ["home", "library", "consoles", "settings"].indexOf(viewMode)
+            Repeater {
+                model: [{ id: "home", label: "Home" }, { id: "library", label: "Library" },
+                        { id: "consoles", label: "Consoles" }, { id: "settings", label: "Settings" }]
+                Controls.TabButton {
+                    text: modelData.label
+                    onClicked: goTo(modelData.id)
+                }
+            }
+        }
 
         // Adding a game: unpack, shrink, check. Takes a few minutes per game.
         ColumnLayout {
@@ -695,7 +778,7 @@ Kirigami.Page {
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: unconfiguredPad !== null
+            visible: viewMode !== "home" && unconfiguredPad !== null
             type: Kirigami.MessageType.Information
             text: unconfiguredPad ? unconfiguredPad.name + " isn't set up for games yet." : ""
             actions: [
@@ -727,32 +810,366 @@ Kirigami.Page {
             ]
         }
 
+        // Home is a compact dashboard; the library's same grid below is
+        // limited to six items, never the entire collection.
+        GridLayout {
+            id: homeDashboard
+            visible: viewMode === "home"
+            Layout.fillWidth: true
+            columns: width > Kirigami.Units.gridUnit * 41 ? 2 : 1
+            columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.largeSpacing
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 30
+                Layout.preferredHeight: Kirigami.Units.gridUnit * 9
+                radius: Kirigami.Units.cornerRadius * 2
+                color: Kirigami.Theme.alternateBackgroundColor
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: Kirigami.Units.largeSpacing * 2
+                    spacing: Kirigami.Units.largeSpacing * 2
+                    Rectangle {
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+                        Layout.fillHeight: true
+                        radius: Kirigami.Units.cornerRadius
+                        color: Kirigami.Theme.backgroundColor
+                        Kirigami.Icon {
+                            anchors.centerIn: parent
+                            width: Kirigami.Units.iconSizes.huge
+                            height: width
+                            source: "applications-games"
+                            visible: featureCover.status !== Image.Ready
+                        }
+                        Image {
+                            id: featureCover
+                            anchors.fill: parent
+                            source: featuredGame && featuredGame.cover ? "file://" + featuredGame.cover : ""
+                            fillMode: Image.PreserveAspectFit
+                            sourceSize.width: 240
+                            sourceSize.height: 320
+                            asynchronous: true
+                            cache: false
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: hasRecentGames ? "Recently launched" : "Your game library"
+                            font.bold: true
+                            color: Kirigami.Theme.highlightColor
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: featuredGame ? featuredGame.title : "Ready to play"
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.55
+                            font.bold: true
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: featuredGame ? featuredGame.system.replace(/ \(needs a fast PC\)/, "") : "Add your first game in Settings."
+                            wrapMode: Text.Wrap
+                            elide: Text.ElideRight
+                            maximumLineCount: 2
+                            opacity: 0.75
+                        }
+                        RowLayout {
+                            Controls.Button {
+                                text: featuredGame ? "Play" : "Add games"
+                                highlighted: true
+                                icon.name: featuredGame ? "media-playback-start" : "list-add"
+                                enabled: !featuredGame || featuredGame.playable
+                                onClicked: {
+                                    if (featuredGame) backend.launchGame(featuredGame.systemId, featuredGame.path)
+                                    else goTo("settings")
+                                }
+                            }
+                            Controls.Button {
+                                text: "Library"
+                                flat: true
+                                icon.name: "view-grid"
+                                onClicked: goTo("library")
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 16
+                Layout.preferredHeight: Kirigami.Units.gridUnit * (homeDashboard.columns === 2 ? 9 : 6)
+                radius: Kirigami.Units.cornerRadius * 2
+                color: Kirigami.Theme.alternateBackgroundColor
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: Kirigami.Units.largeSpacing * 2
+                    spacing: Kirigami.Units.largeSpacing
+                    Kirigami.Icon {
+                        Layout.preferredWidth: Kirigami.Units.iconSizes.huge
+                        Layout.preferredHeight: width
+                        source: "input-gamepad"
+                        color: controllers.length ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 3
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: controllers.length ? controllers.length + (controllers.length === 1 ? " controller connected" : " controllers connected") : "No controller connected"
+                            color: controllers.length ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.textColor
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: controllers.length ? controllers.slice(0, 3).map(function (c) { return c.name }).join("\n") +
+                                  (controllers.length > 3 ? "\n+" + (controllers.length - 3) + " more" : "") : "Pair a Bluetooth controller or plug it in."
+                            wrapMode: Text.Wrap
+                            maximumLineCount: homeDashboard.columns === 2 ? 3 : 2
+                            elide: Text.ElideRight
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            visible: unconfiguredPad !== null
+                            text: "Setup needed"
+                            color: Kirigami.Theme.neutralTextColor
+                        }
+                        Controls.Button {
+                            text: "Controller settings"
+                            icon.name: "configure"
+                            flat: true
+                            onClicked: goTo("settings")
+                        }
+                    }
+                }
+            }
+        }
+
         RowLayout {
+            visible: viewMode === "home" && allGames.length > 0
+            Layout.fillWidth: true
+            Kirigami.Heading {
+                Layout.fillWidth: true
+                level: 2
+                text: hasRecentGames ? "Jump back in" : "Your games"
+            }
+            Controls.Button {
+                text: "View library"
+                flat: true
+                icon.name: "go-next"
+                onClicked: goTo("library")
+            }
+        }
+
+        Controls.ScrollView {
+            id: consolesScroll
+            visible: viewMode === "consoles"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: consolesScroll.availableWidth
+                spacing: Kirigami.Units.largeSpacing
+                Kirigami.Heading { level: 2; text: "Consoles" }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: Math.max(1, Math.floor(width / (Kirigami.Units.gridUnit * 15)))
+                    columnSpacing: Kirigami.Units.largeSpacing
+                    rowSpacing: Kirigami.Units.largeSpacing
+                    Repeater {
+                        model: systems
+                        delegate: Controls.Button {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Kirigami.Units.gridUnit * 5
+                            text: modelData.name.replace(/ \(needs a fast PC\)/, "") + "\n" + modelData.games +
+                                  (modelData.games === 1 ? " game" : " games")
+                            icon.name: modelData.id === "pc" ? "computer" : "input-gamepad"
+                            onClicked: {
+                                if (modelData.games || modelData.id === "pc") chooseConsole(modelData.id)
+                                else goTo("settings")
+                            }
+                        }
+                    }
+                }
+                Controls.Button {
+                    text: "Manage emulators"
+                    icon.name: "configure"
+                    onClicked: goTo("settings")
+                }
+            }
+        }
+
+        Controls.ScrollView {
+            id: prefsScroll
+            visible: viewMode === "settings"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: prefsScroll.availableWidth
+                spacing: Kirigami.Units.largeSpacing
+                Kirigami.Heading { level: 2; text: "Game library" }
+                Controls.Frame {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        Controls.Label { Layout.fillWidth: true; text: "Import PC and console games"; font.bold: true }
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: implicitHeight
+                            spacing: Kirigami.Units.smallSpacing
+                            Controls.Button {
+                                text: "Add PC game…"
+                                icon.name: "applications-games"
+                                highlighted: true
+                                enabled: !adding
+                                onClicked: addPcGame()
+                            }
+                            Controls.Button {
+                                text: "Add console games…"
+                                icon.name: "list-add"
+                                enabled: !adding
+                                onClicked: addGames()
+                            }
+                            Controls.Button {
+                                text: "Open games folder"
+                                icon.name: "folder-open"
+                                onClicked: backend.openGamesFolder("")
+                            }
+                            Controls.Button {
+                                text: "Refresh library"
+                                icon.name: "view-refresh"
+                                onClicked: { gamesSignature = ""; reload(); applicationWindow().notify("Game library refreshed.", true) }
+                            }
+                        }
+                        Controls.Switch {
+                            text: "Download game covers"
+                            checked: boxart
+                            onToggled: {
+                                boxart = checked
+                                backend.setBoxart(checked)
+                            }
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            opacity: 0.75
+                            text: "Covers download on demand for the games on the current page. Your own cover images take priority."
+                        }
+                    }
+                }
+                Kirigami.Heading { level: 2; text: "Emulators & performance" }
+                Controls.Frame {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: "Install emulators, manage BIOS files, change the game storage location, resolution, graphics card, Steam, GameMode and MangoHud in Gaming Setup."
+                            wrapMode: Text.Wrap
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: implicitHeight
+                            spacing: Kirigami.Units.smallSpacing
+                            Controls.Button { text: "Gaming setup"; icon.name: "configure"; onClicked: backend.openSetup() }
+                            Controls.Button { text: "Lutris settings"; icon.name: "applications-games"; onClicked: backend.openLutris() }
+                        }
+                    }
+                }
+                Kirigami.Heading { level: 2; text: "Controllers" }
+                Controls.Frame {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: controllers.length ? controllers.length + " connected" : "No controller connected"
+                            color: controllers.length ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.textColor
+                            font.bold: true
+                        }
+                        Repeater {
+                            model: controllers
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Kirigami.Icon {
+                                    source: "input-gamepad"
+                                    Layout.preferredWidth: Kirigami.Units.iconSizes.medium
+                                    Layout.preferredHeight: width
+                                }
+                                Controls.Label {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: modelData.name + (modelData.configured ? " — ready" : " — setup needed")
+                                }
+                                Controls.Button {
+                                    text: modelData.configured ? "Set up again" : "Set up"
+                                    onClicked: setUpController(modelData)
+                                }
+                            }
+                        }
+                        Controls.Button {
+                            text: "Controller layouts and Bluetooth"
+                            icon.name: "configure"
+                            onClicked: backend.openSetup()
+                        }
+                    }
+                }
+                Kirigami.Heading { level: 2; text: "Remote Play" }
+                Controls.Frame {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        anchors.fill: parent
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            text: "Stream games running on this PC to a TV, phone or tablet with Sunshine and Moonlight."
+                            wrapMode: Text.Wrap
+                        }
+                        Controls.Button {
+                            text: showRemotePlay ? "Play on another device…" : "Remote Play setup"
+                            icon.name: "video-display"
+                            onClicked: {
+                                if (showRemotePlay) { remotePlayDialog.open(); remotePlayPanel.refresh() }
+                                else backend.openRemotePlaySetup()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            visible: viewMode === "library"
             Layout.fillWidth: true
             spacing: Kirigami.Units.largeSpacing
             Kirigami.SearchField {
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 14
-                placeholderText: "Search games..."
+                Layout.fillWidth: true
+                placeholderText: "Search all games..."
+                text: gameSearch
                 onTextChanged: gameSearch = text
             }
-            Controls.Switch {
-                text: "Download box art"
-                checked: boxart
-                onToggled: {
-                    boxart = checked
-                    backend.setBoxart(checked)
-                    applicationWindow().notify(checked ? "Box art downloads are on." : "Box art downloads are off.")
-                    if (checked) backend.fetchCovers()
-                }
-                Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: "Looks up covers by game name on thumbnails.libretro.com. Your own cover image with the same name as the game (next to it, or in ~/Games/Covers/<system>/) is always used first."
+            Controls.Label {
+                text: allGames.length + " games"
+                opacity: 0.75
+            }
+            Controls.Button {
+                icon.name: "view-refresh"
+                text: "Refresh"
+                onClicked: { gamesSignature = ""; reload() }
             }
         }
 
         // All, Windows games, Emulators.
         Controls.TabBar {
             id: systemTabs
-            visible: allGames.length > 0 && gameSearch === ""
+            visible: viewMode === "library" && allGames.length > 0 && gameSearch === ""
             Layout.fillWidth: true
             Repeater {
                 model: gameTabs
@@ -766,7 +1183,7 @@ Kirigami.Page {
 
         // Emulators: every console, or one picked here.
         RowLayout {
-            visible: gameSearch === "" && consoleSystems.length > 1 && tabFilter === "emu"
+            visible: viewMode === "library" && gameSearch === "" && consoleSystems.length > 0 && tabFilter === "emu"
             spacing: Kirigami.Units.largeSpacing
             Controls.Label { text: "Console:" }
             Controls.ComboBox {
@@ -779,25 +1196,25 @@ Kirigami.Page {
         }
 
         Kirigami.PlaceholderMessage {
-            visible: allGames.length === 0
+            visible: (viewMode === "library" || viewMode === "home") && allGames.length === 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             icon.name: "input-gaming"
             text: "No games yet"
             explanation: systems.some(function (s) { return s.installed })
-                         ? "Press Add games to add PlayStation 2, PSP or PlayStation games, or put games in the folder for their system under ~/Games/ROMs (for example ~/Games/ROMs/n64/), then press Refresh. Windows games: Add PC game."
+                         ? "Open Settings to add PC or console games, or put them in the folder for their system under ~/Games/ROMs, then refresh the library."
                          : "First pick the systems you want to play in Control Center > Gaming, then put your games under ~/Games/ROMs."
             helpfulAction: Kirigami.Action {
-                text: systems.some(function (s) { return s.installed }) ? "Open games folder" : "Set up emulators"
-                icon.name: systems.some(function (s) { return s.installed }) ? "folder-open" : "configure"
-                onTriggered: systems.some(function (s) { return s.installed }) ? backend.openGamesFolder("") : backend.openSetup()
+                text: "Game settings"
+                icon.name: "configure"
+                onTriggered: goTo("settings")
             }
         }
 
         // In an Item that takes the free space: the message alone doesn't
         // grow, and the layout then spread the rows above it apart.
         Item {
-            visible: allGames.length > 0 && gameModel.count === 0 && gameSearch === "" && gameFilter === "pc"
+            visible: viewMode === "library" && allGames.length > 0 && gameModel.count === 0 && gameSearch === "" && gameFilter === "pc"
             Layout.fillWidth: true
             Layout.fillHeight: true
             Kirigami.PlaceholderMessage {
@@ -816,22 +1233,37 @@ Kirigami.Page {
         }
 
         Controls.Label {
-            visible: allGames.length > 0 && gameModel.count === 0 && !(gameSearch === "" && gameFilter === "pc")
+            visible: viewMode === "library" && allGames.length > 0 && gameModel.count === 0 && !(gameSearch === "" && gameFilter === "pc")
             Layout.fillWidth: true
             opacity: 0.7
             text: gameSearch !== "" ? "No games match \"" + gameSearch + "\"." : "No games here."
         }
 
+        Item {
+            Layout.fillHeight: true
+            visible: viewMode === "home" && allGames.length > 0 && gameModel.count === 0
+        }
+
         GridView {
             id: grid
-            visible: gameModel.count > 0
+            visible: (viewMode === "library" || viewMode === "home") && gameModel.count > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             model: gameModel
-            readonly property int columns: Math.max(1, Math.floor(width / (Kirigami.Units.gridUnit * 10)))
+            readonly property int columns: Math.max(1, Math.floor(width / (Kirigami.Units.gridUnit * 8.5)))
             cellWidth: Math.floor(width / columns)
-            cellHeight: cellWidth * 1.25 + Kirigami.Units.gridUnit * 4
+            cellHeight: Math.min(cellWidth * 1.20, Kirigami.Units.gridUnit * 14) + Kirigami.Units.gridUnit * 3.5
+            // GridView creates only visible delegates; the model itself is
+            // capped at 48 games, even for a library with thousands of ROMs.
+            cacheBuffer: cellHeight
+            activeFocusOnTab: true
+            Keys.onReturnPressed: {
+                if (currentIndex >= 0 && currentIndex < gameModel.count) {
+                    var g = gameModel.get(currentIndex)
+                    if (g.playable) backend.launchGame(g.systemId, g.path)
+                }
+            }
             Controls.ScrollBar.vertical: Controls.ScrollBar {}
 
             delegate: Item {
@@ -842,8 +1274,11 @@ Kirigami.Page {
                     id: card
                     anchors.fill: parent
                     anchors.margins: Kirigami.Units.smallSpacing
-                    radius: Kirigami.Units.cornerRadius
-                    color: hover.containsMouse ? Kirigami.Theme.hoverColor : Kirigami.Theme.alternateBackgroundColor
+                    radius: Kirigami.Units.cornerRadius * 2
+                    color: hover.containsMouse || (grid.activeFocus && grid.currentIndex === index)
+                           ? Kirigami.Theme.hoverColor : Kirigami.Theme.alternateBackgroundColor
+                    border.width: grid.activeFocus && grid.currentIndex === index ? 2 : 0
+                    border.color: Kirigami.Theme.highlightColor
                     opacity: model.playable ? 1 : 0.6
 
                     ColumnLayout {
@@ -853,7 +1288,8 @@ Kirigami.Page {
 
                         Item {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: width * 1.25
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 1
 
                             // Placeholder until (or unless) box art is found.
                             Rectangle {
@@ -890,7 +1326,9 @@ Kirigami.Page {
                                 source: model.cover ? "file://" + model.cover : ""
                                 fillMode: Image.PreserveAspectFit
                                 asynchronous: true
-                                sourceSize.width: width * 2
+                                sourceSize.width: Math.min(480, Math.ceil(width * 1.5))
+                                sourceSize.height: Math.min(640, Math.ceil(height * 1.5))
+                                cache: false
                                 smooth: true
                             }
                             // Text, not a theme icon: "window" isn't in every icon
@@ -938,8 +1376,8 @@ Kirigami.Page {
                         }
                         Controls.Label {
                             Layout.fillWidth: true
-                            visible: !model.playable || (consoleFilter === "" && gameFilter !== "pc") || gameSearch !== ""
-                            text: model.playable ? model.system.replace(/ \(needs a fast PC\)/, "") : "Emulator not installed"
+                            visible: true
+                            text: model.playable ? model.short : "Emulator not installed"
                             opacity: 0.7
                             elide: Text.ElideRight
                         }
@@ -1075,6 +1513,40 @@ Kirigami.Page {
                         }
                     }
                 }
+            }
+        }
+
+        RowLayout {
+            visible: viewMode === "library" && filteredCount > 0
+            Layout.fillWidth: true
+            Controls.Label {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                text: (pageIndex * pageSize + 1) + "–" + Math.min(filteredCount, (pageIndex + 1) * pageSize)
+                      + " of " + filteredCount + " games"
+            }
+            Controls.Button {
+                text: libraryPage.width > 620 ? "Previous" : ""
+                Accessible.name: "Previous page"
+                icon.name: "go-previous"
+                enabled: pageIndex > 0
+                onClicked: turnPage(pageIndex - 1)
+            }
+            Controls.SpinBox {
+                from: 1
+                to: totalPages
+                value: pageIndex + 1
+                editable: true
+                onValueModified: turnPage(value - 1)
+                Accessible.name: "Page number"
+            }
+            Controls.Label { text: "/ " + totalPages }
+            Controls.Button {
+                text: libraryPage.width > 620 ? "Next" : ""
+                Accessible.name: "Next page"
+                icon.name: "go-next"
+                enabled: pageIndex + 1 < totalPages
+                onClicked: turnPage(pageIndex + 1)
             }
         }
     }
