@@ -83,15 +83,16 @@ class PadNavigator(QObject):
         self._update()
 
     def set_controllers(self, pads):
-        self._known = [dict(p) for p in pads if (p["vendor"], p["product"]) != STEAM_VIRTUAL]
+        self._known = [p["path"] for p in pads]
         self._update()
 
     def set_setup(self, running):
-        """The step-by-step setup asks for every button: don't act on them."""
+        """The step-by-step setup asks for every button: don't act on them.
+        Closed meanwhile, so they're opened with the new setup afterwards."""
         self._setup = running
-        self._stop_repeat()
         if not running:
             self.quiet(500)
+        self._update()
 
     def quiet(self, milliseconds):
         self._quiet_until = max(self._quiet_until, time.monotonic() + milliseconds / 1000)
@@ -102,20 +103,24 @@ class PadNavigator(QObject):
         self._update()
 
     def _update(self):
-        wanted = {p["path"]: p for p in self._known} if self._active else {}
+        wanted = self._known if self._active and not self._setup else []
         for path in [p for p in self._pads if p not in wanted]:
             self._drop(path)
-        for path, pad in wanted.items():
+        for path in wanted:
             if path not in self._pads:
-                self._open(path, pad["brand"])
+                self._open(path)
 
-    def _open(self, path, brand):
+    def _open(self, path):
         try:
             fd, info = emulation._open_pad(path)
         except OSError:
             return
+        # Looked at again: another device can have taken over the path.
+        if not emulation._is_gamepad(info) or (info["vendor"], info["product"]) == STEAM_VIRTUAL:
+            os.close(fd)
+            return
         try:
-            pad = _Pad(path, fd, info, brand)
+            pad = _Pad(path, fd, info, emulation.controller_brand(info["vendor"], info["name"]))
         except OSError:
             os.close(fd)
             return
@@ -182,6 +187,8 @@ class PadNavigator(QObject):
             return
         if direction:
             pad.held[source] = direction
+            if self._muted():
+                return  # held since before: it counts from the next press
             self._direction = direction
             self._repeat.start(REPEAT_FIRST)
             self._emit(direction)
@@ -198,6 +205,9 @@ class PadNavigator(QObject):
         self._repeat.stop()
         self._direction = ""
 
+    def _muted(self):
+        return not self._active or self._setup or time.monotonic() < self._quiet_until
+
     def _emit(self, action):
-        if self._active and not self._setup and action and time.monotonic() >= self._quiet_until:
+        if action and not self._muted():
             self.action.emit(action)

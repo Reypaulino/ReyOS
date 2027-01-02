@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QObject, QSettings, QThread, QTimer, QUrl, Qt, Signal, Slot
@@ -336,6 +337,7 @@ class GamesBackend(QObject):
 
     def __init__(self):
         super().__init__()
+        self._launching = ("", 0.0)
         self._navigator = PadNavigator(self)
         self._navigator.action.connect(self.padAction)
         self._cover_worker = None
@@ -537,8 +539,8 @@ class GamesBackend(QObject):
         return [p for p in games if isinstance(p, str)][:24] if isinstance(games, list) else []
 
     def _remember_game(self, path):
-        # A second press while the game is still loading would start it twice.
-        self._navigator.quiet(2500)
+        self._launching = (path, time.monotonic())
+        self._navigator.quiet(1000)
         recent = [p for p in self.recentGames() if p != path]
         self._history.setValue("recent_paths", json.dumps([path, *recent][:24]))
         self._history.sync()
@@ -600,6 +602,12 @@ class GamesBackend(QObject):
 
     @Slot(str, str)
     def launchGame(self, system_id, path):
+        # Lutris and Proton can take a while to show anything; pressing again
+        # meanwhile started the game twice. Over once another window is in
+        # front (the game, usually), or after 15 seconds.
+        if path == self._launching[0] and time.monotonic() - self._launching[1] < 15:
+            self.message.emit(True, "The game is already starting...")
+            return
         if system_id == "pc":
             ok, text = pc_games.launch(path)
             self.message.emit(ok, text)
@@ -755,6 +763,8 @@ class GamesBackend(QObject):
 
     def window_changed(self, window):
         """One of our windows is in front, or (None) another program's."""
+        if window is None:
+            self._launching = ("", 0.0)
         self._navigator.set_active(window is not None)
 
     @Slot(result=bool)

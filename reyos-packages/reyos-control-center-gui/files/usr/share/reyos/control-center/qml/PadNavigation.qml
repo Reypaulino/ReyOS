@@ -56,9 +56,9 @@ Item {
                     && !contains(layer, function (c) { return /DialogButtonBox|DialogHeader/.test(typeOf(c)) }))
                 return { menu: true, items: [] }
             var found = collect(layer, [])
-            if (found.length) return { menu: false, dialog: true, items: found }
+            if (found.length) return { menu: false, dialog: true, place: layer, items: found }
         }
-        return { menu: false, dialog: false, items: collect(page, []) }
+        return { menu: false, dialog: false, place: page.viewMode, items: collect(page, []) }
     }
 
     function box(item) {
@@ -110,7 +110,7 @@ Item {
             break
         }
         var b = wholeBox(item)
-        spot = { x: b.x, y: b.y, place: place(scope()) }
+        spot = { x: b.x, y: b.y, place: scope().place }
     }
 
     function focusDefault(items) {
@@ -124,9 +124,8 @@ Item {
     // Where the focus was, to go on from there when a list is rebuilt (after
     // picking a button in a game's controller window, for example).
     property var spot: null
-    function place(s) { return s.dialog ? "dialog" : page.viewMode }
     function lost(s) {
-        if (!spot || spot.place !== place(s)) return null
+        if (!spot || spot.place !== s.place) return null
         for (var i = 0; i < s.items.length; i++) {
             var b = wholeBox(s.items[i])
             if (s.items[i] !== grid && Math.abs(b.x - spot.x) < 12 && Math.abs(b.y - spot.y) < 12) return s.items[i]
@@ -181,7 +180,12 @@ Item {
             if (!s.dialog) switchTab(action === "next" ? 1 : -1)
             return
         }
-        var current = focused(s.items) || lost(s)
+        var current = focused(s.items)
+        if (!current) {
+            current = lost(s)
+            // Not pressed unseen: something else may be in that spot now.
+            if (current && (action === "accept" || action === "menu")) { focusOn(current); return }
+        }
         if (!current) {
             // Nothing chosen yet: the first press only shows where you are.
             focusDefault(s.items)
@@ -193,7 +197,7 @@ Item {
         }
         if (action === "accept") {
             if (current === grid) grid.launchCurrent()
-            else { focusOn(current); backend.padKey("press") }
+            else backend.padKey("press")
             return
         }
         if (current === grid && moveInGrid(action)) return

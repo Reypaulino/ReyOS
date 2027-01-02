@@ -40,7 +40,7 @@ def pad(path, name="Xbox Wireless Controller", brand="xbox", vendor=0x45E, produ
             "bus": 3, "version": 1, "configured": True}
 
 
-STANDARD = {"name": "Xbox Wireless Controller", "keys": {0x130, 0x131, 0x133, 0x136, 0x137, 0x13B, 0x220, 0x221, 0x222, 0x223},
+STANDARD = {"vendor": 0x45E, "product": 1, "name": "Xbox Wireless Controller", "keys": {0x130, 0x131, 0x133, 0x136, 0x137, 0x13B, 0x220, 0x221, 0x222, 0x223},
             "axes": {0, 1, 0x10, 0x11}}
 
 
@@ -51,8 +51,11 @@ def child_reader():
     import emulation
     import pad_navigation
     app = QCoreApplication([])  # noqa: F841
-    old = {"name": "Old Joystick", "keys": {0x120, 0x121, 0x122}, "axes": {0, 1}}
-    ends = fake_pads(emulation, {"/a": STANDARD, "/n": STANDARD, "/o": old, "/v": STANDARD})
+    nintendo = dict(STANDARD, name="Pro Controller", vendor=0x57E)
+    steam = dict(STANDARD, name="Microsoft X-Box 360 pad 0", vendor=0x28DE, product=0x11FF)
+    keyboard = dict(STANDARD, name="Keyboard", keys={30, 31, 103}, axes=set())
+    old = {"vendor": 1, "product": 1, "name": "Old Joystick", "keys": {0x120, 0x121, 0x122}, "axes": {0, 1}}
+    ends = fake_pads(emulation, {"/a": STANDARD, "/n": nintendo, "/o": old, "/v": steam, "/k": keyboard})
     nav = pad_navigation.PadNavigator()
     got, out = [], {}
     nav.action.connect(got.append)
@@ -86,11 +89,13 @@ def child_reader():
     QTest.qWait(600)
     out["after_release"] = taken()
     nav.set_setup(True)
-    send("/a", (KEY, 0x130, 1))
+    out["closed_during_setup"] = not nav._pads
     nav.set_setup(False)
-    send("/a", (KEY, 0x130, 1))
-    out["during_setup"] = taken()
-    QTest.qWait(520)
+    send("/a", (KEY, 0x130, 1), (ABS, 0x11, 1))
+    QTest.qWait(1000)
+    # Nothing at once, and a direction held all along doesn't start moving.
+    out["after_setup"] = taken()
+    send("/a", (ABS, 0x11, 0))
     # Held when the window goes away: no repeat behind the game.
     send("/a", (KEY, 0x221, 1))
     taken()
@@ -99,7 +104,7 @@ def child_reader():
     out["while_playing"] = taken()
     out["closed_again"] = not nav._pads
     nav.set_controllers([pad("/a"), pad("/n", "Pro Controller", "nintendo", 0x57E), pad("/o", "Old Joystick", "generic", 1),
-                         pad("/v", "Microsoft X-Box 360 pad 0", "generic", 0x28DE, 0x11FF)])
+                         pad("/k"), pad("/v", "Microsoft X-Box 360 pad 0", "generic", 0x28DE, 0x11FF)])
     profile = emulation.profile_path("Old Joystick")
     profile.parent.mkdir(parents=True, exist_ok=True)
     profile.write_text('input_b_btn = "2"\ninput_a_btn = "0"\n')
@@ -125,7 +130,7 @@ def child_window():
     sys.path.insert(0, str(CC))
     import emulation
     import games
-    from PySide6.QtCore import QUrl, qInstallMessageHandler
+    from PySide6.QtCore import QUrl, Slot, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuick import QQuickItem  # noqa: F401 (gives the window its item API)
@@ -147,6 +152,8 @@ def child_window():
     games.pc_games.ready = lambda: True
     games.pc_games.game_exe = lambda _id: None
     games.pc_games.gamepad_list = lambda _exe: None
+    asked = []
+    games.GamesBackend.uninstallInfo = Slot(str)(lambda _self, path: asked.append(path))
     emulation.nvidia_offload_ready = lambda: False
     launched = []
     emulation.system_installed = lambda _s: True
@@ -177,6 +184,18 @@ def child_window():
             for (var g = f; g; g = g.parent)
                 if (g === page.gamesGrid) return "grid " + g.currentIndex
             return String(f.text !== undefined ? f.text : f).replace("&", "")
+        }
+        if (what === "uninstall") {
+            var ready = false
+            function search(item) {
+                if (!item.visible) return
+                if (item.text === "Uninstall" && item.enabled) ready = true
+                for (var i = 0; i < item.children.length; i++) search(item.children[i])
+            }
+            var top = f
+            while (top.parent) top = top.parent
+            search(top)
+            return ready
         }
         if (what === "choice") return f.currentIndex
         if (what === "pc") page.chooseConsole("pc")
@@ -283,7 +302,14 @@ def child_window():
         press("down", wait=40)
         items.append(look("menu"))
     out["pc_menu"] = items
-    press("back", wait=400)
+    # Uninstall: an answer about another game is ignored.
+    press("accept", wait=500)
+    out["uninstall_asked"] = asked
+    for path in ("lutris:9", "lutris:7"):
+        backend.uninstallInfoReady.emit({"ok": True, "id": 9, "running": False, "path": path})
+        QTest.qWait(50)
+        out["uninstall_ready_" + path[-1]] = look("uninstall")
+    press("back", wait=500)
     press("back", wait=200)
 
     # Every control in Settings can be reached, and is on screen when it is.
@@ -341,7 +367,7 @@ class ReaderTests(Checks, unittest.TestCase):
         self.check(closed_while_away=True, press_that_brought_it_back=[], while_playing=[], closed_again=True)
 
     def test_quiet_during_setup(self):
-        self.check(during_setup=[])
+        self.check(closed_during_setup=True, after_setup=[])
 
     def test_kinds_of_pads(self):
         self.check(steam_copy_skipped=["/a", "/n", "/o"], nintendo=["accept"], from_profile=["accept", "back"])
@@ -375,6 +401,9 @@ class WindowTests(Checks, unittest.TestCase):
 
     def test_windows_game_menu(self):
         self.check(pc_menu=["Play", "Scan for viruses", "Open in Lutris (more settings)", "Controller buttons…", "Uninstall…"])
+
+    def test_uninstall_ignores_another_games_answer(self):
+        self.check(uninstall_asked=["lutris:7"], uninstall_ready_9=False, uninstall_ready_7=True)
 
     def test_dialog(self):
         self.check(dialog_left=[], dialog_closed=["home", "grid 0"])

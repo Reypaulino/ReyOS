@@ -151,6 +151,8 @@ def child():
     top = item.y() - grid.property("contentY") if item else -1
     out["selected_visible"] = item is not None and top > -1 and top + item.height() <= grid.height() + 1
     QTest.keyClick(window, Qt.Key_Return)
+    QTest.keyClick(window, Qt.Key_Return)  # still starting: not twice
+    backend.window_changed(None)
     QTest.keyClick(window, Qt.Key_Enter)
     out["launched_picked"] = launched == [picked, picked]
     Path(picked).unlink()
