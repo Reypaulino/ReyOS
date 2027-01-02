@@ -199,6 +199,7 @@ Kirigami.Page {
     // free of installation and troubleshooting controls.
 
     property string gamesSignature: ""
+    property bool reloading: false
 
     function reload() {
         showRemotePlay = remotePlay.showInGames()
@@ -220,7 +221,14 @@ Kirigami.Page {
             var lookup = Object.create(null)
             for (var i = 0; i < list.length; i++) lookup[list[i].path] = list[i]
             gamesByPath = lookup
-            if (!filterChosen || !filterValid(gameFilter)) gameFilter = ""
+            if (gameFilter !== "" && (!filterChosen || !filterValid(gameFilter))) {
+                // Filtered once, below: twice would lose which game was
+                // selected and leave another one in its place.
+                reloading = true
+                gameFilter = ""
+                reloading = false
+                pageIndex = 0
+            }
             applyFilter(false)
             syncTab()
         } else {
@@ -321,7 +329,7 @@ Kirigami.Page {
         consolePicker.currentIndex = Math.max(0, consoleSystems.findIndex(function (s) { return s.id === console }) + 1)
     }
 
-    onGameFilterChanged: { if (viewReady) { applyFilter(true); syncTab() } }
+    onGameFilterChanged: { if (viewReady && !reloading) { applyFilter(true); syncTab() } }
     onGameSearchChanged: { if (viewReady) searchDelay.restart() }
     Component.onCompleted: {
         viewReady = true

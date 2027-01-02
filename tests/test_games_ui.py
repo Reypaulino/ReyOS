@@ -193,6 +193,23 @@ def child():
     refresh()
     out["console_new_game"] = [bars[1].property("currentIndex"), get("gameFilter"), get("filteredCount")]
 
+    # The last game of the chosen console goes away: back to All, and Enter
+    # doesn't start some other game.
+    only = emulation.GAMES_DIR / "ROMs/n64/Only.z64"
+    only.parent.mkdir(parents=True, exist_ok=True)
+    only.touch()
+    refresh()
+    call("chooseConsole", "n64")
+    grid.forceActiveFocus()
+    launched.clear()
+    QTest.keyClick(window, Qt.Key_Return)
+    out["launched_only"] = launched == [str(only)]
+    only.unlink()
+    launched.clear()
+    refresh()
+    QTest.keyClick(window, Qt.Key_Return)
+    out["launched_after_last"] = [list(launched), get("gameFilter"), bars[1].property("currentIndex")]
+
     # Leaving the library stops cover downloads, without a busy timer.
     call("chooseConsole", "")
     refresh()
@@ -210,11 +227,13 @@ def child():
     QTest.qWait(200)
     out["fetched_after_leaving"] = len(fetched)
     # The newest page is fetched once the running download ends.
+    fetched.clear()
     gate.clear()
     call("goTo", "library")
-    wait(lambda: len(fetched) == 2, 3)
+    wait(lambda: len(fetched) == 1, 3)
     call("turnPage", 1)
     last = card(0, "path")
+    out["newest_page_waits"] = last not in fetched
     gate.set()
     out["newest_page_fetched"] = wait(lambda: last in fetched)
 
@@ -267,7 +286,8 @@ class GamesWindowTests(unittest.TestCase):
         self.check(cover_first=True, cover_back=True, windowed_kept=True)
 
     def test_refresh_never_starts_another_game(self):
-        self.check(launched_picked=True, selected_visible=True, launched_after_removal=[], scroll=400)
+        self.check(launched_picked=True, selected_visible=True, launched_after_removal=[], scroll=400,
+                   launched_only=True, launched_after_last=[[], "", 0])
 
     def test_keyboard(self):
         self.check(menu=True, tab_right=[2, "consoles"], tab_left=[1, "library"], filter_right=[1, "pc"])
@@ -276,7 +296,7 @@ class GamesWindowTests(unittest.TestCase):
         self.check(console=[2, "snes", 40], console_new_game=[2, "snes", 41])
 
     def test_cover_downloads_follow_the_page(self):
-        self.check(fetched_after_leaving=1, newest_page_fetched=True)
+        self.check(fetched_after_leaving=1, newest_page_waits=True, newest_page_fetched=True)
 
     def test_home_layout(self):
         self.check(spill_small=[], spill_large=[], row_fits_small=True, row_fits_large=True)
