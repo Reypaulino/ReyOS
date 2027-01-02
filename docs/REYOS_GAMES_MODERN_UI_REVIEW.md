@@ -1,6 +1,13 @@
 # ReyOS Games modern UI: review (2027-01-01)
 
-Reviewed `feature/reyos-games-modern-ui` at dd556b6 (Claude: real app run; Codex: independent read-only review). **Verdict: FIX before merging.** No product code changed by this review.
+Reviewed `feature/reyos-games-modern-ui` at dd556b6 (Claude: real app run; Codex: independent read-only review). **Verdict on dd556b6: FIX before merging.** The findings below were then fixed on `review/games-modern-ui`.
+
+## Fixed on this branch (2027-01-01)
+- All three "Must fix" bugs and the whole "Should fix" list.
+- Found while fixing: every page change froze the window for about 0.9 s, because each card built its whole right-click menu. It's now built when first opened: about 0.1 s (software drawing, 300 games).
+- Found by Codex in the fixes: when the chosen console's last game went away, Enter could start an unrelated game. Fixed.
+- New `tests/test_games_ui.py`: the real window and backend, offscreen, 8 tests. It fails on dd556b6 and passes here. The Node test and the 43 other Python test files pass too.
+- Unchanged: the folder scan still blocks the window with very large libraries (about 1.4 s for 10,000 games, 1.8 s on main), and there is no navigation with a controller.
 
 ## How it was tested
 The real `games.py` and QML, offscreen (software drawing) on ReyOS, in a throwaway home with empty placeholder ROMs. Starting a game, cover downloads and controllers were replaced with fakes. Sizes: 1366x768 (300 games), 522x504 minimum (40), 1920x1080 (10,000), and an empty library.
@@ -27,4 +34,4 @@ The real `games.py` and QML, offscreen (software drawing) on ReyOS, in a throwaw
 Real controllers, real game starts, real cover downloads, PC games in the list, GPU drawing/Wayland, the six Looks, network storage.
 
 ## Next
-Fix 1-3 and the "should fix" list, add an offscreen Qt test for 1-3, Codex again, then the owner tries it on the laptop before any version bump or publishing.
+The owner tries it on the laptop with a real controller and game. Then, with the owner's OK: merge, version bump, publish. "Not tested" above still applies.

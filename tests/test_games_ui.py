@@ -230,7 +230,7 @@ def child():
     fetched.clear()
     gate.clear()
     call("goTo", "library")
-    wait(lambda: len(fetched) == 1, 3)
+    out["download_running"] = wait(lambda: len(fetched) == 1, 3) and backend._cover_worker.isRunning()
     call("turnPage", 1)
     last = card(0, "path")
     out["newest_page_waits"] = last not in fetched
@@ -296,7 +296,7 @@ class GamesWindowTests(unittest.TestCase):
         self.check(console=[2, "snes", 40], console_new_game=[2, "snes", 41])
 
     def test_cover_downloads_follow_the_page(self):
-        self.check(fetched_after_leaving=1, newest_page_waits=True, newest_page_fetched=True)
+        self.check(fetched_after_leaving=1, download_running=True, newest_page_waits=True, newest_page_fetched=True)
 
     def test_home_layout(self):
         self.check(spill_small=[], spill_large=[], row_fits_small=True, row_fits_large=True)
