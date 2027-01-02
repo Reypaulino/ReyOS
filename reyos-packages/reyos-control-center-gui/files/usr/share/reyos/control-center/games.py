@@ -337,7 +337,7 @@ class GamesBackend(QObject):
 
     def __init__(self):
         super().__init__()
-        self._launching = ("", 0.0)
+        self._launching = {}
         self._navigator = PadNavigator(self)
         self._navigator.action.connect(self.padAction)
         self._cover_worker = None
@@ -539,7 +539,7 @@ class GamesBackend(QObject):
         return [p for p in games if isinstance(p, str)][:24] if isinstance(games, list) else []
 
     def _remember_game(self, path):
-        self._launching = (path, time.monotonic())
+        self._launching[path] = time.monotonic()
         self._navigator.quiet(1000)
         recent = [p for p in self.recentGames() if p != path]
         self._history.setValue("recent_paths", json.dumps([path, *recent][:24]))
@@ -605,7 +605,7 @@ class GamesBackend(QObject):
         # Lutris and Proton can take a while to show anything; pressing again
         # meanwhile started the game twice. Over once another window is in
         # front (the game, usually), or after 15 seconds.
-        if path == self._launching[0] and time.monotonic() - self._launching[1] < 15:
+        if time.monotonic() - self._launching.get(path, -15) < 15:
             self.message.emit(True, "The game is already starting...")
             return
         if system_id == "pc":
@@ -764,7 +764,7 @@ class GamesBackend(QObject):
     def window_changed(self, window):
         """One of our windows is in front, or (None) another program's."""
         if window is None:
-            self._launching = ("", 0.0)
+            self._launching = {}
         self._navigator.set_active(window is not None)
 
     @Slot(result=bool)

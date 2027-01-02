@@ -122,6 +122,15 @@ def child_reader():
     nav.set_controllers([pad("/a")])
     send("/a", (KEY, 0x130, 1))
     out["plugged_in_again"] = taken()
+    # A stick still pushed when the library comes back counts once let go.
+    nav.set_active(False)
+    emulation._absinfo = lambda _fd, code: (90 if code == 1 else 0, -100, 100)
+    nav.set_active(True)
+    QTest.qWait(320)
+    send("/a", (ABS, 1, 92))
+    out["stick_held"] = taken()
+    send("/a", (ABS, 1, 0), (ABS, 1, 90), (ABS, 1, 0))
+    out["stick_again"] = taken()
     nav.close()
     return out
 
@@ -364,7 +373,8 @@ class ReaderTests(Checks, unittest.TestCase):
                    repeats=True, after_release=[])
 
     def test_only_while_in_front(self):
-        self.check(closed_while_away=True, press_that_brought_it_back=[], while_playing=[], closed_again=True)
+        self.check(closed_while_away=True, press_that_brought_it_back=[], while_playing=[], closed_again=True,
+                   stick_held=[], stick_again=["down"])
 
     def test_quiet_during_setup(self):
         self.check(closed_during_setup=True, after_setup=[])

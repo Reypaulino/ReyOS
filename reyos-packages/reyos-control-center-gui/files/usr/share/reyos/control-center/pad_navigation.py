@@ -21,6 +21,7 @@ BUTTONS = {SOUTH: "accept", EAST: "back", NORTH: "menu", 0x13B: "menu", 0x136: "
 # Pads without those codes need ReyOS's controller setup (RetroPad names).
 PROFILE = {"b": "accept", "a": "back", "x": "menu", "start": "menu", "l": "previous", "r": "next",
            "up": "up", "down": "down", "left": "left", "right": "right"}
+AXIS_NAMES = {ABS_X: ("left", "right"), ABS_Y: ("up", "down")}
 DIRECTIONS = ("up", "down", "left", "right")
 # Steam's virtual copy of a pad: following it too would do everything twice.
 STEAM_VIRTUAL = (0x28DE, 0x11FF)
@@ -51,12 +52,16 @@ class _Pad:
         self.path, self.fd = path, fd
         self.buttons = button_actions(info, fd, brand)
         self.ranges = {}
+        self.held = {}  # button code or axis -> direction
         for axis in (ABS_X, ABS_Y):
             if axis in info["axes"]:
-                _value, low, high = emulation._absinfo(fd, axis)
+                value, low, high = emulation._absinfo(fd, axis)
                 if high > low:
                     self.ranges[axis] = (low, high)
-        self.held = {}  # button code or axis -> direction
+                    # Already pushed (from the game): only counts once let go.
+                    where = emulation._norm(value, low, high)
+                    if abs(where) >= STICK_ON:
+                        self.held[-1 - axis] = AXIS_NAMES[axis][where > 0]
 
 
 class PadNavigator(QObject):
@@ -171,7 +176,7 @@ class PadNavigator(QObject):
             names = ("left", "right") if code == ABS_HAT0X else ("up", "down")
             self._hold(pad, -1 - code, "" if value == 0 else names[value > 0])
         elif kind == emulation.EV_ABS and code in pad.ranges:
-            names = ("left", "right") if code == ABS_X else ("up", "down")
+            names = AXIS_NAMES[code]
             where = emulation._norm(value, *pad.ranges[code])
             held = pad.held.get(-1 - code, "")
             if abs(where) >= STICK_ON:
