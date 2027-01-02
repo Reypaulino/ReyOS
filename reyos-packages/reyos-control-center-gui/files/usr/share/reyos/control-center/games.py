@@ -664,7 +664,7 @@ class GamesBackend(QObject):
         """Right-click > Uninstall…: what would go, with sizes (big folders
         take a moment to measure)."""
         game_id = path.split(":", 1)[1]
-        self._run_task(lambda: pc_games.uninstall_info(game_id), self.uninstallInfoReady.emit)
+        self._run_task(lambda: dict(pc_games.uninstall_info(game_id), path=path), self.uninstallInfoReady.emit)
 
     @Slot(str, bool, bool, bool)
     def uninstallGame(self, path, remove_prefix, remove_files, keep_saves):
