@@ -33,7 +33,7 @@ class BoxartTests(unittest.TestCase):
         cached.unlink(missing_ok=True)
         self.cached = cached
 
-    def fetch(self, answers):
+    def fetch(self, answers, system=PS2):
         def urlopen(url, timeout=None):
             name = urllib.parse.unquote(url.rsplit("/", 1)[1])
             self.asked.append(name)
@@ -43,7 +43,7 @@ class BoxartTests(unittest.TestCase):
             return io.BytesIO(answer)
         with patch.object(emu, "_thumb_index", return_value=NAMES), \
                 patch.object(emu.urllib.request, "urlopen", urlopen):
-            return emu.fetch_cover(PS2, "/games/godofwar.chd")
+            return emu.fetch_cover(system, "/games/godofwar.chd")
 
     def test_best_release_first(self):
         self.assertEqual(self.fetch({"God of War (USA).png": PNG + b"usa"}), str(self.cached))
@@ -58,6 +58,11 @@ class BoxartTests(unittest.TestCase):
         self.assertEqual(self.fetch({}), "")
         self.assertEqual(len(self.asked), 3)
         self.assertEqual(self.fetch({}), "")
+        self.assertEqual(len(self.asked), 3)
+
+    def test_not_another_consoles_picture(self):
+        two = {"id": "ps2", "thumbs": ["Sony - PlayStation 2", "Another console"]}
+        self.assertEqual(self.fetch({}, two), "")
         self.assertEqual(len(self.asked), 3)
 
     def test_server_trouble_is_tried_again_later(self):

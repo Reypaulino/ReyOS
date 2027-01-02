@@ -1679,7 +1679,8 @@ def fetch_cover(system, rom):
     for folder in system.get("thumbs", []):
         # The site also lists pictures whose link is broken (404), often the
         # USA one: then another release of the same game will do.
-        for match in _matches(rom.stem, _thumb_index(folder))[:6]:
+        matches = _matches(rom.stem, _thumb_index(folder))[:6]
+        for match in matches:
             url = f"{THUMBNAILS_URL}/{urllib.parse.quote(folder)}/Named_Boxarts/{urllib.parse.quote(match)}"
             try:
                 with urllib.request.urlopen(url, timeout=30) as resp:
@@ -1693,5 +1694,7 @@ def fetch_cover(system, rom):
                 tmp.write_bytes(data)
                 tmp.replace(target)
                 return str(target)
+        if matches:
+            break  # not another console's picture of the same game
     target.write_bytes(b"")
     return ""
