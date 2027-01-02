@@ -8,6 +8,7 @@ Reviewed `feature/reyos-games-modern-ui` at dd556b6 (Claude: real app run; Codex
 - Found by Codex in the fixes: when the chosen console's last game went away, Enter could start an unrelated game. Fixed.
 - New `tests/test_games_ui.py`: the real window and backend, offscreen, 8 tests. It fails on dd556b6 and passes here. The Node test and the 43 other Python test files pass too.
 - Found by the owner (2027-01-02), also in main: no cover for God of War and Devil May Cry 3. thumbnails.libretro.com lists their USA picture but the link is a 404, and only that one was tried. Now the game's other releases are tried too (`tests/test_boxart.py`; both real covers downloaded).
+- Found while adding controller navigation: the arrow keys stopped on a game menu's hidden entries ("Uninstall…" on a console game), and the message after changing a controller button never showed. Both fixed.
 - Unchanged: the folder scan still blocks the window with very large libraries (about 1.4 s for 10,000 games, 1.8 s on main), and there is no navigation with a controller.
 
 ## How it was tested

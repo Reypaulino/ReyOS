@@ -479,9 +479,10 @@ Kirigami.Page {
                             onActivated: {
                                 var choice = buttonsDialog.layout.choices[currentIndex]
                                 backend.setButton(buttonsDialog.systemId, modelData.key, choice.key)
-                                buttonsDialog.changed()
+                                // Before changed(): that rebuilds this list, and the message got lost.
                                 applicationWindow().notify((buttonsDialog.layout.name || "") + " " + modelData.console + " is now " + choice.label
                                                            + " on your controller. Close the game and start it again to use it.")
+                                buttonsDialog.changed()
                             }
                         }
                     }
@@ -1352,7 +1353,9 @@ Kirigami.Page {
                 // page change freeze the window for most of a second.
                 property var gameMenu: null
                 function openMenu(atMouse) {
-                    if (!gameMenu) gameMenu = gameMenuComponent.createObject(card)
+                    // New each time: it only holds what this game can do now.
+                    if (gameMenu) gameMenu.destroy()
+                    gameMenu = gameMenuComponent.createObject(card)
                     if (atMouse) gameMenu.popup()
                     else gameMenu.popup(card, card.width / 4, card.height / 4)
                 }
@@ -1496,6 +1499,13 @@ Kirigami.Page {
                             Component.onCompleted: {
                                 if (!model.has3d) removeMenu(resolutionMenu)
                                 if (!model.nvidiaAvailable) removeMenu(gpuMenu)
+                                // Taken out, not hidden: the arrow keys stop on hidden entries too.
+                                if (!model.shrinkable) removeItem(shrinkItem)
+                                if (model.systemId !== "pc") removeItem(scanItem)
+                                if (model.systemId !== "pc") removeItem(lutrisItem)
+                                if (model.gamepadList !== true) removeItem(anyPadItem)
+                                if (model.systemId !== "pc") removeItem(uninstallItem)
+                                if (model.systemId === "pc") removeItem(windowItem)
                             }
                             width: Kirigami.Units.gridUnit * 17
                             Controls.MenuItem {
@@ -1505,9 +1515,8 @@ Kirigami.Page {
                                 onTriggered: backend.launchGame(model.systemId, model.path)
                             }
                             Controls.MenuItem {
-                                // Hidden (no height) for games that are already shrunk.
-                                visible: model.shrinkable
-                                height: visible ? implicitHeight : 0
+                                // Not for games that are already shrunk.
+                                id: shrinkItem
                                 text: "Shrink to save space"
                                 icon.name: "package-x-generic"
                                 enabled: !adding
@@ -1546,8 +1555,7 @@ Kirigami.Page {
                                 Controls.MenuItem { text: "Built-in graphics (cooler, longer battery)"; checkable: true; checked: model.gpu === "builtin"; onTriggered: setGpu(index, model.path, "builtin") }
                             }
                             Controls.MenuItem {
-                                visible: model.systemId === "pc"
-                                height: visible ? implicitHeight : 0
+                                id: scanItem
                                 text: gameScanning ? "Scanning for viruses…" : "Scan for viruses"
                                 icon.name: "security-high"
                                 enabled: !gameScanning
@@ -1558,16 +1566,14 @@ Kirigami.Page {
                                 }
                             }
                             Controls.MenuItem {
-                                visible: model.systemId === "pc"
-                                height: visible ? implicitHeight : 0
+                                id: lutrisItem
                                 text: "Open in Lutris (more settings)"
                                 icon.name: "configure"
                                 onTriggered: backend.openLutris()
                             }
                             // Old Ubisoft games only take the pads on their own list.
                             Controls.MenuItem {
-                                visible: model.gamepadList === true
-                                height: visible ? implicitHeight : 0
+                                id: anyPadItem
                                 text: "Let any controller work"
                                 icon.name: "input-gamepad"
                                 onTriggered: {
@@ -1582,8 +1588,7 @@ Kirigami.Page {
                                 onTriggered: buttonsDialog.openFor(model.systemId)
                             }
                             Controls.MenuItem {
-                                visible: model.systemId === "pc"
-                                height: visible ? implicitHeight : 0
+                                id: uninstallItem
                                 text: "Uninstall…"
                                 icon.name: "edit-delete"
                                 onTriggered: uninstallDialog.openFor(model.path, model.title)
@@ -1591,8 +1596,7 @@ Kirigami.Page {
                             // Not for PC games: Proton's virtual desktop fills the
                             // screen anyway (tested); a real window needs gamescope.
                             Controls.MenuItem {
-                                visible: model.systemId !== "pc"
-                                height: visible ? implicitHeight : 0
+                                id: windowItem
                                 text: "Always play this game in a window"
                                 checkable: true
                                 checked: model.windowed
