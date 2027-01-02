@@ -26,7 +26,7 @@ const gameModel = {
     clear() { rows.length = 0; },
     append(row) { rows.push(row); }
 };
-const grid = { contentY: 0, originY: 0, contentHeight: 1000, height: 300,
+const grid = { currentIndex: 0, activeFocus: false, forceLayout() {}, contentY: 0, originY: 0, contentHeight: 1000, height: 300,
     positionViewAtBeginning() { this.contentY = 0; } };
 const context = {
     allGames, gamesByPath: Object.fromEntries(allGames.map(g => [g.path, g])),

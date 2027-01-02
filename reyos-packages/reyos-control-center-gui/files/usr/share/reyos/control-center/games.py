@@ -49,6 +49,8 @@ class CoverWorker(QThread):
                     cover, key = pc_games.fetch_cover(rom["name"], rom["slug"]), f"lutris:{rom['id']}"
                 else:
                     cover, key = emulation.fetch_cover(system, rom), str(rom)
+                    # The user's own cover wins, also one added meanwhile.
+                    cover = emulation.local_cover(system, rom) or cover
             except (OSError, ValueError):
                 continue
             if cover:
@@ -488,12 +490,14 @@ class GamesBackend(QObject):
 
     @Slot()
     def _start_pending_covers(self):
-        # finished is emitted just before the QThread fully stops.
-        if self._stopping:
-            return
-        if self._cover_worker is not None and self._cover_worker.isRunning():
-            QTimer.singleShot(50, self._start_pending_covers)
-            return
+        worker = self._cover_worker
+        if worker is not None:
+            # An older worker's finished signal can arrive after a newer
+            # one started; the newer one calls this again when it's done.
+            if worker.isRunning():
+                return
+            # finished is emitted just before the QThread fully stops.
+            worker.wait()
         paths, self._cover_pending = self._cover_pending, None
         if self._stopping or not paths or not self.boxartEnabled():
             return
@@ -533,6 +537,13 @@ class GamesBackend(QObject):
         self._history.setValue("recent_paths", json.dumps([path, *recent][:24]))
         self._history.sync()
         self.recentGamesChanged.emit()
+
+    def _forget_game(self, path):
+        recent = self.recentGames()
+        if path in recent:
+            self._history.setValue("recent_paths", json.dumps([p for p in recent if p != path]))
+            self._history.sync()
+            self.recentGamesChanged.emit()
 
     def stop(self):
         self._stopping = True
@@ -651,11 +662,14 @@ class GamesBackend(QObject):
     @Slot(str, bool, bool, bool)
     def uninstallGame(self, path, remove_prefix, remove_files, keep_saves):
         game_id = path.split(":", 1)[1]
-        self._run_task(lambda: pc_games.uninstall(game_id, remove_prefix, remove_files, keep_saves),
+        self._run_task(lambda: (path, *pc_games.uninstall(game_id, remove_prefix, remove_files, keep_saves)),
                        self._uninstalled)
 
     def _uninstalled(self, result):
-        self.uninstallFinished.emit(*result)
+        path, ok, text = result
+        if ok:
+            self._forget_game(path)
+        self.uninstallFinished.emit(ok, text)
         self.gamesChanged.emit()
 
     @Slot(str, str, result="QVariantMap")
@@ -841,4 +855,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

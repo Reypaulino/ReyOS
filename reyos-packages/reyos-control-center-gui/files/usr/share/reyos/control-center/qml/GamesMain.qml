@@ -22,4 +22,3 @@ Kirigami.ApplicationWindow {
         function onMessage(ok, text) { gamesWindow.notify(text, ok) }
     }
 }
-

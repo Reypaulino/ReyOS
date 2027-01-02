@@ -29,19 +29,22 @@ Kirigami.Page {
             controllers = pads
         }
     }
+    readonly property var viewModes: ["home", "library", "consoles", "settings"]
     function goTo(mode) {
         if (mode === viewMode) return
         viewMode = mode
-        mainTabs.currentIndex = ["home", "library", "consoles", "settings"].indexOf(mode)
+        mainTabs.currentIndex = viewModes.indexOf(mode)
         applyFilter(true)
         syncTab()
     }
     function chooseConsole(id) {
         filterChosen = true
         gameSearch = ""
-        gameFilter = id
-        goTo("library")
-        applyFilter(true)
+        viewMode = "library"
+        mainTabs.currentIndex = viewModes.indexOf("library")
+        if (gameFilter !== id) gameFilter = id  // filters and sets the tab
+        else { applyFilter(true); syncTab() }
+        searchDelay.stop()
     }
     Timer {
         interval: 1800
@@ -154,11 +157,17 @@ Kirigami.Page {
 
     // A game's own 3D resolution (0 = Control Center's). Applies the next
     // time the game starts.
+    // The card on screen and the whole list, so a change isn't lost on the
+    // next page or search.
+    function updateGame(path, key, value) {
+        if (gamesByPath[path]) gamesByPath[path][key] = value
+        for (var i = 0; i < gameModel.count; i++)
+            if (gameModel.get(i).path === path) gameModel.setProperty(i, key, value)
+    }
+
     function setResolution(index, path, value) {
         backend.setGameResolution(path, value)
-        gameModel.setProperty(index, "resolution", value)
-        for (var i = 0; i < allGames.length; i++)
-            if (allGames[i].path === path) allGames[i].resolution = value
+        updateGame(path, "resolution", value)
         applicationWindow().notify(value === 0 ? "This game follows Control Center's 3D resolution again."
                                    : "3D resolution for this game: " + resolutionNames[value] + ". Close the game and start it again to see it.")
     }
@@ -175,9 +184,7 @@ Kirigami.Page {
     readonly property var gpuNames: ({ nvidia: "NVIDIA", builtin: "built-in" })
     function setGpu(index, path, value) {
         backend.setGameGpu(path, value)
-        gameModel.setProperty(index, "gpu", value)
-        for (var i = 0; i < allGames.length; i++)
-            if (allGames[i].path === path) allGames[i].gpu = value
+        updateGame(path, "gpu", value)
         applicationWindow().notify(value === "" ? "This game follows Control Center's graphics card again."
                                    : "Graphics card for this game: " + gpuNames[value] + ". It applies the next time it starts.")
     }
@@ -206,9 +213,12 @@ Kirigami.Page {
         recentPaths = backend.recentGames()
         if (sig !== gamesSignature) {
             gamesSignature = sig
-            allGames = games
+            // Plain JS objects: the backend's list hands out a new copy of a
+            // game on each read, so changes to one (its cover) were lost.
+            var list = JSON.parse(sig)
+            allGames = list
             var lookup = Object.create(null)
-            for (var i = 0; i < games.length; i++) lookup[games[i].path] = games[i]
+            for (var i = 0; i < list.length; i++) lookup[list[i].path] = list[i]
             gamesByPath = lookup
             if (!filterChosen || !filterValid(gameFilter)) gameFilter = ""
             applyFilter(false)
@@ -250,6 +260,7 @@ Kirigami.Page {
         }
         if (viewMode !== "library") {
             gameModel.clear()
+            backend.fetchCoversFor([])  // stop downloads nobody is looking at
             return
         }
 
@@ -268,10 +279,21 @@ Kirigami.Page {
 
     function fillGrid(cards, resetScroll) {
         var oldY = grid.contentY
+        var old = gameModel.get(grid.currentIndex)
+        var oldPath = old ? old.path : ""
         gameModel.clear()
         for (var i = 0; i < cards.length; i++) gameModel.append(cards[i])
-        if (resetScroll) grid.positionViewAtBeginning()
-        else grid.contentY = Math.max(grid.originY, Math.min(oldY, grid.originY + Math.max(0, grid.contentHeight - grid.height)))
+        if (resetScroll) {
+            grid.currentIndex = cards.length ? 0 : -1
+            grid.positionViewAtBeginning()
+        } else {
+            // Keep the same game selected, or none if it's gone: Enter must
+            // never start another game than the one that was picked.
+            grid.currentIndex = cards.findIndex(function (g) { return g.path === oldPath })
+            grid.forceLayout()
+            grid.contentY = Math.max(grid.originY, Math.min(oldY, grid.originY + Math.max(0, grid.contentHeight - grid.height)))
+            if (grid.activeFocus && grid.currentIndex >= 0) grid.positionViewAtIndex(grid.currentIndex, GridView.Contain)
+        }
         requestCovers()
     }
 
@@ -716,11 +738,9 @@ Kirigami.Page {
             addResult.visible = true
         }
         function onCoverReady(path, cover) {
-            if (gamesByPath[path]) gamesByPath[path].cover = cover
+            updateGame(path, "cover", cover)
             if (featuredGame && featuredGame.path === path)
                 featuredGame = Object.assign({}, featuredGame, { cover: cover })
-            for (var j = 0; j < gameModel.count; j++)
-                if (gameModel.get(j).path === path) gameModel.setProperty(j, "cover", cover)
         }
     }
 
@@ -731,7 +751,8 @@ Kirigami.Page {
         Controls.TabBar {
             id: mainTabs
             Layout.fillWidth: true
-            currentIndex: ["home", "library", "consoles", "settings"].indexOf(viewMode)
+            // Also the arrow keys, which change the tab without a click.
+            onCurrentIndexChanged: if (viewReady && currentIndex >= 0) goTo(viewModes[currentIndex])
             Repeater {
                 model: [{ id: "home", label: "Home" }, { id: "library", label: "Library" },
                         { id: "consoles", label: "Consoles" }, { id: "settings", label: "Settings" }]
@@ -817,17 +838,18 @@ Kirigami.Page {
             visible: viewMode === "home"
             Layout.fillWidth: true
             columns: width > Kirigami.Units.gridUnit * 41 ? 2 : 1
+            readonly property bool compact: columns === 1
             columnSpacing: Kirigami.Units.largeSpacing
             rowSpacing: Kirigami.Units.largeSpacing
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredWidth: Kirigami.Units.gridUnit * 30
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 9
+                Layout.preferredHeight: Kirigami.Units.gridUnit * (homeDashboard.compact ? 7.5 : 9)
                 radius: Kirigami.Units.cornerRadius * 2
                 color: Kirigami.Theme.alternateBackgroundColor
                 RowLayout {
                     anchors.fill: parent
-                    anchors.margins: Kirigami.Units.largeSpacing * 2
+                    anchors.margins: Kirigami.Units.largeSpacing * (homeDashboard.compact ? 1 : 2)
                     spacing: Kirigami.Units.largeSpacing * 2
                     Rectangle {
                         Layout.preferredWidth: Kirigami.Units.gridUnit * 6
@@ -902,20 +924,24 @@ Kirigami.Page {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredWidth: Kirigami.Units.gridUnit * 16
-                Layout.preferredHeight: Kirigami.Units.gridUnit * (homeDashboard.columns === 2 ? 9 : 6)
+                // Tall enough for its text, whatever the font or pad count.
+                Layout.preferredHeight: homeDashboard.compact
+                    ? padInfo.implicitHeight + Kirigami.Units.largeSpacing * 2
+                    : Math.max(Kirigami.Units.gridUnit * 9, padInfo.implicitHeight + Kirigami.Units.largeSpacing * 4)
                 radius: Kirigami.Units.cornerRadius * 2
                 color: Kirigami.Theme.alternateBackgroundColor
                 RowLayout {
                     anchors.fill: parent
-                    anchors.margins: Kirigami.Units.largeSpacing * 2
+                    anchors.margins: Kirigami.Units.largeSpacing * (homeDashboard.compact ? 1 : 2)
                     spacing: Kirigami.Units.largeSpacing
                     Kirigami.Icon {
-                        Layout.preferredWidth: Kirigami.Units.iconSizes.huge
+                        Layout.preferredWidth: homeDashboard.compact ? Kirigami.Units.iconSizes.medium : Kirigami.Units.iconSizes.huge
                         Layout.preferredHeight: width
                         source: "input-gamepad"
                         color: controllers.length ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
                     }
                     ColumnLayout {
+                        id: padInfo
                         Layout.fillWidth: true
                         spacing: 3
                         Controls.Label {
@@ -927,10 +953,10 @@ Kirigami.Page {
                         }
                         Controls.Label {
                             Layout.fillWidth: true
-                            text: controllers.length ? controllers.slice(0, 3).map(function (c) { return c.name }).join("\n") +
-                                  (controllers.length > 3 ? "\n+" + (controllers.length - 3) + " more" : "") : "Pair a Bluetooth controller or plug it in."
+                            text: controllers.length ? controllers.slice(0, 3).map(function (c) { return c.name }).join(homeDashboard.compact ? ", " : "\n") +
+                                  (controllers.length > 3 ? (homeDashboard.compact ? ", +" : "\n+") + (controllers.length - 3) + " more" : "") : "Pair a Bluetooth controller or plug it in."
                             wrapMode: Text.Wrap
-                            maximumLineCount: homeDashboard.columns === 2 ? 3 : 2
+                            maximumLineCount: homeDashboard.compact ? 1 : 4
                             elide: Text.ElideRight
                         }
                         Controls.Label {
@@ -940,11 +966,20 @@ Kirigami.Page {
                             color: Kirigami.Theme.neutralTextColor
                         }
                         Controls.Button {
+                            visible: !homeDashboard.compact
                             text: "Controller settings"
                             icon.name: "configure"
                             flat: true
                             onClicked: goTo("settings")
                         }
+                    }
+                    Controls.Button {
+                        visible: homeDashboard.compact
+                        text: "Settings"
+                        Accessible.name: "Controller settings"
+                        icon.name: "configure"
+                        flat: true
+                        onClicked: goTo("settings")
                     }
                 }
             }
@@ -1061,7 +1096,7 @@ Kirigami.Page {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             opacity: 0.75
-                            text: "Covers download on demand for the games on the current page. Your own cover images take priority."
+                            text: "Covers are looked up by game name for the games on the current page: on thumbnails.libretro.com, and on lutris.net for Windows games. Your own cover image with the same name as the game (next to it, or in ~/Games/Covers/<system>/) is always used first."
                         }
                     }
                 }
@@ -1160,6 +1195,15 @@ Kirigami.Page {
                 opacity: 0.75
             }
             Controls.Button {
+                // The chosen console's folder, or the Windows games folder.
+                icon.name: "folder-open"
+                text: libraryPage.width > 620 ? "Open folder" : ""
+                Accessible.name: "Open games folder"
+                Controls.ToolTip.visible: hovered && text === ""
+                Controls.ToolTip.text: "Open games folder"
+                onClicked: backend.openGamesFolder(gameFilter === "emu" ? "" : gameFilter)
+            }
+            Controls.Button {
                 icon.name: "view-refresh"
                 text: "Refresh"
                 onClicked: { gamesSignature = ""; reload() }
@@ -1171,12 +1215,23 @@ Kirigami.Page {
             id: systemTabs
             visible: viewMode === "library" && allGames.length > 0 && gameSearch === ""
             Layout.fillWidth: true
+            // Arrow keys change the tab without a click.
+            onCurrentIndexChanged: {
+                if (!viewReady || currentIndex < 0) return
+                var id = gameTabs[currentIndex].id
+                if (id !== (gameFilter === "" || gameFilter === "pc" ? gameFilter : "emu")) {
+                    filterChosen = true
+                    gameFilter = id
+                }
+            }
             Repeater {
-                model: gameTabs
+                // A count, not gameTabs: new game counts would rebuild the
+                // buttons and move the current tab.
+                model: 3
                 Controls.TabButton {
-                    text: modelData.label
+                    text: gameTabs[index].label
                     width: implicitWidth
-                    onClicked: { filterChosen = true; gameFilter = modelData.id }
+                    onClicked: { filterChosen = true; gameFilter = gameTabs[index].id }
                 }
             }
         }
@@ -1195,24 +1250,30 @@ Kirigami.Page {
             }
         }
 
-        Kirigami.PlaceholderMessage {
+        // In an Item that takes the free space: the message alone doesn't
+        // grow, and the layout then spread the rows above it apart.
+        Item {
             visible: (viewMode === "library" || viewMode === "home") && allGames.length === 0
             Layout.fillWidth: true
             Layout.fillHeight: true
-            icon.name: "input-gaming"
-            text: "No games yet"
-            explanation: systems.some(function (s) { return s.installed })
-                         ? "Open Settings to add PC or console games, or put them in the folder for their system under ~/Games/ROMs, then refresh the library."
-                         : "First pick the systems you want to play in Control Center > Gaming, then put your games under ~/Games/ROMs."
-            helpfulAction: Kirigami.Action {
-                text: "Game settings"
-                icon.name: "configure"
-                onTriggered: goTo("settings")
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 4
+                // No room for the icon under Home's cards in a small window.
+                icon.name: parent.height > Kirigami.Units.gridUnit * 14 ? "input-gaming" : ""
+                text: "No games yet"
+                explanation: systems.some(function (s) { return s.installed })
+                             ? "Open Settings to add PC or console games, or put them in the folder for their system under ~/Games/ROMs, then refresh the library."
+                             : "First pick the systems you want to play in Control Center > Gaming, then put your games under ~/Games/ROMs."
+                helpfulAction: Kirigami.Action {
+                    text: "Game settings"
+                    icon.name: "configure"
+                    onTriggered: goTo("settings")
+                }
             }
         }
 
-        // In an Item that takes the free space: the message alone doesn't
-        // grow, and the layout then spread the rows above it apart.
+        // The same for an empty Windows games tab.
         Item {
             visible: viewMode === "library" && allGames.length > 0 && gameModel.count === 0 && gameSearch === "" && gameFilter === "pc"
             Layout.fillWidth: true
@@ -1253,15 +1314,25 @@ Kirigami.Page {
             model: gameModel
             readonly property int columns: Math.max(1, Math.floor(width / (Kirigami.Units.gridUnit * 8.5)))
             cellWidth: Math.floor(width / columns)
-            cellHeight: Math.min(cellWidth * 1.20, Kirigami.Units.gridUnit * 14) + Kirigami.Units.gridUnit * 3.5
+            readonly property real fullCellHeight: Math.min(cellWidth * 1.20, Kirigami.Units.gridUnit * 14) + Kirigami.Units.gridUnit * 3.5
+            // Home in a small window: shorter cards, so a whole row fits.
+            cellHeight: viewMode === "home" ? Math.min(fullCellHeight, Math.max(Kirigami.Units.gridUnit * 8, height)) : fullCellHeight
             // GridView creates only visible delegates; the model itself is
             // capped at 48 games, even for a library with thousands of ROMs.
             cacheBuffer: cellHeight
             activeFocusOnTab: true
-            Keys.onReturnPressed: {
+            function launchCurrent() {
                 if (currentIndex >= 0 && currentIndex < gameModel.count) {
                     var g = gameModel.get(currentIndex)
                     if (g.playable) backend.launchGame(g.systemId, g.path)
+                }
+            }
+            Keys.onReturnPressed: launchCurrent()
+            Keys.onEnterPressed: launchCurrent()
+            Keys.onPressed: function (event) {
+                if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) {
+                    if (currentItem) currentItem.openMenu(false)
+                    event.accepted = true
                 }
             }
             Controls.ScrollBar.vertical: Controls.ScrollBar {}
@@ -1269,6 +1340,21 @@ Kirigami.Page {
             delegate: Item {
                 width: grid.cellWidth
                 height: grid.cellHeight
+                // Made when it's first opened: a menu for every card made each
+                // page change freeze the window for most of a second.
+                property var gameMenu: null
+                function openMenu(atMouse) {
+                    if (!gameMenu) gameMenu = gameMenuComponent.createObject(card)
+                    if (atMouse) gameMenu.popup()
+                    else gameMenu.popup(card, card.width / 4, card.height / 4)
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: model.title + ", " + model.system.replace(/ \(needs a fast PC\)/, "")
+                                 + (model.playable ? "" : ", emulator not installed")
+                Accessible.focusable: true
+                Accessible.focused: grid.activeFocus && grid.currentIndex === index
+                Accessible.selected: grid.currentIndex === index
+                Accessible.onPressAction: if (model.playable) backend.launchGame(model.systemId, model.path)
 
                 Rectangle {
                     id: card
@@ -1390,125 +1476,123 @@ Kirigami.Page {
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: model.playable ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: function(mouse) {
-                            if (mouse.button === Qt.RightButton) gameMenu.popup()
+                            if (mouse.button === Qt.RightButton) openMenu(true)
                             else if (model.playable) backend.launchGame(model.systemId, model.path)
                         }
-                        onPressAndHold: gameMenu.popup()
+                        onPressAndHold: openMenu(true)
                     }
-                    Controls.Menu {
-                        id: gameMenu
-                        // Systems without a 3D resolution (NES, SNES...) don't get the submenu.
-                        Component.onCompleted: {
-                            if (!model.has3d) removeMenu(resolutionMenu)
-                            if (!model.nvidiaAvailable) removeMenu(gpuMenu)
-                        }
-                        width: Kirigami.Units.gridUnit * 17
-                        Controls.MenuItem {
-                            text: "Play"
-                            icon.name: "media-playback-start"
-                            enabled: model.playable
-                            onTriggered: backend.launchGame(model.systemId, model.path)
-                        }
-                        Controls.MenuItem {
-                            // Hidden (no height) for games that are already shrunk.
-                            visible: model.shrinkable
-                            height: visible ? implicitHeight : 0
-                            text: "Shrink to save space"
-                            icon.name: "package-x-generic"
-                            enabled: !adding
-                            onTriggered: shrinkGame(model.path, model.title)
-                        }
+                    Component {
+                        id: gameMenuComponent
                         Controls.Menu {
-                            id: resolutionMenu
-                            title: "3D resolution" + (model.resolution > 0 ? ": " + resolutionNames[model.resolution] : "")
-                            enabled: model.resolutionSettable
+                            // Systems without a 3D resolution (NES, SNES...) don't get the submenu.
+                            Component.onCompleted: {
+                                if (!model.has3d) removeMenu(resolutionMenu)
+                                if (!model.nvidiaAvailable) removeMenu(gpuMenu)
+                            }
+                            width: Kirigami.Units.gridUnit * 17
                             Controls.MenuItem {
-                                text: "Same as Control Center (" + resolutionNames[defaultResolution] + ")"
-                                checkable: true
-                                checked: model.resolution === 0
-                                onTriggered: setResolution(index, model.path, 0)
+                                text: "Play"
+                                icon.name: "media-playback-start"
+                                enabled: model.playable
+                                onTriggered: backend.launchGame(model.systemId, model.path)
                             }
-                            Controls.MenuSeparator {}
-                            Controls.MenuItem { text: "Original (fastest)"; checkable: true; checked: model.resolution === 1; onTriggered: setResolution(index, model.path, 1) }
-                            Controls.MenuItem { text: "2×"; checkable: true; checked: model.resolution === 2; onTriggered: setResolution(index, model.path, 2) }
-                            Controls.MenuItem { text: "3×"; checkable: true; checked: model.resolution === 3; onTriggered: setResolution(index, model.path, 3) }
-                            Controls.MenuItem { text: "4× (sharpest)"; checkable: true; checked: model.resolution === 4; onTriggered: setResolution(index, model.path, 4) }
-                        }
-                        // PC (Windows) games: graphics card and Lutris
-                        // instead of console buttons and the window switch.
-                        Controls.Menu {
-                            id: gpuMenu
-                            width: Kirigami.Units.gridUnit * 19
-                            title: "Graphics card" + (model.gpu !== "" ? ": " + gpuNames[model.gpu] : "")
                             Controls.MenuItem {
-                                text: "Same as Control Center (" + gpuNames[defaultGpu] + ")"
+                                // Hidden (no height) for games that are already shrunk.
+                                visible: model.shrinkable
+                                height: visible ? implicitHeight : 0
+                                text: "Shrink to save space"
+                                icon.name: "package-x-generic"
+                                enabled: !adding
+                                onTriggered: shrinkGame(model.path, model.title)
+                            }
+                            Controls.Menu {
+                                id: resolutionMenu
+                                title: "3D resolution" + (model.resolution > 0 ? ": " + resolutionNames[model.resolution] : "")
+                                enabled: model.resolutionSettable
+                                Controls.MenuItem {
+                                    text: "Same as Control Center (" + resolutionNames[defaultResolution] + ")"
+                                    checkable: true
+                                    checked: model.resolution === 0
+                                    onTriggered: setResolution(index, model.path, 0)
+                                }
+                                Controls.MenuSeparator {}
+                                Controls.MenuItem { text: "Original (fastest)"; checkable: true; checked: model.resolution === 1; onTriggered: setResolution(index, model.path, 1) }
+                                Controls.MenuItem { text: "2×"; checkable: true; checked: model.resolution === 2; onTriggered: setResolution(index, model.path, 2) }
+                                Controls.MenuItem { text: "3×"; checkable: true; checked: model.resolution === 3; onTriggered: setResolution(index, model.path, 3) }
+                                Controls.MenuItem { text: "4× (sharpest)"; checkable: true; checked: model.resolution === 4; onTriggered: setResolution(index, model.path, 4) }
+                            }
+                            // PC (Windows) games: graphics card and Lutris
+                            // instead of console buttons and the window switch.
+                            Controls.Menu {
+                                id: gpuMenu
+                                width: Kirigami.Units.gridUnit * 19
+                                title: "Graphics card" + (model.gpu !== "" ? ": " + gpuNames[model.gpu] : "")
+                                Controls.MenuItem {
+                                    text: "Same as Control Center (" + gpuNames[defaultGpu] + ")"
+                                    checkable: true
+                                    checked: model.gpu === ""
+                                    onTriggered: setGpu(index, model.path, "")
+                                }
+                                Controls.MenuSeparator {}
+                                Controls.MenuItem { text: "NVIDIA graphics card (faster)"; checkable: true; checked: model.gpu === "nvidia"; onTriggered: setGpu(index, model.path, "nvidia") }
+                                Controls.MenuItem { text: "Built-in graphics (cooler, longer battery)"; checkable: true; checked: model.gpu === "builtin"; onTriggered: setGpu(index, model.path, "builtin") }
+                            }
+                            Controls.MenuItem {
+                                visible: model.systemId === "pc"
+                                height: visible ? implicitHeight : 0
+                                text: gameScanning ? "Scanning for viruses…" : "Scan for viruses"
+                                icon.name: "security-high"
+                                enabled: !gameScanning
+                                onTriggered: {
+                                    gameScanning = true
+                                    applicationWindow().notify("Scanning " + model.title + " for viruses… this can take a few minutes.")
+                                    backend.scanGame(model.path)
+                                }
+                            }
+                            Controls.MenuItem {
+                                visible: model.systemId === "pc"
+                                height: visible ? implicitHeight : 0
+                                text: "Open in Lutris (more settings)"
+                                icon.name: "configure"
+                                onTriggered: backend.openLutris()
+                            }
+                            // Old Ubisoft games only take the pads on their own list.
+                            Controls.MenuItem {
+                                visible: model.gamepadList === true
+                                height: visible ? implicitHeight : 0
+                                text: "Let any controller work"
+                                icon.name: "input-gamepad"
+                                onTriggered: {
+                                    var r = backend.turnOffGamepadList(model.path)
+                                    applicationWindow().notify(r.message, r.ok)
+                                    if (r.ok) updateGame(model.path, "gamepadList", false)
+                                }
+                            }
+                            Controls.MenuItem {
+                                text: "Controller buttons…"
+                                icon.name: "input-gamepad"
+                                onTriggered: buttonsDialog.openFor(model.systemId)
+                            }
+                            Controls.MenuItem {
+                                visible: model.systemId === "pc"
+                                height: visible ? implicitHeight : 0
+                                text: "Uninstall…"
+                                icon.name: "edit-delete"
+                                onTriggered: uninstallDialog.openFor(model.path, model.title)
+                            }
+                            // Not for PC games: Proton's virtual desktop fills the
+                            // screen anyway (tested); a real window needs gamescope.
+                            Controls.MenuItem {
+                                visible: model.systemId !== "pc"
+                                height: visible ? implicitHeight : 0
+                                text: "Always play this game in a window"
                                 checkable: true
-                                checked: model.gpu === ""
-                                onTriggered: setGpu(index, model.path, "")
-                            }
-                            Controls.MenuSeparator {}
-                            Controls.MenuItem { text: "NVIDIA graphics card (faster)"; checkable: true; checked: model.gpu === "nvidia"; onTriggered: setGpu(index, model.path, "nvidia") }
-                            Controls.MenuItem { text: "Built-in graphics (cooler, longer battery)"; checkable: true; checked: model.gpu === "builtin"; onTriggered: setGpu(index, model.path, "builtin") }
-                        }
-                        Controls.MenuItem {
-                            visible: model.systemId === "pc"
-                            height: visible ? implicitHeight : 0
-                            text: gameScanning ? "Scanning for viruses…" : "Scan for viruses"
-                            icon.name: "security-high"
-                            enabled: !gameScanning
-                            onTriggered: {
-                                gameScanning = true
-                                applicationWindow().notify("Scanning " + model.title + " for viruses… this can take a few minutes.")
-                                backend.scanGame(model.path)
-                            }
-                        }
-                        Controls.MenuItem {
-                            visible: model.systemId === "pc"
-                            height: visible ? implicitHeight : 0
-                            text: "Open in Lutris (more settings)"
-                            icon.name: "configure"
-                            onTriggered: backend.openLutris()
-                        }
-                        // Old Ubisoft games only take the pads on their own list.
-                        Controls.MenuItem {
-                            visible: model.gamepadList === true
-                            height: visible ? implicitHeight : 0
-                            text: "Let any controller work"
-                            icon.name: "input-gamepad"
-                            onTriggered: {
-                                var r = backend.turnOffGamepadList(model.path)
-                                applicationWindow().notify(r.message, r.ok)
-                                if (r.ok) gameModel.setProperty(index, "gamepadList", false)
-                            }
-                        }
-                        Controls.MenuItem {
-                            text: "Controller buttons…"
-                            icon.name: "input-gamepad"
-                            onTriggered: buttonsDialog.openFor(model.systemId)
-                        }
-                        Controls.MenuItem {
-                            visible: model.systemId === "pc"
-                            height: visible ? implicitHeight : 0
-                            text: "Uninstall…"
-                            icon.name: "edit-delete"
-                            onTriggered: uninstallDialog.openFor(model.path, model.title)
-                        }
-                        // Not for PC games: Proton's virtual desktop fills the
-                        // screen anyway (tested); a real window needs gamescope.
-                        Controls.MenuItem {
-                            visible: model.systemId !== "pc"
-                            height: visible ? implicitHeight : 0
-                            text: "Always play this game in a window"
-                            checkable: true
-                            checked: model.windowed
-                            onToggled: {
-                                backend.setGameWindowed(model.path, checked)
-                                applicationWindow().notify(checked ? model.title + " will open in a window." : model.title + " no longer opens in a window.")
-                                gameModel.setProperty(index, "windowed", checked)
-                                // Keep the unfiltered list in step, or the badge
-                                // would vanish on the next search/filter change.
-                                for (var i = 0; i < allGames.length; i++)
-                                    if (allGames[i].path === model.path) allGames[i].windowed = checked
+                                checked: model.windowed
+                                onToggled: {
+                                    backend.setGameWindowed(model.path, checked)
+                                    applicationWindow().notify(checked ? model.title + " will open in a window." : model.title + " no longer opens in a window.")
+                                    updateGame(model.path, "windowed", checked)
+                                }
                             }
                         }
                     }
