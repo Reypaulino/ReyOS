@@ -9,8 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QSettings, QThread, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtCore import QEvent, QFileSystemWatcher, QObject, QSettings, QThread, QTimer, QUrl, Qt, Signal, Slot
+from PySide6.QtGui import QGuiApplication, QIcon, QKeyEvent
 from PySide6.QtQml import QQmlApplicationEngine
 
 try:
@@ -27,6 +27,7 @@ import pc_games  # noqa: E402
 import security_scan  # noqa: E402
 from remote_play_backend import RemotePlayBackend  # noqa: E402
 from controller_setup import ControllerSetupWorker  # noqa: E402
+from pad_navigation import PadNavigator  # noqa: E402
 from emulation import EMU_SYSTEMS  # noqa: E402
 
 
@@ -331,9 +332,12 @@ class GamesBackend(QObject):
     uninstallFinished = Signal(bool, str)
     controllerSetupStep = Signal(int, int, str, str, str, str)
     controllerSetupDone = Signal(bool, str)
+    padAction = Signal(str)
 
     def __init__(self):
         super().__init__()
+        self._navigator = PadNavigator(self)
+        self._navigator.action.connect(self.padAction)
         self._cover_worker = None
         self._cover_lookup = {}
         self._cover_active = ()
@@ -533,6 +537,8 @@ class GamesBackend(QObject):
         return [p for p in games if isinstance(p, str)][:24] if isinstance(games, list) else []
 
     def _remember_game(self, path):
+        # A second press while the game is still loading would start it twice.
+        self._navigator.quiet(2500)
         recent = [p for p in self.recentGames() if p != path]
         self._history.setValue("recent_paths", json.dumps([path, *recent][:24]))
         self._history.sync()
@@ -547,6 +553,7 @@ class GamesBackend(QObject):
 
     def stop(self):
         self._stopping = True
+        self._navigator.close()
         self._cover_pending = None
         # A download can take up to its 30 s timeout. Every cache write is
         # atomic (.part + rename), so if it hasn't stopped after a moment,
@@ -742,7 +749,29 @@ class GamesBackend(QObject):
 
     @Slot(result="QVariantList")
     def controllers(self):
-        return emulation.list_controllers()
+        pads = emulation.list_controllers()
+        self._navigator.set_controllers(pads)
+        return pads
+
+    def window_changed(self, window):
+        """One of our windows is in front, or (None) another program's."""
+        self._navigator.set_active(window is not None)
+
+    @Slot(result=bool)
+    def padMenuOpen(self):
+        """A menu that is a window of its own has the focus."""
+        window = QGuiApplication.focusWindow()
+        return window is not None and window.type() in (Qt.WindowType.Popup, Qt.WindowType.ToolTip)
+
+    @Slot(str)
+    def padKey(self, action):
+        """The key for a controller button, for menus and plain buttons."""
+        key = {"up": Qt.Key.Key_Up, "down": Qt.Key.Key_Down, "left": Qt.Key.Key_Left, "right": Qt.Key.Key_Right,
+               "accept": Qt.Key.Key_Return, "press": Qt.Key.Key_Space, "back": Qt.Key.Key_Escape}[action]
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            window = QGuiApplication.focusWindow()
+            if window is not None:
+                QGuiApplication.sendEvent(window, QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier))
 
     # The same step-by-step setup as Control Center's, run here so the
     # library's controller window doesn't have to open Control Center.
@@ -754,7 +783,13 @@ class GamesBackend(QObject):
         self._controller_worker = ControllerSetupWorker(path)
         self._controller_worker.step.connect(self.controllerSetupStep.emit)
         self._controller_worker.done.connect(self.controllerSetupDone.emit)
+        self._controller_worker.done.connect(self._controller_setup_ended)
+        self._navigator.set_setup(True)
         self._controller_worker.start()
+
+    @Slot(bool, str)
+    def _controller_setup_ended(self, _ok, _text):
+        self._navigator.set_setup(False)
 
     @Slot()
     def skipControllerStep(self):
@@ -844,6 +879,7 @@ def main():
     engine = QQmlApplicationEngine()
     backend = GamesBackend()
     app.aboutToQuit.connect(backend.stop)
+    app.focusWindowChanged.connect(backend.window_changed)
     engine.rootContext().setContextProperty("backend", backend)
     remote_play = RemotePlayBackend()
     engine.rootContext().setContextProperty("remotePlay", remote_play)

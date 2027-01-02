@@ -9,6 +9,7 @@ Kirigami.Page {
     padding: Kirigami.Units.largeSpacing
 
     property var allGames: []
+    readonly property alias gamesGrid: grid
     property var gamesByPath: ({})
     property string viewMode: "home"
     property bool viewReady: false
