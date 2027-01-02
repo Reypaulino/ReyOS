@@ -1,6 +1,6 @@
 # ReyOS Games with a controller
 
-Branch `feature/games-controller-navigation`, on top of `review/games-modern-ui`. Not merged or published.
+In reyos-control-center-gui 1.0.0-169.
 
 | Button | Does |
 |---|---|
@@ -17,4 +17,4 @@ Branch `feature/games-controller-navigation`, on top of `review/games-modern-ui`
 - Text and number fields are skipped: searching still needs a keyboard. Other programs' windows (the file picker, Control Center, Lutris) don't follow the controller.
 - Tests: `tests/test_games_pad.py` (reader through pipes, and the real window offscreen).
 
-Not tested: a real controller, the focus changes of a real desktop (Wayland) around a game.
+The owner tried it on the laptop with a real controller (2027-01-02). Only one real controller was tried, so Nintendo pads and pads that need the setup first are tested with simulated input only.

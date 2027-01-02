@@ -2,6 +2,16 @@
 
 Real bugs found and fixed, with root cause. Newest first. See `bugs.md` for what's still open. Entries up to 2026-10-28 are in `fixes-old.md`.
 
+## 2027-01-02 — ReyOS Games: new design, works with a controller (reyos-control-center-gui 1.0.0-169)
+
+- **New design** (ChatGPT's branch `feature/reyos-games-modern-ui`, reviewed and fixed): Home with the last games and the connected controllers, Library in pages of 48, Consoles, Settings. Findings and fixes: `REYOS_GAMES_MODERN_UI_REVIEW.md`.
+- **Controller navigation** (owner's request): D-pad or stick, A, B, Menu, LB/RB, only while the window is in front. `REYOS_GAMES_CONTROLLER.md`.
+- **Uninstall could remove another Windows game** than the one in its window: closing the window while it was still measuring, then opening another game's, let the late answer about the first one through. It's ignored now.
+- **Missing covers** (God of War, Devil May Cry 3): the cover site lists pictures whose link is a 404, and only the best match was tried. Other releases of the same game are tried now.
+- **Starting a game twice:** pressing again while it is still loading is ignored (15 s, or until another window was in front).
+- The message after changing a controller button never showed; the game menu no longer holds hidden entries the arrow keys stop on.
+- **Tested:** `tests/test_games_ui.py` and `tests/test_games_pad.py` (the real window, offscreen), `tests/test_boxart.py`; Codex SHIP; the owner on the laptop with a real controller. Not tested: Nintendo and older pads with real hardware.
+
 ## 2026-12-30 — GameMode's performance boost was refused in every game (reyos-base 1.1.0-17)
 
 - **Found on the laptop** while checking a ReyStream session: `gamemoded` logged "Failed to update cpu governor policy" and "Failed to update split_lock_mitigate" (`pkexec`: Not authorized). GameMode's polkit rule only allows members of the `gamemode` group; its package creates the group empty and nothing in ReyOS added anyone. Games ran, on the normal governor.

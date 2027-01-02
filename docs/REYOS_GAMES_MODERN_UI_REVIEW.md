@@ -37,4 +37,4 @@ The real `games.py` and QML, offscreen (software drawing) on ReyOS, in a throwaw
 Real controllers, real game starts, real cover downloads, PC games in the list, GPU drawing/Wayland, the six Looks, network storage.
 
 ## Next
-The owner tries it on the laptop with a real controller and game. Then, with the owner's OK: merge, version bump, publish. "Not tested" above still applies.
+Released in reyos-control-center-gui 1.0.0-169 with the owner's OK (2027-01-02), together with controller navigation (`REYOS_GAMES_CONTROLLER.md`).
