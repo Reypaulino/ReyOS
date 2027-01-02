@@ -13,6 +13,7 @@ import struct
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -1636,13 +1637,12 @@ def _thumb_index(folder):
 _REGION_ORDER = ("(USA)", "(USA, Europe)", "(World)", "(Europe)", "(Japan)")
 
 
-def _best_match(title, names):
+def _matches(title, names):
+    """Every release of this game in the list, the best one first."""
     key = _norm_title(title)
     if not key:
-        return None
+        return []
     hits = [n for n in names if _norm_title(n[:-4]) == key]
-    if not hits:
-        return None
     # Prefer the release sharing the file's own tags (region, revision),
     # then a plain regional release over demos, betas and revisions.
     own = set(re.findall(r"\([^)]*\)", title))
@@ -1650,7 +1650,7 @@ def _best_match(title, names):
         shared = len(own & set(re.findall(r"\([^)]*\)", n)))
         region = next((i for i, r in enumerate(_REGION_ORDER) if r in n), len(_REGION_ORDER))
         return (-shared, region, n.count("("), len(n))
-    return min(hits, key=rank)
+    return sorted(hits, key=rank)
 
 
 _MISSING_COVER_TTL = 30 * 86400
@@ -1677,11 +1677,17 @@ def fetch_cover(system, rom):
         return str(target) if target.stat().st_size > 0 else ""
     target.parent.mkdir(parents=True, exist_ok=True)
     for folder in system.get("thumbs", []):
-        match = _best_match(rom.stem, _thumb_index(folder))
-        if match:
+        # The site also lists pictures whose link is broken (404), often the
+        # USA one: then another release of the same game will do.
+        for match in _matches(rom.stem, _thumb_index(folder))[:6]:
             url = f"{THUMBNAILS_URL}/{urllib.parse.quote(folder)}/Named_Boxarts/{urllib.parse.quote(match)}"
-            with urllib.request.urlopen(url, timeout=30) as resp:
-                data = resp.read()
+            try:
+                with urllib.request.urlopen(url, timeout=30) as resp:
+                    data = resp.read()
+            except urllib.error.HTTPError as err:
+                if err.code != 404:
+                    raise
+                continue
             if data[:8] == b"\x89PNG\r\n\x1a\n":
                 tmp = target.with_suffix(".part")
                 tmp.write_bytes(data)
