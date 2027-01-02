@@ -55,6 +55,9 @@ def child():
         fetched.append(str(rom))
         gate.wait(10)
         return str(picture)
+    # Not the restart banner of a computer (or container) whose running
+    # kernel was replaced: it takes the room the small window is measured by.
+    games.kernel_status.status = lambda: {"needed": False, "modulesMissing": False, "running": "test"}
     emulation.system_installed = lambda _s: True
     emulation.cover_cached = lambda _s, rom: str(rom) in fetched
     emulation.fetch_cover = fetch
