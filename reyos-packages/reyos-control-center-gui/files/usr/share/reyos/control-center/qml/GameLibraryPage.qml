@@ -609,7 +609,9 @@ Kirigami.Page {
         property bool measuring: true
         property bool working: false
         property string title_: ""
-        function openFor(path, title) {
+        property string path: ""
+        function openFor(forPath, title) {
+            path = forPath
             info = {}
             title_ = title
             measuring = true
@@ -633,7 +635,7 @@ Kirigami.Page {
                          && !uninstallDialog.info.running
                 onTriggered: {
                     uninstallDialog.working = true
-                    backend.uninstallGame("lutris:" + uninstallDialog.info.id, prefixBox.checked && prefixBox.visible,
+                    backend.uninstallGame(uninstallDialog.path, prefixBox.checked && prefixBox.visible,
                                           filesBox.checked && filesBox.visible, savesBox.checked)
                 }
             }
@@ -713,6 +715,9 @@ Kirigami.Page {
             if (viewMode === "home") Qt.callLater(function () { if (viewMode === "home") applyFilter(false) })
         }
         function onUninstallInfoReady(info) {
+            // A late answer about a game whose window was closed meanwhile
+            // must not decide what this window deletes.
+            if (info.path !== uninstallDialog.path) return
             uninstallDialog.info = info
             uninstallDialog.measuring = false
         }
